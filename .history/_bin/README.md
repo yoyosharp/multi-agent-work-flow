@@ -43,7 +43,7 @@ general mechanism) and each worker's `tick`. Where a push wake is supported,
 also register the `runner` (every 3 min, situational). One fixed invocation
 handles each role. Inbox rows and claim changes arrive on the next poll; no
 live-session message channel is required. `tick -Plane` refreshes `plane.lock`
-only while a live plane session holds it (v6.6.2 — a scheduled cycle never
+only while a live plane session holds it (a scheduled cycle never
 refreshes). Its diff portion is silent when unchanged; due time-based scans
 print their findings. The poll-rate ladder below governs the worker's own wake
 cadence (see [constants](../docs/workflow/parallel-agents.md)).
