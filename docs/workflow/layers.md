@@ -7,11 +7,11 @@ of them — every layer cites its files, the files hold the rules.
 
 ## 1. Core
 
-The task workflow, business-only. The phase sequence and its gates (plan → plan-review → human approval → impl → §3.1 → fix → unit-test → test-result-review → manual-test → test-result-review), the status machine, the CLOSE criteria (anchors B1–B6, evidence tokens with confidence labels, hash chain), the DONE requirement (manual-test verdict or human-signed WAIVE), the delivery rule (cherry-pick non-TEST_ commits individually, never ff-merge), the token lifecycle (DECLARE → GRANTED/DENIED → EXECUTING → RELEASED/STALE/CHALLENGED/REVOKED). The test: an external auditor knowing nothing about execution must be able to confirm a task can be delivered.
+The task workflow, business-only. The phase sequence and its gates (plan → plan-review → human approval → impl → §3.1 → fix → unit-test → test-result-review → manual-test → test-result-review), the status machine, the CLOSE criteria (anchors B1–B6, evidence tokens with confidence labels, hash chain), the DONE requirement (manual-test verdict or human-signed WAIVE), the delivery rule (see `delivery.md`), the token lifecycle (see `parallel-agents.md` §3–§5). The test: an external auditor knowing nothing about execution must be able to confirm a task can be delivered.
 
 ## 2. Implementation
 
-The execution units. The role procedures (plane/worker/helper/scoper boot, claim, resume, execute, release), the poll/wake cadence and its constants (HOT 3 / WATCH 10 / IDLE_CAP 30, LOCK_STALE 3600s), the toolkit scripts (tick, plane-poll, boot, shutdown, server, api, relays, status), the commands as role entry points, the skills' procedures, and the per-segment permission-shape rules in permissions-manifest.md. This is how the work actually runs.
+The execution units. The role procedures (plane/worker/helper/scoper boot, claim, resume, execute, release), the poll/wake cadence and its constants (see `parallel-agents.md` Constants), the toolkit scripts (tick, plane-poll, boot, shutdown, server, api, relays, status), the commands as role entry points, the skills' procedures, and the per-segment permission-shape rules in permissions-manifest.md. This is how the work actually runs.
 
 ## 3. Memory
 

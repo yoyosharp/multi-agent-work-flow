@@ -386,9 +386,9 @@ and no verification — don't.
 - **Degraded floor** (no hook support, no tmux, no scheduler, no
   Python runtime): the install still works as polling-only, but
   the receipt must say so and you must tell the human — never present
-  a degraded install as a full one. The 3-minute poll is not a timer
+  a degraded install as a full one. The poll is not a timer
   by itself: on Windows it needs an external trigger (Task Scheduler
-  running `runner.ps1`, or another session resuming the plane).
+  running `plane-poll.ps1`, or another session resuming the plane).
 
 ## 9. Verification checklist (adopt and migrate alike)
 
