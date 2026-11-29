@@ -8,7 +8,7 @@
 #   1. tick --plane --diff (hard-fails on an unresolvable slug) → on a
 #      non-empty diff, append a notice (kind=diff, summary AND content)
 #      to .history/_runner-notices.md, attempt the harness wake
-#      (codex queue on Codex, tmux send-keys on Claude), and regenerate
+#      (`codex queue` on Codex), and regenerate
 #      the board. On an empty diff, nothing happens — no notice, no wake.
 #      A failed wake is NOT an error: the notice stays in the file and
 #      the agent reads it on its next activation.
@@ -79,13 +79,13 @@ worker_waiting() { # worker_waiting <task-dir> — 0 if the worker waits for inp
 }
 
 check_worker_wakes() { # check_worker_wakes — inbox change + waiting worker
-  local d slug short snap cur pane
+  local d slug short snap cur
   mkdir -p "$INBOX_SNAP"
   for d in "$ROOT"/.history/*/; do
     [ -f "${d}inbox.md" ] || continue
     slug="${d%/}"; slug="${slug##*/}"
     case "$slug" in _*) continue ;; esac # snapshots/registry, not tasks
-    short="${slug#[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-}" # task dir is <date>-<slug>; pane file is keyed by <slug>
+    short="${slug#[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-}" # task dir is <date>-<slug>; the wake message uses the short slug
     snap="$INBOX_SNAP/$slug"
     cur="$(sha_file "${d}inbox.md")"
     if [ ! -f "$snap" ]; then printf '%s\n' "$cur" > "$snap"; continue; fi # baseline, no wake
@@ -169,11 +169,6 @@ poll_install() {
   (crontab -l 2>/dev/null; printf '%s\n' "$line") | crontab - \
     && echo "plane-poll: scheduled every 30 min (cron)" \
     || { echo "plane-poll: crontab install failed" >&2; return 1; }
-  # TMUX_BIN fix (v6.6): resolve tmux once, while this shell's PATH is full
-  # (cron's PATH is minimal and may not find it); wake.sh prefers the
-  # stored absolute path at runtime.
-  mkdir -p "$STATE_DIR"
-  if command -v tmux >/dev/null 2>&1; then command -v tmux > "$STATE_DIR/tmux_bin"; fi
 }
 poll_uninstall() {
   command -v crontab >/dev/null 2>&1 || { echo "plane-poll: crontab not found — nothing to remove" >&2; return 1; }
@@ -216,17 +211,6 @@ due() { # due <marker> <interval> <force> — 0 when the scan is due
   [ $((now - previous)) -ge "$interval" ]
 }
 mark() { printf '%s\n' "$now" > "$1"; }
-
-# Pane registry: written only when it changes, so it never self-triggers
-# the diff (tick snapshots named task files only). The pane is the plane's
-# own tmux pane — the poll never guesses one. (A cron-invoked poll has no
-# $TMUX; boot.sh registers the pane from the interactive session.)
-if command -v tmux >/dev/null 2>&1 && [ -n "${TMUX:-}" ]; then
-  pane="$(tmux display-message -p '#{session_name}:#{window_index}.#{pane_id}' 2>/dev/null || true)"
-  if [ -n "$pane" ] && [ "$(cat .history/._plane_pane 2>/dev/null)" != "$pane" ]; then
-    printf '%s\n' "$pane" > .history/._plane_pane
-  fi
-fi
 
 check_and_wake || exit $?
 check_worker_wakes

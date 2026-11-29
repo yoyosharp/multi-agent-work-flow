@@ -25,7 +25,7 @@
 #   and no writes.
 #   soft — recorded in the receipt, install continues degraded: python3
 #   (hook + board.sh), claude CLI + version (verified floor 2.1.150,
-#   compared with python3 when available), tmux, the runner's scheduler
+#   compared with python3 when available), the runner's scheduler
 #   (cron on Linux/mac), hook script + settings.json wiring
 #   (functional smoke test, not just file presence). A machine below the
 #   soft floor gets a degraded install with the receipt saying so — never
@@ -102,9 +102,6 @@ if command -v claude >/dev/null 2>&1; then
 else
   note_degraded "claude CLI not found — hooks cannot fire; workflow runs polling-only until a supported CLI is installed"
 fi
-command -v tmux >/dev/null 2>&1 \
-  && echo "  ok: tmux present (plane session host)" \
-  || note_degraded "tmux missing — no tmux session host; the runner (cron, every 3 min) is the wake"
 command -v crontab >/dev/null 2>&1 \
   && echo "  ok: crontab present (runner scheduling available)" \
   || note_degraded "crontab missing — the runner cannot be scheduled; run runner.sh by hand on a timer or another trigger"

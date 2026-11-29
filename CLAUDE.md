@@ -29,7 +29,7 @@ powershell -File .history\_bin\windows\selftest.ps1
 # 44-scenario eval — proves a fresh install behaves identically on a second project/machine. EVAL-PASS = 0 failures.
 bash .history/_bin/linux/eval.sh
 
-# Native Windows server-lifecycle probe (no WSL/Python/curl/tmux). Target 19 pass / 0 fail.
+# Native Windows server-lifecycle probe (no WSL/Python/curl). Target 19 pass / 0 fail.
 powershell -NoProfile -ExecutionPolicy Bypass -File .\run-server-matrix.ps1
 
 # Change probe (idempotent diff; second run with no changes prints nothing) and status table.

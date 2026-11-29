@@ -21,9 +21,8 @@
 #   2. Broadcast: writes .history/SHUTDOWN.md and one SHUTDOWN inbox row
 #      in every task with a live claim (DECLARED / GRANTED / EXECUTING /
 #      CHALLENGED), then nudges each such worker via the harness wake
-#      (Send-HarnessWake — no tmux panes on Windows, so no direct pane
-#      nudge; when no push wake exists the notice stays in the file and
-#      the worker reads it on its next activation).
+#      (Send-HarnessWake; when no push wake exists the notice stays in
+#      the file and the worker reads it on its next activation).
 #   3. Stops managed servers via server.ps1 stop only (blessed path, live
 #      verification) — an unverifiable server is reported, never raw-killed.
 #   4. Uninstalls the runner + poll scheduled jobs, writes

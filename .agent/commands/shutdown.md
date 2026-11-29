@@ -48,5 +48,5 @@ powershell -File .history\_bin\windows\shutdown.ps1 . "<reason>"
 stays in declare-role; the lock-holder fallback is the same as
 `shutdown.sh`), same broadcast and fire-and-forget semantics. The
 differences are Windows-only: worker nudges go through the harness
-wake (`codex queue`) instead of tmux pane nudges, and it uninstalls
+wake (`codex queue`), and it uninstalls
 both the runner and the poll scheduled jobs.

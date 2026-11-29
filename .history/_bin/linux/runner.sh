@@ -2,8 +2,8 @@
 # runner.sh — the SITUATIONAL fast cycle (v6.6). One cycle, then exit; the
 # scheduler (cron / Task Scheduler, every 3 min) is the loop.
 # The runner is a situational protocol, NOT the default: install it only
-# when the situation supports a push wake (a tmux pane is registered, or a
-# working harness CLI resume). The GENERAL mechanism is the polling
+# when the situation supports a push wake (a working harness CLI
+# resume — `codex queue`). The GENERAL mechanism is the polling
 # (plane-poll.sh, every 30 min) — it is always installed, on every
 # platform and harness. The runner adds a faster cycle and prompt delivery
 # on top of the polling where a push is supported. It replaces
@@ -12,10 +12,10 @@
 #   1. tick --plane --diff (hard-fails on an unresolvable slug) → on a
 #      non-empty diff, append a notice (kind=diff, summary AND content)
 #      to .history/_runner-notices.md, wake the plane via its owning
-#      harness (codex queue on Codex, tmux on Claude), and regenerate
+#      harness (`codex queue` on Codex), and regenerate
 #      the board.
 #   2. Worker wakes: per-task inbox.md changes against snapshots wake a
-#      WAITING worker's registered pane — inbox changes only, one wake
+#      WAITING worker — inbox changes only, one wake
 #      per slug per cycle, never on the wake text alone (the worker still
 #      runs tick --diff and reads inbox.md itself). Each worker wake is
 #      a notice (kind=worker-wake) + a harness wake.
@@ -45,13 +45,13 @@
 # Exit 0 = cycle done (or stop marker present); exit 1 = tick failed /
 # bad args / no .history/.
 #
-# Safety: a pane is NEVER guessed — it comes from .history/._plane_pane
-# (plane, written by boot.sh) or .history/._worker_panes/<slug> (worker,
-# written at boot; unregistered workers stay on polling). Before typing,
-# the runner verifies the pane is alive and its current command is the
-# agent CLI; a pane at a shell prompt (agent exited) is never typed into.
-# One wake per non-empty diff (plane) / per changed inbox (worker); a
-# missed wake is covered by the ladder poll, never by re-sending.
+# Safety: the push wake goes only through the harness adapter
+# (wake.sh harness_wake — `codex queue` on Codex, session ID from
+# .history/._plane_session / .history/._worker_sessions/<slug>);
+# a session with no push wake stays on polling (the notice file
+# carries every wake). One wake per non-empty diff (plane) / per
+# changed inbox (worker); a missed wake is covered by the ladder
+# poll, never by re-sending.
 # Shutdown (v6.1): the plane ends the runner by creating
 # .history/._watcher_stop — the filename is KEPT (renaming would break
 # live systems mid-migration); it is now the runner stop marker. The
@@ -95,9 +95,9 @@ sha_file() { # sha_file <path> — portable sha256 (linux sha256sum, mac shasum)
 }
 
 wake_plane() { # wake_plane <message> — wake the plane via its owning harness, if safe
-  # The harness adapter (wake.sh harness_wake) tries `codex queue` on
-  # Codex (session ID from .history/._plane_session) and falls back to
-  # tmux send-keys on Claude (pane from .history/._plane_pane).
+  # The harness adapter (wake.sh harness_wake) tries `codex queue`
+  # (session ID from .history/._plane_session); any other harness
+  # has no push wake — the notice stays in _runner-notices.md.
   harness_wake "plane" "" "$1"
 }
 
@@ -113,13 +113,13 @@ worker_waiting() { # worker_waiting <task-dir> — 0 if the worker waits for inp
 }
 
 check_worker_wakes() { # check_worker_wakes — inbox change + waiting worker
-  local d slug short snap cur pane
+  local d slug short snap cur
   mkdir -p "$INBOX_SNAP"
   for d in "$ROOT"/.history/*/; do
     [ -f "${d}inbox.md" ] || continue
     slug="${d%/}"; slug="${slug##*/}"
     case "$slug" in _*) continue ;; esac # snapshots/registry, not tasks
-    short="${slug#[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-}" # task dir is <date>-<slug>; pane file is keyed by <slug>
+    short="${slug#[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-}" # task dir is <date>-<slug>; the wake message uses the short slug
     snap="$INBOX_SNAP/$slug"
     cur="$(sha_file "${d}inbox.md")"
     if [ ! -f "$snap" ]; then printf '%s\n' "$cur" > "$snap"; continue; fi # baseline, no wake
@@ -127,7 +127,7 @@ check_worker_wakes() { # check_worker_wakes — inbox change + waiting worker
     printf '%s\n' "$cur" > "$snap"
     worker_waiting "$d" || { log "inbox changed for $slug but worker is not waiting — no wake"; continue; }
     # The notice is the durable record (added even if no wake can be sent);
-    # the harness adapter tries `codex queue` (session ID) then tmux (pane).
+    # the harness adapter tries `codex queue` (session ID).
     notice_add "worker $slug" "worker-wake" "worker-wake: inbox changed for $short"
     harness_wake "worker" "$slug" "worker-wake: inbox changed for $short"
   done
@@ -208,11 +208,6 @@ runner_install() {
   (crontab -l 2>/dev/null; printf '%s\n' "$line") | crontab - \
     && echo "runner: scheduled every 3 min (cron)" \
     || { echo "runner: crontab install failed" >&2; return 1; }
-  # TMUX_BIN fix (v6.6): resolve tmux once, while this shell's PATH is full
-  # (cron's PATH is minimal and may not find it); wake.sh prefers the
-  # stored absolute path at runtime.
-  mkdir -p "$STATE_DIR"
-  if command -v tmux >/dev/null 2>&1; then command -v tmux > "$STATE_DIR/tmux_bin"; fi
 }
 runner_uninstall() {
   command -v crontab >/dev/null 2>&1 || { echo "runner: crontab not found — nothing to remove" >&2; return 1; }

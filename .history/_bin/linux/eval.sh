@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# eval.sh — 44-scenario eval suite (v6 track D + track E + track F + track G + track H + v6.0 mapping + v6.1 shutdown + v6.2 scoper/helper + v6.3 registry + v6.6.2 BOM/S4U/shutdown/lock-refresh).
+# eval.sh — 47-scenario eval suite (v6 track D + track E + track F + track G + track H + v6.0 mapping + v6.1 shutdown + v6.2 scoper/helper + v6.3 registry + v6.6.2 BOM/S4U/shutdown/lock-refresh + v6.6.4 session fallback).
 #
 # The gate that shows a v6 install behaves identically on a second project
 # or machine, instead of asserting it: it copies the package to a temp
@@ -764,6 +764,41 @@ grep -q '_plane_session' .history/_bin/windows/tick.ps1 \
   && ok "44 tick -Plane refresh is pid-gated and boot.ps1 records pid=" \
   || bad "44 lock-refresh gating missing from tick.ps1 or boot.ps1"
 
-echo "== EVAL: $pass passed, $fail failed (of $((pass+fail)) checks across 44 scenarios)"
+# 45: session fallback — declare-role.ps1 (v6.6.4). Inside a Codex sandbox
+# the Toolhelp parent walk sees ~3 processes and the agent pid is
+# undiscoverable, so declare-role falls back to a session-<id> registry
+# key (CODEX_THREAD_ID / CODEX_SESSION_ID, sanitized). Static here — no
+# PowerShell host; the Windows selftest proves the behavior.
+grep -q 'CODEX_THREAD_ID' .history/_bin/windows/declare-role.ps1 \
+  && grep -q 'CODEX_SESSION_ID' .history/_bin/windows/declare-role.ps1 \
+  && grep -q 'session-\$SessionKey' .history/_bin/windows/declare-role.ps1 \
+  && grep -Fq "replace '[^A-Za-z0-9._-]'" .history/_bin/windows/declare-role.ps1 \
+  && grep -q 'session \$SessionKey' .history/_bin/windows/declare-role.ps1 \
+  && grep -q 'DECLARE_ROLE_SESSION' .history/_bin/windows/declare-role.ps1 \
+  && ok "45 declare-role.ps1 falls back to a session-<id> registry key when the pid walk fails" \
+  || bad "45 declare-role.ps1 session fallback missing"
+
+# 46: session fallback — domain-guard.ps1 (v6.6.4). The guard parses
+# session_id from the stdin payload and reads the session file after the
+# pid file; the pid file wins when both exist. Static here.
+grep -q '\$payload.session_id' .agent/hooks/domain-guard.ps1 \
+  && grep -q 'session-\$SessionKey' .agent/hooks/domain-guard.ps1 \
+  && grep -q 'Read-RoleFile' .agent/hooks/domain-guard.ps1 \
+  && grep -q 'The pid file wins' .agent/hooks/domain-guard.ps1 \
+  && ok "46 domain-guard.ps1 reads the session file after the pid file" \
+  || bad "46 domain-guard.ps1 session fallback missing"
+
+# 47: session carve-out + fallbacks (v6.6.4). The rule 3 carve-out covers
+# the session file; a session with no declaration still resolves as plane
+# (cwd derivation, last resort) and HOOK_AGENT_PID still overrides.
+# Static here.
+grep -q 'session-\$SessionKey' .agent/hooks/domain-guard.ps1 \
+  && grep -q 'registry files are per-session' .agent/hooks/domain-guard.ps1 \
+  && grep -q "else { \$Role = 'plane' }" .agent/hooks/domain-guard.ps1 \
+  && grep -q 'HOOK_AGENT_PID' .agent/hooks/domain-guard.ps1 \
+  && ok "47 guard carve-out covers the session file; plane fallback + HOOK_AGENT_PID override intact" \
+  || bad "47 guard session carve-out or plane fallback missing"
+
+echo "== EVAL: $pass passed, $fail failed (of $((pass+fail)) checks across 47 scenarios)"
 [ "$fail" -eq 0 ] && { echo "EVAL-PASS: every scenario demonstrated"; exit 0; }
 echo "EVAL-FAIL: $fail check(s) unproven"; exit 1

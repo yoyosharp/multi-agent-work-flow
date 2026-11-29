@@ -18,8 +18,8 @@ driven by polling (the general mechanism): a scheduled poll runs
 `tick --diff` and records every wake notice in
 `.history/_runner-notices.md`, which the agent reads on activation. The
 periodic runner is a situational protocol — it applies only when the
-situation supports a push wake (tmux, or a working harness CLI resume),
-adding a faster cycle and prompt delivery on top of the polling. Resume
+situation supports a push wake (a working harness CLI resume —
+`codex queue`), adding a faster cycle and prompt delivery on top of the polling. Resume
 the Codex session when the user or workflow requires another poll. Use the
 package's exact scripts for status, task setup, server lifecycle, and gates.
 

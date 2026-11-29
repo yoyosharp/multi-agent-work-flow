@@ -4,7 +4,7 @@
 # for cmdline checks), and netstat.exe (port-ownership checks — the CIM
 # MSFT_NetTCPConnection class returns no rows on some machines, so the
 # probe and server.ps1 read the TCP table via netstat instead). It uses
-# only PowerShell/.NET; no WSL, Python, curl, tmux, or Bash is needed
+# only PowerShell/.NET; no WSL, Python, curl, or Bash is needed
 # for this automated probe.
 param()
 $ErrorActionPreference = 'Stop'
@@ -177,7 +177,6 @@ while ($true) {
     Pass 'Codex init keeps AGENTS.md and leaves CLAUDE.md untouched'
   } else { Fail 'Codex init entrypoint selection' $initOutput }
   if (Get-Command python,python3 -ErrorAction SilentlyContinue) { Skip 'Python dependency' 'not used by the Windows probe' } else { Pass 'no Python dependency' }
-  if (Get-Command tmux -ErrorAction SilentlyContinue) { Skip 'tmux dependency' 'not used by the Windows probe' } else { Pass 'no tmux dependency' }
 
   '== 2. server start / HTTP / status'
   $started = Invoke-Server 'start'

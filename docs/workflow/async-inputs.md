@@ -11,7 +11,7 @@ Detect durable state changes without re-reading context on a timer.
 **How:** The polling (`plane-poll`, every 30 min) is the general
 mechanism — always installed, on every platform and harness. On a
 non-empty diff it appends a notice to `.history/_runner-notices.md`
-and attempts the harness wake (`codex queue` / tmux send-keys). The
+and attempts the harness wake (`codex queue`). The
 runner (every 3 min) is situational — only where a push wake is supported.
 
 | Role | Linux/macOS | Windows |

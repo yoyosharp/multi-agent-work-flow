@@ -19,23 +19,23 @@
 #      plane.lock). Workers never run it — they obey the signal.
 #   2. Broadcast: writes .history/SHUTDOWN.md and one SHUTDOWN inbox row in
 #      every task with a live claim (DECLARED / GRANTED / EXECUTING /
-#      CHALLENGED), then nudges each such task's registered worker pane
-#      directly (shared send_wake from wake.sh) so delivery does not depend
+#      CHALLENGED), then nudges each such task's worker via the harness
+#      wake (wake.sh harness_wake) so delivery does not depend
 #      on the runner staying alive.
 #   3. Stops managed servers via server.sh stop only (blessed path, live
 #      verification) — an unverifiable server is reported, never raw-killed.
 #   4. Calls runner.sh uninstall (removes the scheduled job), writes
 #      .history/._watcher_stop (the runner exits at once — the filename is
-#      kept so live systems mid-migration are not broken), cleans the pane
-#      registry, appends the shutdown record to SHUTDOWN.md, releases
+#      kept so live systems mid-migration are not broken), cleans the legacy
+#      pane registry, appends the shutdown record to SHUTDOWN.md, releases
 #      plane.lock.
 #   5. Prints the still-live claims so the human knows which sessions to
 #      close or kill. Unreleased claims are left for the next boot's STALE
 #      handling — shutdown.sh never force-releases a claim.
 # Exit: 0 = shutdown signalled and plane-side teardown done · 2 = refused.
-# Windows: shutdown.ps1 (v6.6.2) mirrors this script; no tmux on Windows,
-# so worker nudges go through the harness wake instead of pane nudges, and
-# it uninstalls the poll job as well as the runner job.
+# Windows: shutdown.ps1 (v6.6.2) mirrors this script; worker nudges go
+# through the harness wake, and it uninstalls the poll job as well as the
+# runner job.
 set -u
 
 ROOT="${1:-$(cd "$(dirname "$0")/../../.." && pwd -P)}"
@@ -43,10 +43,9 @@ REASON="${2:-operator shutdown}"
 BIN="$(cd "$(dirname "$0")" && pwd -P)"
 cd "$ROOT" || { echo "SHUTDOWN-FAIL: cannot cd to project root $ROOT" >&2; exit 2; }
 [ -d .history ] || { echo "SHUTDOWN-FAIL: no .history/ under $ROOT" >&2; exit 2; }
-AGENT_CMD="${PLANE_AGENT_CMD:-claude}"
 log() { printf '%s\n' "$*"; }
 # Shared claim-row parser (v6.5, L-C4) + shared wake helper — sourced
-# before any parsing or waking. wake.sh's send_wake calls this log().
+# before any parsing or waking. wake.sh's harness_wake calls this log().
 . "$BIN/claim-rows.sh" 2>/dev/null || { echo "claim-rows.sh missing under $BIN — reinstall the package" >&2; exit 1; }
 . "$BIN/wake.sh" 2>/dev/null || { echo "wake.sh missing under $BIN — reinstall the package" >&2; exit 1; }
 
@@ -118,7 +117,7 @@ if [ -z "$role" ]; then
 fi
 echo "== shutdown: $REASON"
 
-# 2. broadcast + direct pane nudges
+# 2. broadcast + harness nudges
 ts="$(date -u '+%F %T UTC')"
 {
   echo "SHUTDOWN — $REASON"
@@ -134,11 +133,10 @@ for d in .history/*/; do
   [ -n "$rows" ] || continue
   printf '\nSHUTDOWN — %s (at %s)\n' "$REASON" "$ts" >> "${d}inbox.md"
   short="${slug#[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-}"
-  pane="$(head -1 ".history/._worker_panes/$short" 2>/dev/null | tr -d '[:space:]')"
-  send_wake "$pane" "shutdown: SHUTDOWN signalled for $short — checkpoint, release your claim, stop" "worker $slug"
+  harness_wake "worker" "$slug" "shutdown: SHUTDOWN signalled for $short — checkpoint, release your claim, stop"
   while IFS='|' read -r num worker phase status; do
     [ -n "$num" ] || continue
-    live_list="${live_list}  still live: $slug #$num $worker | $phase | $status (pane ${pane:-none})"$'\n'
+    live_list="${live_list}  still live: $slug #$num $worker | $phase | $status"$'\n'
   done <<EOF
 $rows
 EOF
@@ -158,7 +156,7 @@ for d in .history/*/; do
   esac
 done
 
-# 4. runner stop, pane registry, record, lock
+# 4. runner stop, legacy pane registry, record, lock
 bash "$BIN/runner.sh" uninstall 2>&1 | sed 's/^/runner: /' || echo "runner: uninstall failed — remove the scheduled job by hand"
 : > .history/._watcher_stop
 rm -f .history/._plane_pane
@@ -168,7 +166,7 @@ rm -rf .history/._worker_panes
   if [ -n "$live_list" ]; then printf 'claims still live at exit (human closes/kills these sessions):\n%s' "$live_list"; else echo "claims still live at exit: none"; fi
 } >> .history/SHUTDOWN.md
 bash "$BIN/lock.sh" release 2>&1 | sed 's/^/lock: /'
-echo "runner: scheduled job removed, stop marker written (it exits on it); pane registry cleaned; plane.lock released"
+echo "runner: scheduled job removed, stop marker written (it exits on it); legacy pane registry cleaned; plane.lock released"
 
 # 5. report
 if [ -n "$live_list" ]; then

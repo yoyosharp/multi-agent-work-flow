@@ -33,6 +33,20 @@
 # so a stale entry for a dead pid is a pre-existing limitation, shared
 # with the hook's registry read.
 #
+# Session-id fallback (v6.6.4, Codex/Windows only): inside a Codex sandbox
+# the Toolhelp snapshot shows ~3 processes and the agent ancestor is
+# invisible, so the pid walk returns 0 and the role could never be
+# declared (bug report 2026-11-29). The session id IS visible there
+# (CODEX_THREAD_ID / CODEX_SESSION_ID, equal in Codex 0.172) — when the
+# pid walk fails, this script falls back to the registry key
+# `session-<sanitized session id>` and writes the same two-line file
+# under it. The declare-once / refuse-different-role rules apply to the
+# session key exactly as to the pid key. The output message says which
+# key was used (pid vs session). DECLARE_ROLE_SESSION (env var) forces
+# the session path for selftest, parallel to DECLARE_ROLE_PID. The .sh
+# path is unchanged (pid-only); the hook reads the pid file first, then
+# the session file.
+#
 # Agent images are matched by EXACT name, never a substring: the Codex CLI
 # spawns `codex-command-runner-*.exe` between the shell and itself, and a
 # wrapper whose name merely contains `codex`/`claude` must not be
@@ -44,7 +58,10 @@
 # Codex sandbox - CIM is denied ("Access denied"), so the parent walk
 # read nothing and the role could never be declared. The parent chain is
 # read from a Toolhelp32 snapshot (kernel32) instead: no WMI/CIM
-# dependency, works both in and out of the sandbox.
+# dependency. Out of the sandbox the walk finds the agent ancestor; in
+# the sandbox the snapshot shows ~3 processes and the parent is
+# invisible, so the walk returns 0 — the session-id fallback above
+# covers that case instead of erroring out.
 #
 # The registry feeds the bash hook on linux/mac AND the Codex guard
 # (.agent/hooks/domain-guard.ps1) on Windows, which reads it first
@@ -155,24 +172,40 @@ function Find-AgentPid([int]$StartPid, $ProcessTable) {
 
 # Find the agent CLI pid: DECLARE_ROLE_PID overrides (selftest); else walk
 # the parent chain from this PowerShell process until an image name matches.
+# DECLARE_ROLE_SESSION (selftest only) forces the session path: the pid
+# walk is skipped and the value is used as the session key.
 $AgentPid = 0
 if ($env:DECLARE_ROLE_PID) { $AgentPid = [int]$env:DECLARE_ROLE_PID }
-else { $AgentPid = Find-AgentPid -StartPid $PID -ProcessTable (Get-ProcessTable) }
-if ($AgentPid -le 0) {
-  Write-Error "declare-role: no agent CLI process found (no ancestor process is claude/codex) - are you running inside an agent session?"
+elseif (-not $env:DECLARE_ROLE_SESSION) { $AgentPid = Find-AgentPid -StartPid $PID -ProcessTable (Get-ProcessTable) }
+# Session-id fallback (v6.6.4): when the pid walk fails (Codex sandbox),
+# use the session id as the registry key. Sanitize to [A-Za-z0-9._-];
+# reject empty. Only error out when BOTH are unavailable.
+$SessionKey = ''
+if ($env:DECLARE_ROLE_SESSION) { $SessionKey = ($env:DECLARE_ROLE_SESSION -replace '[^A-Za-z0-9._-]', '') }
+elseif ($AgentPid -le 0) {
+  $rawSession = if ($env:CODEX_THREAD_ID) { $env:CODEX_THREAD_ID } elseif ($env:CODEX_SESSION_ID) { $env:CODEX_SESSION_ID } else { '' }
+  $SessionKey = ($rawSession -replace '[^A-Za-z0-9._-]', '')
+}
+if ($AgentPid -le 0 -and -not $SessionKey) {
+  Write-Error "declare-role: no agent CLI process found (no ancestor process is claude/codex) and no Codex session id (CODEX_THREAD_ID / CODEX_SESSION_ID) - are you running inside an agent session?"
   exit 1
 }
-if ($Discover) { "agent-pid=$AgentPid"; exit 0 }
+$regName = if ($AgentPid -gt 0) { "$AgentPid" } else { "session-$SessionKey" }
+$keyDesc = if ($AgentPid -gt 0) { "agent pid $AgentPid" } else { "session $SessionKey" }
+if ($Discover) {
+  if ($AgentPid -gt 0) { "agent-pid=$AgentPid" } else { "session=$SessionKey" }
+  exit 0
+}
 $sessionsDir = Join-Path $Root '.history\_sessions'
 New-Item -ItemType Directory -Force -Path $sessionsDir | Out-Null
 # Role-change block (v6.6.1 §53/5): refuse re-declaring a DIFFERENT
-# role once one is registered for this pid. Same-role re-declaration
-# stays idempotent (the file is rewritten with the same role).
-$regFile = Join-Path $sessionsDir $AgentPid
+# role once one is registered for this key (pid or session). Same-role
+# re-declaration stays idempotent (the file is rewritten with the same role).
+$regFile = Join-Path $sessionsDir $regName
 if (Test-Path $regFile) {
   $existing = (Get-Content $regFile -ErrorAction SilentlyContinue | Where-Object { $_ -match '^role=' } | Select-Object -First 1) -replace '^role=', ''
   if ($existing -and ($existing -ne $Role)) {
-    Write-Error "declare-role: role already declared as '$existing' for this session (agent pid $AgentPid) - roles cannot be changed; start a new session for a different role"
+    Write-Error "declare-role: role already declared as '$existing' for this session ($keyDesc) - roles cannot be changed; start a new session for a different role"
     exit 1
   }
 }
@@ -181,5 +214,5 @@ if ($Role -eq 'worker') { $content += "`nslug=$Slug" }
 if (($Role -eq 'worker') -and ($Label -ne "")) { $content += "`nlabel=$Label" }
 $tmp = Join-Path $sessionsDir ".tmp.$PID"
 Set-Content -Path $tmp -Value $content -Encoding Ascii -NoNewline
-Move-Item -Path $tmp -Destination (Join-Path $sessionsDir $AgentPid) -Force
-"declare-role: role=$Role$(if ($Slug) { " slug=$Slug" })$(if ($Label) { " label=$Label" }) (agent pid $AgentPid)"
+Move-Item -Path $tmp -Destination $regFile -Force
+"declare-role: role=$Role$(if ($Slug) { " slug=$Slug" })$(if ($Label) { " label=$Label" }) ($keyDesc)"

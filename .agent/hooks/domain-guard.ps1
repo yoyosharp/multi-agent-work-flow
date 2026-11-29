@@ -44,17 +44,24 @@
 #      evidence, docs, and harness config freely, and runs read-only
 #      diagnostics. Out-of-repo paths are allowed (rule 1 still applies).
 #      Registry carve-out: a session may write exactly its own
-#      .history/_sessions/<agent-pid> file.
+#      .history/_sessions/<agent-pid> file — or, when the pid walk
+#      failed, its own .history/_sessions/session-<id> file (v6.6.4
+#      session fallback).
 #   4  claim-row domain (worker, best effort): when the claim row's Write
 #      domain cell has path tokens, a code write must sit under one of them.
 #
-# Role/slug: the registry (.history/_sessions/<agent-pid>, written by
-# declare-role.ps1) first, then WORKFLOW_ROLE/WORKFLOW_SLUG (WF_* aliases),
-# then cwd derivation (.worktree/<slug> -> worker; anything else -> plane).
-# The agent pid is found by walking the parent chain for an exact image-name
-# match (`claude`/`codex`) via a Toolhelp32 snapshot — CIM/WMI is denied
-# under the Codex sandbox, so the snapshot is the only reliable source.
-# HOOK_AGENT_PID overrides the walk (selftest).
+# Role/slug: the registry first — pid file (.history/_sessions/<agent-pid>)
+# then session file (.history/_sessions/session-<id>, v6.6.4: the Codex
+# sandbox hides the agent pid, so declare-role.ps1 falls back to the
+# session id from CODEX_THREAD_ID/CODEX_SESSION_ID and the hook reads the
+# same id from the stdin session_id) — then WORKFLOW_ROLE/WORKFLOW_SLUG
+# (WF_* aliases), then cwd derivation (.worktree/<slug> -> worker;
+# anything else -> plane). The agent pid is found by walking the parent
+# chain for an exact image-name match (`claude`/`codex`) via a Toolhelp32
+# snapshot — CIM/WMI is denied under the Codex sandbox, so the snapshot
+# is the only reliable source. HOOK_AGENT_PID overrides the walk (selftest).
+# When neither pid nor session id resolves, the hook falls back to cwd
+# derivation as before and never crashes.
 param()
 $ErrorActionPreference = 'Continue'
 
@@ -77,6 +84,12 @@ $Cwd = ''
 try { $Tool = [string]$payload.tool_name } catch { }
 try { $Cwd = [string]$payload.cwd } catch { }
 if (-not $Cwd) { $Cwd = (Get-Location).Path }
+
+# Session id (v6.6.4): the hook payload carries it (see the header
+# contract); sanitize to [A-Za-z0-9._-] exactly as declare-role.ps1 does.
+$SessionId = ''
+try { $SessionId = [string]$payload.session_id } catch { }
+$SessionKey = ($SessionId -replace '[^A-Za-z0-9._-]', '')
 
 $ToolInput = $null
 try { $ToolInput = $payload.tool_input } catch { }
@@ -204,21 +217,36 @@ function Find-AgentPid([int]$StartPid, $ProcessTable) {
   return 0
 }
 
+function Read-RoleFile([string]$Path) {
+  # Registry read shared by the pid file and the session file (v6.6.4):
+  # returns @{ Role = ''; Slug = '' } when absent or invalid (fail-closed).
+  $out = @{ Role = ''; Slug = '' }
+  if (-not (Test-Path $Path)) { return $out }
+  $lines = Get-Content $Path -ErrorAction SilentlyContinue
+  $r = ($lines | Where-Object { $_ -match '^role=' } | Select-Object -Last 1)
+  $s = ($lines | Where-Object { $_ -match '^slug=' } | Select-Object -Last 1)
+  if ($r) { $out.Role = ($r -replace '^role=', '').Trim() }
+  if ($s) { $out.Slug = ($s -replace '^slug=', '').Trim() }
+  if ($out.Role -notin @('plane', 'worker', 'scoper', 'helper')) { $out.Role = ''; $out.Slug = '' }
+  return $out
+}
+
 $Role = ''
 $Slug = ''
 $AgentPid = 0
 if ($env:HOOK_AGENT_PID) { $AgentPid = [int]$env:HOOK_AGENT_PID }
 else { $AgentPid = Find-AgentPid -StartPid $PID -ProcessTable (Get-ProcessTable) }
 if ($AgentPid -gt 0) {
-  $Reg = Join-Path $Root ".history\_sessions\$AgentPid"
-  if (Test-Path $Reg) {
-    $lines = Get-Content $Reg -ErrorAction SilentlyContinue
-    $r = ($lines | Where-Object { $_ -match '^role=' } | Select-Object -Last 1)
-    $s = ($lines | Where-Object { $_ -match '^slug=' } | Select-Object -Last 1)
-    if ($r) { $Role = ($r -replace '^role=', '').Trim() }
-    if ($s) { $Slug = ($s -replace '^slug=', '').Trim() }
-    if ($Role -notin @('plane', 'worker', 'scoper', 'helper')) { $Role = ''; $Slug = '' }
-  }
+  $rr = Read-RoleFile (Join-Path $Root ".history\_sessions\$AgentPid")
+  $Role = $rr.Role; $Slug = $rr.Slug
+}
+# Session fallback (v6.6.4): when the pid walk failed (Codex sandbox
+# hides the agent process) but the hook payload carries a session_id,
+# the session file is the registry — declare-role.ps1 wrote it under
+# the same key. The pid file wins when both exist.
+if (-not $Role -and $SessionKey) {
+  $rr = Read-RoleFile (Join-Path $Root ".history\_sessions\session-$SessionKey")
+  $Role = $rr.Role; $Slug = $rr.Slug
 }
 if (-not $Role) {
   $Role = if ($env:WORKFLOW_ROLE) { $env:WORKFLOW_ROLE } elseif ($env:WF_ROLE) { $env:WF_ROLE } else { '' }
@@ -317,8 +345,14 @@ if ($IsEdit) {
     if (-not (Test-Under $ap $Root)) { continue }  # out-of-repo: outside the workflow's jurisdiction
     $sessionsDir = Join-Path $Root '.history\_sessions'
     if (Test-Under $ap $sessionsDir) {
-      if ($AgentPid -gt 0 -and $ap -ieq (Join-Path $sessionsDir "$AgentPid")) { continue }
-      Write-Deny "registry files are per-session - you may write only your own .history/_sessions/<agent-pid> (yours: $(if ($AgentPid -gt 0) { $AgentPid } else { '<none>' })): $raw"
+      # Own registry file: the pid file when the pid walk succeeded, else
+      # the session file (v6.6.4) — exactly one file per session, never
+      # another session's.
+      $ownReg = ''
+      if ($AgentPid -gt 0) { $ownReg = Join-Path $sessionsDir "$AgentPid" }
+      elseif ($SessionKey) { $ownReg = Join-Path $sessionsDir "session-$SessionKey" }
+      if ($ownReg -and ($ap -ieq $ownReg)) { continue }
+      Write-Deny "registry files are per-session - you may write only your own registry file (yours: $(if ($ownReg) { Split-Path $ownReg -Leaf } else { '<none>' })): $raw"
     }
     # 0.scratch/ carve-out (v6.6.1 §53/4): the shared scratch dir is
     # writable by EVERY role (plane, worker, scoper, helper) for reports

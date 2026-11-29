@@ -17,8 +17,7 @@
 #   4. Registers the polling's scheduled job (plane-poll.ps1 -Install,
 #      idempotent — the general mechanism, always installed) and, only
 #      when the situation supports a push wake (a working Codex CLI is
-#      present — there is no tmux on Windows, so Codex is the only push
-#      wake here), the runner's scheduled job (runner.ps1 -Install,
+#      present — Codex is the only push wake here), the runner's scheduled job (runner.ps1 -Install,
 #      idempotent — the situational fast cycle). Records the plane
 #      session (.history/._plane_session: harness + session ID, for the
 #      harness wake).
@@ -30,7 +29,7 @@
 #      expanded: they hold nothing to ratify.
 # Exit: 0 = booted · 2 = refused (lock held / role not plane / no .history).
 # Mirrors linux/boot.sh; the Windows differences are the harness
-# detection (no parent-chain walk here — see below) and no tmux pane.
+# detection (no parent-chain walk here — see below).
 param([string]$Root)
 $ErrorActionPreference = 'Continue'
 if (-not $Root) { $Root = (Join-Path $PSScriptRoot '..\..\..' | Resolve-Path).Path }
@@ -60,8 +59,8 @@ if ($LASTEXITCODE -ne 0) { "BOOT-REFUSED: plane.lock not taken (see above) — e
 # is supported) + session record.
 # The poll is the general mechanism — it is always installed. The runner
 # is situational: install it only when a push wake is supported (a
-# working Codex CLI is present; there is no tmux on Windows, so a Claude
-# session has no push wake here and the notice file carries it).
+# working Codex CLI is present; a Claude session has no push wake here
+# and the notice file carries it).
 $pout = & powershell -File (Join-Path $Bin 'plane-poll.ps1') -Install 2>&1 | Out-String
 "poll: $($pout.Trim())"
 if ($LASTEXITCODE -ne 0) { "poll: scheduling failed — run plane-poll.ps1 -Install by hand on a timer (the workflow still works, checks need manual resumes)" }

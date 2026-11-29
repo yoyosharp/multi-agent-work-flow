@@ -5,14 +5,13 @@
 # `codex queue` on Codex). The GENERAL mechanism is the polling
 # (plane-poll.ps1, every 30 min) — it is always installed. The runner adds
 # a faster cycle and prompt delivery on top of the polling where a push is
-# supported. No watcher/tmux on Windows: the cycle's output IS the signal —
+# supported. No watcher on Windows: the cycle's output IS the signal —
 # the plane session reads the notice file (.history/_runner-notices.md) on
 # its next activation. One cycle:
 #   1. tick.ps1 -Plane -Diff (hard-fails on an unresolvable slug) → on a
 #      non-empty diff, append a notice (kind=diff, summary AND content)
-#      to .history/_runner-notices.md and attempt the harness wake
-#      (codex queue on Codex); no board on Windows
-#      (board.sh is linux/mac only).
+#      to .history/_runner-notices.md, attempt the harness wake
+#      (codex queue on Codex), and regenerate the board.
 #   2. Overdue check — WAITING/BLOCKED rows older than STALE_AFTER, oldest
 #      first → a notice (kind=overdue) + a harness wake. This is what
 #      catches a dead plan-review / §3.1 / test-result-review sub-agent:
@@ -50,6 +49,15 @@ function Get-TaskName {
   $bytes = [System.Text.Encoding]::UTF8.GetBytes($Root)
   $hash = [System.BitConverter]::ToString((New-Object System.Security.Cryptography.SHA256Managed).ComputeHash($bytes)).Replace('-','').Substring(0,12).ToLower()
   return "workflow-runner-$hash"
+}
+
+function Invoke-RegenBoard {
+  # regen_board — keep the static board fresh (track G; v6.4: + task pages).
+  # board.html and board/ are outside tick's diff, so this write cannot
+  # self-trigger a new cycle. Never fails the cycle: log and continue.
+  & (Join-Path $PSScriptRoot 'board.ps1') 2>&1 | Out-Null
+  if ($?) { Write-RunnerLog "board regenerated" }
+  else { Write-RunnerLog "board regen failed — static board.html is stale; serve mode still regenerates per GET" }
 }
 
 if ($Install) {
@@ -137,6 +145,7 @@ else {
   Write-RunnerLog "non-empty diff: $($diffLines[0])"
   Add-Notice 'plane' 'diff' 'plane-wake: .history changed' $tickOut
   Send-HarnessWake 'plane' '' 'plane-wake: .history changed' | Out-Null
+  Invoke-RegenBoard
 }
 
 # 2. overdue check — WAITING/BLOCKED rows older than STALE_AFTER, oldest first

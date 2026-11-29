@@ -1,8 +1,8 @@
-﻿# eval.ps1 — Windows eval suite (v6.6.2). Ports eval.sh's 44 scenarios to PowerShell.
+﻿# eval.ps1 — Windows eval suite (v6.6.5). Ports eval.sh's 47 scenarios to PowerShell.
 #
 # The gate that shows a v6 install behaves identically on a second project
 # or machine, instead of asserting it: it copies the package to a temp
-# project, installs it fresh (init.ps1 -Harness claude), and runs 44 scripted
+# project, installs it fresh (init.ps1 -Harness claude), and runs 47 scripted
 # scenarios against the INSTALLED copy — init, selftest, scaffold, tick,
 # anchors, ratify, risk, chain, runner, line cap, metrics row, API index
 # (miss/hit/stale/merge-conflict/cross-machine/migration), server lifecycle
@@ -21,8 +21,8 @@
 #     37/37b, 38c/d/e, 39/39b/c): domain-guard.sh is bash-only, no Windows
 #     port; the hook is proven by the linux/mac eval. Scenario 28's hook
 #     half is likewise skipped — the script-refusal half still runs.
-#   - board scenarios (30, 31/31b/c/d, 32/32b, 40): no board.ps1 on Windows
-#     (disclosed gap — the 5 missing windows mirrors).
+#   - board scenarios (30, 31/31b/c/d, 32/32b, 40): RUN on Windows since
+#     v6.6.5 (board.ps1, HttpListener serve, no Python).
 #   - 16b leak check: no /proc on Windows (same as the mac eval).
 #   - server scenarios (27, 27e, 29, 29b): skipped when no python/python3
 #     is on PATH (the boot command is `python -m http.server`).
@@ -385,17 +385,44 @@ if (Test-Path '.history\2026-11-11-evalsrv\server.pid') {
   }
 }
 
-# 30: board categories end-to-end — SKIP: no board.ps1 on Windows.
-Skip "30 board categories (no board.ps1)"
-# 31: auto-refresh tag — SKIP: no board.ps1 on Windows.
-Skip "31 meta refresh present with default 180 s (no board.ps1)"
-Skip "31b BOARD_REFRESH_SECS=45 honored (no board.ps1)"
-Skip "31c BOARD_REFRESH_SECS=0 disables the refresh tag (no board.ps1)"
-Skip "31d scroll-restore snippet present (no board.ps1)"
-# 32: runner regenerates the static board.html — SKIP: no board.ps1 on Windows
-# (the Windows runner has no board-regen step at all).
-Skip "32 runner regenerates board.html after a non-empty diff (no board.ps1)"
-Skip "32b board.html-only change: empty diff, no regen, no wake loop (no board.ps1)"
+# 30: board categories end-to-end (v6 track G) — kinds, chips, counts
+New-Item -ItemType Directory -Path '.history\2026-11-11-evalboard' -Force | Out-Null
+Set-Content -Path '.history\2026-11-11-evalboard\worklog.md' -Value @"
+- 2026-11-11 10:00 — plane (grant) kind:decision granted impl for evalboard
+- 2026-11-11 10:01 — plane (q) kind:question should we split this task?
+- 2026-11-11 10:02 — plane (stale) kind:blocker worker is BLOCKED on the fixture DB
+- 2026-11-11 10:03 — plane (tick) kind:status plane poll quiet, nothing changed
+- 2026-11-11 10:04 — plane (close) kind:handoff impl released, fix phase chartered
+- 2026-11-11 10:05 — plane (note) legacy line with no marker
+"@ -Encoding UTF8 -NoNewline
+$r = Run-PS1 "$BIN\board.ps1" @()
+$kMissing = @()
+foreach ($k in 'question','decision','blocker','status','handoff','uncategorized') {
+  if (-not (Has-Str '.history\board.html' "data-cat=`"$k`"")) { $kMissing += $k }
+}
+if (($kMissing.Count -eq 0) -and (Has-Str '.history\board.html' 'All \(6\)') -and (Has-Str '.history\board.html' 'question \(1\)') -and (Has-Str '.history\board.html' 'decision \(1\)') -and (Has-Str '.history\board.html' 'blocker \(1\)') -and (Has-Str '.history\board.html' 'status \(1\)') -and (Has-Str '.history\board.html' 'handoff \(1\)') -and (Has-Str '.history\board.html' 'uncategorized \(1\)') -and (-not (Has-Str '.history\board.html' 'kind:decision'))) { Ok "30 board categories: all 5 kinds + uncategorized, chips with counts, marker stripped" } else { Bad "30 board categories missing or counts wrong (missing: $($kMissing -join ' '))" }
+
+# 31: auto-refresh tag — default 180, override honored, 0 disables; scroll restore present
+if (Has-Str '.history\board.html' '<meta http-equiv="refresh" content="180">') { Ok "31 meta refresh present with default 180 s" } else { Bad "31 meta refresh tag missing or wrong default" }
+$env:BOARD_REFRESH_SECS = '45'
+$r = Run-PS1 "$BIN\board.ps1" @()
+if (Has-Str '.history\board.html' '<meta http-equiv="refresh" content="45">') { Ok "31b BOARD_REFRESH_SECS=45 honored" } else { Bad "31b refresh override ignored" }
+$env:BOARD_REFRESH_SECS = '0'
+$r = Run-PS1 "$BIN\board.ps1" @()
+if (Has-Str '.history\board.html' 'http-equiv="refresh"') { Bad "31c BOARD_REFRESH_SECS=0 still emits a refresh tag" } else { Ok "31c BOARD_REFRESH_SECS=0 disables the refresh tag" }
+Remove-Item Env:\BOARD_REFRESH_SECS -ErrorAction SilentlyContinue
+if (Has-Str '.history\board.html' 'boardScroll') { Ok "31d scroll-restore snippet present" } else { Bad "31d scroll-restore snippet missing" }
+
+# 32: runner regenerates the static board.html after a non-empty diff (v6 track G)
+Set-Content -Path '.history\board.html' -Value "SENTINEL-OLD-BOARD`n" -Encoding UTF8 -NoNewline
+Add-Content -Path '.history\2026-11-11-evalwatch\worklog.md' -Value "2026-11-11 10:10 — probe change for board regen" -Encoding UTF8
+$r = Run-PS1 "$BIN\runner.ps1" @()
+if ((Has-Str '.history\_runner.log' 'board regenerated') -and (-not (Has-Str '.history\board.html' 'SENTINEL-OLD-BOARD')) -and (Has-Str '.history\board.html' 'data-cat="decision"')) { Ok "32 runner regenerates board.html after a non-empty diff" } else { Bad "32 runner did not regenerate board.html" }
+Add-Content -Path '.history\board.html' -Value '<!-- board-only touch -->' -Encoding UTF8
+Copy-Item '.history\board.html' (Join-Path $EVAL_ROOT 'board-after-regen.html')
+$r = Run-PS1 "$BIN\runner.ps1" @()
+$tail32 = (Get-Content '.history\_runner.log' | Select-Object -Last 5) -join "`n"
+if (($tail32 -match 'empty diff — no wake') -and ((Get-FileHash '.history\board.html').Hash -eq (Get-FileHash (Join-Path $EVAL_ROOT 'board-after-regen.html')).Hash)) { Ok "32b board.html-only change: empty diff, no regen, no wake loop" } else { Bad "32b board.html write re-triggered the runner" }
 
 # 33: plane lock holder parsing (v6 track H) — malformed lock must not read
 # a timestamp as holder; stale takeover still works, new line well-formed
@@ -515,8 +542,29 @@ Skip "39c hook ignores a registry entry for a dead pid (bash hook only)"
 # cleanup: kill the fake agent CLI (no leak)
 Stop-Process -Id $regpid -Force -ErrorAction SilentlyContinue
 
-# 40: board v2 (v6.4) — SKIP: no board.ps1 on Windows.
-Skip "40 board v2: gates inbox + fleet matrix + task page (no board.ps1)"
+# 40: board v2 (v6.4) — overview gates/matrix + per-task detail page
+Add-Content -Path '.history\TASK_LIST.md' -Value "### 2026-11-21-evalboard2 — IN_PROGRESS`n- **Commits**: — (in progress)" -Encoding UTF8
+New-Item -ItemType Directory -Path '.history\2026-11-21-evalboard2' -Force | Out-Null
+Set-Content -Path '.history\2026-11-21-evalboard2\brief.md' -Value "- **Goal**: Eval board v2 goal.`n- **Manual-test**: scheduled" -Encoding UTF8 -NoNewline
+Set-Content -Path '.history\2026-11-21-evalboard2\workers.md' -Value @"
+| # | Worker | Phase | Status |
+|---|---|---|---|
+| 1 | w1 | impl | EXECUTING |
+"@ -Encoding UTF8 -NoNewline
+Set-Content -Path '.history\2026-11-21-evalboard2\qa.md' -Value @"
+# Q&A
+| # | Title | Status | Blocks |
+|---|-------|--------|--------|
+| Q1 | Eval question? | OPEN | impl |
+
+### Q1 — Eval question?
+- Context: eval fixture
+- **An:** *(human fills)*
+- **Ack:** —
+"@ -Encoding UTF8 -NoNewline
+Set-Content -Path '.history\2026-11-21-evalboard2\worklog.md' -Value "- 2026-11-21 10:00 — plane (charter) kind:status chartered evalboard2" -Encoding UTF8 -NoNewline
+$r = Run-PS1 "$BIN\board.ps1" @()
+if ((Test-Path '.history\board\evalboard2.html') -and (Has-Str '.history\board.html' 'Gates inbox') -and (Has-Str '.history\board.html' 'panel matrix') -and (Has-Str '.history\board.html' 'Q Q1') -and (Has-Str '.history\board\evalboard2.html' 'stepper') -and (Has-Str '.history\board\evalboard2.html' 'Delivery prerequisites') -and (Has-Str '.history\board\evalboard2.html' 'md-renderer begin') -and (Has-Str '.history\board\evalboard2.html' 'Eval board v2 goal')) { Ok "40 board v2: gates inbox + fleet matrix + task page (stepper, prerequisites, md renderer, goal)" } else { Bad "40 board v2 markers missing" }
 
 # 41: UTF-8 BOM (v6.6.2) — every package .ps1 starts with EF BB BF.
 $bomBad = @()
@@ -546,7 +594,28 @@ else { Bad "43 shutdown.ps1 missing or incomplete" }
 if ((Has-Str .history\_bin\windows\tick.ps1 '_plane_session') -and (Has-Str .history\_bin\windows\tick.ps1 'pid=') -and (Has-Str .history\_bin\windows\boot.ps1 'pid=')) { Ok "44 tick -Plane refresh is pid-gated and boot.ps1 records pid=" }
 else { Bad "44 lock-refresh gating missing from tick.ps1 or boot.ps1" }
 
-"== EVAL: $($script:pass) passed, $($script:fail) failed, $($script:skip) skipped (of $($script:pass + $script:fail + $script:skip) checks across 44 scenarios)"
+# 45: session fallback — declare-role.ps1 (v6.6.4). Inside a Codex sandbox
+# the Toolhelp parent walk sees ~3 processes and the agent pid is
+# undiscoverable, so declare-role falls back to a session-<id> registry
+# key (CODEX_THREAD_ID / CODEX_SESSION_ID, sanitized). Static here — no
+# Task Scheduler proof is claimed; the Windows selftest proves the behavior.
+if ((Has-Str .history\_bin\windows\declare-role.ps1 'CODEX_THREAD_ID') -and (Has-Str .history\_bin\windows\declare-role.ps1 'CODEX_SESSION_ID') -and (Has-Str .history\_bin\windows\declare-role.ps1 'session-\$SessionKey') -and (Has-Str .history\_bin\windows\declare-role.ps1 '\[\^A-Za-z0-9\._-\]') -and (Has-Str .history\_bin\windows\declare-role.ps1 'session \$SessionKey') -and (Has-Str .history\_bin\windows\declare-role.ps1 'DECLARE_ROLE_SESSION')) { Ok "45 declare-role.ps1 falls back to a session-<id> registry key when the pid walk fails" }
+else { Bad "45 declare-role.ps1 session fallback missing" }
+
+# 46: session fallback — domain-guard.ps1 (v6.6.4). The guard parses
+# session_id from the stdin payload and reads the session file after the
+# pid file; the pid file wins when both exist. Static here.
+if ((Has-Str .agent\hooks\domain-guard.ps1 'payload\.session_id') -and (Has-Str .agent\hooks\domain-guard.ps1 'session-\$SessionKey') -and (Has-Str .agent\hooks\domain-guard.ps1 'Read-RoleFile') -and (Has-Str .agent\hooks\domain-guard.ps1 'The pid file wins')) { Ok "46 domain-guard.ps1 reads the session file after the pid file" }
+else { Bad "46 domain-guard.ps1 session fallback missing" }
+
+# 47: session carve-out + fallbacks (v6.6.4). The rule 3 carve-out covers
+# the session file; a session with no declaration still resolves as plane
+# (cwd derivation, last resort) and HOOK_AGENT_PID still overrides.
+# Static here.
+if ((Has-Str .agent\hooks\domain-guard.ps1 'session-\$SessionKey') -and (Has-Str .agent\hooks\domain-guard.ps1 'registry files are per-session') -and (Has-Str .agent\hooks\domain-guard.ps1 'else \{ \$Role = ''plane'' \}') -and (Has-Str .agent\hooks\domain-guard.ps1 'HOOK_AGENT_PID')) { Ok "47 guard carve-out covers the session file; plane fallback + HOOK_AGENT_PID override intact" }
+else { Bad "47 guard session carve-out or plane fallback missing" }
+
+"== EVAL: $($script:pass) passed, $($script:fail) failed, $($script:skip) skipped (of $($script:pass + $script:fail + $script:skip) checks across 47 scenarios)"
 if ($script:fail -eq 0) { "EVAL-PASS (windows): every running check passed"; exit 0 }
 "EVAL-FAIL: $($script:fail) check(s) unproven"; exit 1
 } finally {

@@ -29,9 +29,7 @@ conflicting writers. **How:**
 - Register a **durable** recurring wake every `HOT_RATE`: `tick.sh --diff <slug>` /
   `tick.ps1 -Diff -Slugs <slug>`. No output = no-op; `POLL-RATE x → y` = re-register at y (delete +
   recreate, same prompt); any changed diff snaps back to `HOT_RATE`. Verify the wake exists (CronList)
-  before declaring boot complete. If you run inside tmux, also record your pane so the plane can
-  wake you on inbox changes (create the dir first):
-  `tmux display-message -p '#{session_name}:#{window_index}.#{pane_id}' > .history/._worker_panes/<slug>` — unregistered workers simply stay on polling.
+  before declaring boot complete.
 
 ## 2. Resume safely
 

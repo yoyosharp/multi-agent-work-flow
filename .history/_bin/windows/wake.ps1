@@ -5,8 +5,8 @@
 #   harness that owns the session. Codex:
 #   `codex queue --thread <session-id> --message <msg>` (the session
 #   ID from .history/._plane_session, workers in
-#   .history/._worker_sessions/<slug>). There is no tmux on Windows, so
-#   a Claude session has no push wake here — the notice stays in
+#   .history/._worker_sessions/<slug>). A Claude session has no push
+#   wake here — the notice stays in
 #   .history/_runner-notices.md and the agent reads it on its next
 #   activation. `codex resume` is NOT a wake — it is a reopen (new
 #   process, full transcript reload); never use it here. A wake that

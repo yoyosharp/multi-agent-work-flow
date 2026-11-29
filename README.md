@@ -1,4 +1,4 @@
-# Set-up v6.6.3 — anchors-based control-plane / parallel-agents workflow
+# Set-up v6.6.5 — anchors-based control-plane / parallel-agents workflow
 
 **Self-contained**: everything needed ships inside this folder, whatever it
 is named. Get the template from where the user says (a URL → clone; a
@@ -15,9 +15,11 @@ git clone <WORKFLOW_REPO_URL> .workflow   # URL → nested clone (ignored via /.
 # or: cp -r <local-template>/. <target-project>/   # local path → copy
 ```
 
+**What makes this v6.6.5**: a Windows-native board (`board.ps1` — static generation + HttpListener serve on 127.0.0.1, no Python) with a `regen_board` step in `runner.ps1` and `plane-poll.ps1` so the static board stays fresh; and the push wake is `codex queue` only — polling + the scheduler + the wake-gate hook cover the wake path.
+**What makes this v6.6.4**: the declare-role session-id fallback — inside a Codex sandbox on Windows the Toolhelp parent walk sees ~3 processes and the agent pid is undiscoverable, so `declare-role.ps1` failed and every sandboxed session fell back to plane; now it falls back to a `session-<id>` registry key (from `CODEX_THREAD_ID` / `CODEX_SESSION_ID`) and `domain-guard.ps1` reads the session file after the pid file, with the declare-once / refuse-different-role rules applying to the session key too.
 **What makes this v6.6.3**: the instruction-set authority cleanup — every workflow rule collapses to one normative home (timing constants, release machine, delivery rule, token lifecycle) with the rest citing by ID instead of restating; development-phase rationale/history is stripped out of the boot-read files into `dump/deleted-in-v6.6.3/`; and `layers.txt` becomes `docs/workflow/layers.md`.
 **What makes this v6.6.2**: every Windows `.ps1` carries a UTF-8 BOM (PowerShell 5.1 misreads BOM-less UTF-8 as ANSI and the file fails to parse — reproduced live); a BOM gate in `init.ps1`/`selftest.ps1` proves it; a Windows `shutdown.ps1` mirrors `linux/shutdown.sh` (stop marker + uninstalls the runner/poll tasks + releases `plane.lock`); `tick -Plane` refreshes the lock only while a live plane session is recorded, so a dead plane's lock ages out instead of blocking the next boot forever; and the runner/poll scheduled tasks register with an S4U principal, which is what actually stops the console flash (`-WindowStyle Hidden` alone does not).
-**What makes this v6.6**: polling is the general mechanism and the runner is a situational protocol (the v6.5 runner-centric framing is superseded). The general polling (`plane-poll`, every 30 min) detects changes with `tick --diff` and records every wake notice in the durable notice file (`.history/_runner-notices.md`), which the agent reads on activation; the push wake is `codex queue` on Codex and tmux send-keys on Claude, and a `UserPromptSubmit` hook gates the Claude scheduled wake so a noop tick costs 0 tokens. The helper's allowlist is domain-shaped (it can write any file belonging to the workflow install, never project/task files), and the helper applies the guards at the end of adoption. ADOPT.md gains harness-specific sections (Codex / Claude Code; Linux / Windows). The poll-rate ladder stays as a backup/failsafe, not the primary cost control.
+**What makes this v6.6**: polling is the general mechanism and the runner is a situational protocol (the v6.5 runner-centric framing is superseded). The general polling (`plane-poll`, every 30 min) detects changes with `tick --diff` and records every wake notice in the durable notice file (`.history/_runner-notices.md`), which the agent reads on activation; the push wake is `codex queue` on Codex, and a `UserPromptSubmit` hook gates the Claude scheduled wake so a noop tick costs 0 tokens. The helper's allowlist is domain-shaped (it can write any file belonging to the workflow install, never project/task files), and the helper applies the guards at the end of adoption. ADOPT.md gains harness-specific sections (Codex / Claude Code; Linux / Windows). The poll-rate ladder stays as a backup/failsafe, not the primary cost control.
 **What makes this v6.5**: the plan gate (a fourth gate file, `plan.md`, with mutual agreement between plane and worker — plane CLEAN for a rev plus the worker's rev-cited acceptance), the periodic runner (one 3-min cycle replacing the watcher + poll backstop), and the audit consolidation (a 45-item core spec, one shared claim-row parser, buried rules promoted into the checklists that execute them).
 **What makes this v6**: binding lives in behavioral anchors with mechanical
 evidence (`docs/workflow/anchors.md` + the `closecheck anchors` gate), not
@@ -171,21 +173,11 @@ line-count check enforces the cap.
    diff is non-empty; the agent reads the notice file on activation.
    The periodic runner is a situational protocol, not the default:
    install it (cron / Task Scheduler, every 3 min — `runner.sh
-   install`) only when the situation supports a push wake (a tmux pane
-   is registered, or a working harness CLI resume — `codex queue` on
-   Codex); where no push is supported there is no runner, and polling
-   carries the workflow. Without a scheduler, checks require manual
-   session resumes. If you do run the plane session inside tmux
-   (`tmux new -s plane`, run the agent, `Ctrl-b d` to detach,
-   `tmux attach -t plane` to reattach), the runner's wake can type into
-   the pane. Keep the session behaving like a normal
-   terminal: in `~/.tmux.conf`, set `set -g mouse on` (the wheel then
-   scrolls scrollback instead of reaching the agent as input) and
-   `set -g history-limit 50000` (the 2000-line default loses a long
-   session's history fast), then `tmux source-file ~/.tmux.conf`.
-   Without mouse mode the wheel and arrow keys reach the agent and
-   surface as `unknown command`.
+   install`) only when the situation supports a push wake (a working
+   harness CLI resume — `codex queue` on Codex); where no push is
+   supported there is no runner, and polling carries the workflow.
+   Without a scheduler, checks require manual session resumes.
    On Windows, also run `powershell -NoProfile -ExecutionPolicy Bypass
    -File .\run-server-matrix.ps1`; it exercises the PowerShell server
-   lifecycle without WSL, Python, curl, tmux, or Bash. Results print to
+   lifecycle without WSL, Python, curl, or Bash. Results print to
    stdout; the Windows-only skips are reported inline.

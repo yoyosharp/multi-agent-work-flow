@@ -56,7 +56,6 @@ fi
 if [ -r /proc/net/tcp ]; then ok "/proc/net/tcp readable (port check available)"
 elif command -v lsof >/dev/null 2>&1; then ok "lsof present (port check available)"
 else bad "no port-check mechanism (/proc/net/tcp unreadable, no lsof) — record the fallback in test 10"; fi
-command -v tmux >/dev/null 2>&1 && ok "tmux present: $(tmux -V)" || echo "  tmux missing — manual test 7 needs a tmux pane; record it"
 
 echo "== scratch project"
 rm -rf "$SCRATCH"; mkdir -p "$SCRATCH/.history/2026-11-11-srv" "$SCRATCH/.worktree/srv" "$SCRATCH/.history/_bin" "$SCRATCH/.claude/hooks"
@@ -163,7 +162,7 @@ echo "Next: manual tests 7-11 are listed inline at the end of this file — reco
 # ## Manual tests (record by hand)
 #
 # 7. **Real CLI kill-gate firing + harness pre-grant**: in a live
-#    worker session (tmux, `WORKFLOW_ROLE=worker`, a real task slug
+#    worker session (`WORKFLOW_ROLE=worker`, a real task slug
 #    holding the manual-test token), run (a) raw `kill <pid>` — which
 #    layer blocks first, the harness or the hook, and what does the
 #    agent see in each case? Record the exact message. (b) the blessed

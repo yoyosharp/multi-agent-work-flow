@@ -7,11 +7,11 @@
 #   1. tick.ps1 -Plane -Diff (hard-fails on an unresolvable slug) → on a
 #      non-empty diff, append a notice (kind=diff, summary AND content)
 #      to .history/_runner-notices.md and attempt the harness wake
-#      (codex queue on Codex; no tmux on Windows, so a Claude session
-#      has no push wake here — the notice is the mechanism, read on the
-#      agent's next activation). On an empty diff, nothing happens — no
+#      (codex queue on Codex; a Claude session has no push wake here —
+#      the notice is the mechanism, read on the agent's next activation),
+#      and regenerate the board. On an empty diff, nothing happens — no
 #      notice, no wake. A failed wake is NOT an error: the notice stays
-#      in the file. No board on Windows (board.sh is linux/mac only).
+#      in the file.
 #   2. Worker wakes: per-task inbox.md changes against snapshots wake a
 #      WAITING worker — inbox changes only, one wake per slug per cycle,
 #      never on the wake text alone. Each worker wake is a notice
@@ -60,6 +60,15 @@ function Get-TaskName {
   $bytes = [System.Text.Encoding]::UTF8.GetBytes($Root)
   $hash = [System.BitConverter]::ToString((New-Object System.Security.Cryptography.SHA256Managed).ComputeHash($bytes)).Replace('-','').Substring(0,12).ToLower()
   return "workflow-poll-$hash"
+}
+
+function Invoke-RegenBoard {
+  # regen_board — keep the static board fresh (track G; v6.4: + task pages).
+  # board.html and board/ are outside tick's diff, so this write cannot
+  # self-trigger a new cycle. Never fails the cycle: log and continue.
+  & (Join-Path $PSScriptRoot 'board.ps1') 2>&1 | Out-Null
+  if ($?) { Write-PollLog "board regenerated" }
+  else { Write-PollLog "board regen failed — static board.html is stale; serve mode still regenerates per GET" }
 }
 
 if ($Install) {
@@ -160,6 +169,7 @@ else {
   Write-PollLog "non-empty diff: $($diffLines[0])"
   Add-Notice 'plane' 'diff' 'plane-wake: .history changed' $tickOut
   Send-HarnessWake 'plane' '' 'plane-wake: .history changed' | Out-Null
+  Invoke-RegenBoard
 }
 
 # 2. worker wakes — inbox change + waiting worker

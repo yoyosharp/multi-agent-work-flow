@@ -61,7 +61,7 @@ it, read its receipt, and do only the judgement parts yourself. Never improvise 
 9. **Register the polling (general) and the runner (situational).** Register the polling (cron / Task
    Scheduler, every 30 min) and verify it before declaring boot complete. The polling is the general
    mechanism, always installed. Install the runner (cron / Task Scheduler, every 3 min) only when the
-   situation supports a push wake (a tmux pane, or a working harness CLI resume).
+   situation supports a push wake (a working harness CLI resume — `codex queue`).
 
 ## Verification (init is not complete until all pass)
 
@@ -78,6 +78,6 @@ it, read its receipt, and do only the judgement parts yourself. Never improvise 
 
 - Blind-copy upgrade: never copy a package over an adopted install without the receipt's diff — adopted values
    and local `_bin/` fixes are reverted by a blind copy. Existing mode keeps; flags; you port.
-- Degraded floor (no hook support, no tmux, no scheduler): the install still works as v5.3 polling-only, but
+- Degraded floor (no hook support, no scheduler): the install still works as v5.3 polling-only, but
    the receipt must say so and you must tell the human — never present a degraded install as a full one.
 

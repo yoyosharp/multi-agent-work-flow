@@ -17,13 +17,11 @@
 #      boot.sh never takes a lock over; the plane escalates to the human.
 #   4. Registers the polling's scheduled job (plane-poll.sh install,
 #      idempotent — the general mechanism, always installed) and, only
-#      when the situation supports a push wake (a tmux pane is registered
-#      or a working harness CLI is present), the runner's scheduled job
+#      when the situation supports a push wake (a working harness CLI
+#      is present — `codex queue`), the runner's scheduled job
 #      (runner.sh install, idempotent — the situational fast cycle).
 #      Records the plane session (.history/._plane_session: harness +
-#      session ID, for the harness wake) and registers the plane pane
-#      from $TMUX (the watcher used to do this at start; a cron-invoked
-#      poll/runner has no $TMUX).
+#      session ID, for the harness wake).
 #   5. Prints ONE summary: lock, runner state, and a sweep of the LIVE tasks
 #      only (status.sh, one call — it already loops every task). DONE /
 #      DELIVERED tasks are listed as counts, never expanded: they hold
@@ -111,22 +109,21 @@ echo "lock: $lout"
 [ "$lrc" -eq 0 ] || { echo "BOOT-REFUSED: plane.lock not taken (see above) — escalate to the human, do not retry" >&2; exit 2; }
 
 # 4. poll (general, always) + runner (situational, only when a push wake
-# is supported) + session record + plane pane from $TMUX (the watcher used
-# to do this at start; a cron-invoked poll/runner has no $TMUX).
+# is supported) + session record.
 # The poll is the general mechanism — it is always installed. The runner
-# is situational: install it only when a push wake is supported (a tmux
-# pane is registered, or a working harness CLI resume is present).
+# is situational: install it only when a push wake is supported (a working
+# harness CLI resume is present — `codex queue`).
 pout="$(bash "$BIN/plane-poll.sh" install 2>&1)"; prc=$?
 echo "poll: $pout"
 [ "$prc" -ne 0 ] && echo "poll: scheduling failed — run plane-poll.sh by hand on a timer (the workflow still works, checks need manual resumes)"
 if [ "${RUNNER_DISABLE:-0}" = "1" ]; then
   echo "runner: disabled by RUNNER_DISABLE=1 — polling only"
-elif command -v tmux >/dev/null 2>&1 || command -v codex >/dev/null 2>&1; then
+elif command -v codex >/dev/null 2>&1; then
   rout="$(bash "$BIN/runner.sh" install 2>&1)"; rrc=$?
   echo "runner: $rout"
   [ "$rrc" -ne 0 ] && echo "runner: scheduling failed — the poll still runs (every 30 min); run runner.sh by hand on a timer for the fast cycle"
 else
-  echo "runner: not installed — no push wake supported here (no tmux, no codex CLI); the polling carries the workflow"
+  echo "runner: not installed — no push wake supported here (no codex CLI); the polling carries the workflow"
 fi
 # Session record (.history/._plane_session): harness + session ID, for the
 # harness wake (wake.sh harness_wake). The harness is detected from the
@@ -164,13 +161,6 @@ if [ -n "${WORKFLOW_SESSION_ID:-}" ]; then
   echo "plane session recorded: harness=$harness (push wake available)"
 else
   echo "plane session recorded: harness=$harness, no session ID — push wake unavailable until the agent records its session ID in .history/._plane_session (the notice file still carries every wake)"
-fi
-if command -v tmux >/dev/null 2>&1 && [ -n "${TMUX:-}" ]; then
-  pane="$(tmux display-message -p '#{session_name}:#{window_index}.#{pane_id}' 2>/dev/null || true)"
-  if [ -n "$pane" ] && [ "$(cat .history/._plane_pane 2>/dev/null)" != "$pane" ]; then
-    printf '%s\n' "$pane" > .history/._plane_pane
-    echo "plane pane registered: $pane"
-  fi
 fi
 
 # 5. sweep — one status.sh call; live tasks only, terminal tasks as counts

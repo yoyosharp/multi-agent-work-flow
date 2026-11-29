@@ -438,6 +438,11 @@ if (-not (Select-String -Path '.history\_bin\windows\declare-role.ps1' -Pattern 
 else { "  SELFTEST-FAIL: declare-role.ps1 still depends on WMI/CIM - unusable under the Codex sandbox"; $fail = 1 }
 if (Select-String -Path '.history\_bin\windows\declare-role.ps1' -Pattern '\^\(claude\|codex\)' -Quiet) { "  ok: declare-role.ps1 matches claude|codex by exact image name, not a substring" }
 else { "  SELFTEST-FAIL: declare-role.ps1 does not match the agent image by exact name (wrapper processes would be registered)"; $fail = 1 }
+# v6.6.4 session fallback (static): when the pid walk fails in the Codex
+# sandbox, declare-role.ps1 falls back to a session-<id> registry key
+# (CODEX_THREAD_ID / CODEX_SESSION_ID, sanitized to [A-Za-z0-9._-]).
+if ((Select-String -Path '.history\_bin\windows\declare-role.ps1' -Pattern 'CODEX_THREAD_ID' -Quiet) -and (Select-String -Path '.history\_bin\windows\declare-role.ps1' -Pattern 'CODEX_SESSION_ID' -Quiet) -and (Select-String -Path '.history\_bin\windows\declare-role.ps1' -Pattern 'session-\$SessionKey' -Quiet) -and (Select-String -Path '.history\_bin\windows\declare-role.ps1' -Pattern '\[\^A-Za-z0-9\._-\]' -Quiet) -and (Select-String -Path '.history\_bin\windows\declare-role.ps1' -Pattern 'DECLARE_ROLE_SESSION' -Quiet)) { "  ok: declare-role.ps1 falls back to a session-<id> registry key when the pid walk fails (v6.6.4)" }
+else { "  SELFTEST-FAIL: declare-role.ps1 session fallback missing"; $fail = 1 }
 # v6.6.1 §53/5 (behavioral): same role re-declared is idempotent, a
 # DIFFERENT role is refused and the entry is left unchanged. The
 # fixture root + injected pid avoid the parent-chain walk-up.
@@ -457,6 +462,28 @@ if (($rc3 -ne 0) -and ((Get-Content $regFile) -contains 'role=plane')) { "  ok: 
 else { "  SELFTEST-FAIL: declare-role.ps1 allowed a role change — the role-change block is unproven"; $fail = 1 }
 Remove-Item Env:WORKFLOW_ROOT -ErrorAction SilentlyContinue
 Remove-Item Env:DECLARE_ROLE_PID -ErrorAction SilentlyContinue
+# v6.6.4 session fallback (behavioral): DECLARE_ROLE_SESSION forces the
+# session path (parallel to DECLARE_ROLE_PID for the pid path) — the pid
+# walk is skipped, so the gate is deterministic whether or not this shell
+# runs under an agent. Same role re-declared is idempotent; a DIFFERENT
+# role is refused and the entry is left unchanged; the output names the
+# session key.
+$drRoot2 = Join-Path $work 'declare-role-session-root'
+New-Item -ItemType Directory -Path "$drRoot2\.history" -Force | Out-Null
+$env:WORKFLOW_ROOT = $drRoot2
+$env:DECLARE_ROLE_SESSION = 'test-session-123'
+$out1 = & powershell -File (Join-Path $bin 'declare-role.ps1') -Role helper 2>$null; $rc1 = $LASTEXITCODE
+$regFile2 = Join-Path $drRoot2 '.history\_sessions\session-test-session-123'
+$sesOk = ($rc1 -eq 0) -and (Test-Path $regFile2) -and ((Get-Content $regFile2) -contains 'role=helper') -and ($out1 -match '\(session test-session-123\)')
+$null = & powershell -File (Join-Path $bin 'declare-role.ps1') -Role helper 2>$null; $rc2 = $LASTEXITCODE
+$sesOk = $sesOk -and ($rc2 -eq 0) -and ((Get-Content $regFile2) -contains 'role=helper')
+if ($sesOk) { "  ok: declare-role.ps1 declares via a session-<id> registry file when the pid walk fails (v6.6.4)" }
+else { "  SELFTEST-FAIL: declare-role.ps1 did not declare via the session key"; $fail = 1 }
+$null = & powershell -File (Join-Path $bin 'declare-role.ps1') -Role plane 2>$null; $rc3 = $LASTEXITCODE
+if (($rc3 -ne 0) -and ((Get-Content $regFile2) -contains 'role=helper')) { "  ok: declare-role.ps1 refuses a different role for the same session key (v6.6.4)" }
+else { "  SELFTEST-FAIL: declare-role.ps1 allowed a role change on the session key"; $fail = 1 }
+Remove-Item Env:WORKFLOW_ROOT -ErrorAction SilentlyContinue
+Remove-Item Env:DECLARE_ROLE_SESSION -ErrorAction SilentlyContinue
 if ((Select-String -Path (Join-Path $AgentDir 'hooks\domain-guard.sh') -Pattern '_sessions' -Quiet) -and (Select-String -Path (Join-Path $AgentDir 'hooks\domain-guard.sh') -Pattern 'HOOK_AGENT_PID' -Quiet) -and (Select-String -Path (Join-Path $AgentDir 'hooks\domain-guard.sh') -Pattern 'find_agent_pid' -Quiet) -and (Select-String -Path (Join-Path $AgentDir 'hooks\domain-guard.sh') -Pattern 'registry files are per-session' -Quiet)) { "  ok: hook reads the registry first (HOOK_AGENT_PID override, per-session carve-out)" }
 else { "  SELFTEST-FAIL: hook missing the registry read / override / carve-out"; $fail = 1 }
 # v6.6 - Codex harness: the PreToolUse guard is ported to PowerShell and
@@ -469,6 +496,12 @@ if ($AgentDir -eq '.agent') {
   else { "  SELFTEST-FAIL: domain-guard.ps1 missing the domain-shaped helper allowlist or server-stop deny"; $fail = 1 }
   if ((Test-Path $hps) -and (Select-String -Path $hps -Pattern '_sessions' -Quiet) -and (Select-String -Path $hps -Pattern 'HOOK_AGENT_PID' -Quiet) -and (Select-String -Path $hps -Pattern 'Find-AgentPid' -Quiet) -and (Select-String -Path $hps -Pattern 'registry files are per-session' -Quiet)) { "  ok: domain-guard.ps1 reads the registry first (HOOK_AGENT_PID override, per-session carve-out)" }
   else { "  SELFTEST-FAIL: domain-guard.ps1 missing the registry read / override / carve-out"; $fail = 1 }
+  # v6.6.4 session fallback (static): the guard parses session_id from
+  # the stdin payload and reads the session file after the pid file; the
+  # carve-out covers the session file; cwd derivation (plane) stays the
+  # last resort and HOOK_AGENT_PID still overrides.
+  if ((Test-Path $hps) -and (Select-String -Path $hps -Pattern 'payload\.session_id' -Quiet) -and (Select-String -Path $hps -Pattern 'session-\$SessionKey' -Quiet) -and (Select-String -Path $hps -Pattern 'Read-RoleFile' -Quiet) -and (Select-String -Path $hps -Pattern 'The pid file wins' -Quiet) -and (Select-String -Path $hps -Pattern 'else \{ \$Role = ''plane'' \}' -Quiet)) { "  ok: domain-guard.ps1 reads the session file after the pid file; carve-out + plane fallback intact (v6.6.4)" }
+  else { "  SELFTEST-FAIL: domain-guard.ps1 session fallback missing"; $fail = 1 }
   if (Test-Path '.codex\hooks.json') {
     $hj = $null
     try { $hj = (Get-Content '.codex\hooks.json' -Raw) | ConvertFrom-Json } catch { }
@@ -592,5 +625,19 @@ if ((Select-String -Path (Join-Path $bin 'tick.ps1') -Pattern 'BACKUP / failsafe
 else { "  SELFTEST-FAIL: tick.ps1 does not state the ladder's backup role (§51)"; $fail = 1 }
 if ((Test-Path 'docs\workflow\polling-test-matrix.md') -and (Select-String -Path 'docs\workflow\polling-test-matrix.md' -Pattern 'codex queue' -Quiet) -and (Select-String -Path 'docs\workflow\polling-test-matrix.md' -Pattern 'wake gate' -Quiet) -and (Select-String -Path 'docs\workflow\polling-test-matrix.md' -Pattern 'self-polling' -Quiet) -and (Select-String -Path 'docs\workflow\polling-test-matrix.md' -Pattern 'Failure modes' -Quiet)) { "  ok: polling test matrix exists and compares the three activation options (§51)" }
 else { "  SELFTEST-FAIL: polling test matrix missing or does not cover the three options (§51)"; $fail = 1 }
+# v6.6.5 board.ps1 (static): the Windows board exists, generates statically
+# (Gen-All / Gen-Overview / Gen-TaskPage / Collect-Tasks), sources the
+# shared claim-rows.ps1 parser instead of re-implementing it, honors the
+# board.sh env vars (PORT, IDE_SCHEME, BOARD_OUT, BOARD_REFRESH_SECS),
+# and serves via .NET HttpListener on 127.0.0.1 only (no Python) with the
+# /fill + /relay routes, a sha256 hash guard (409 stale, nothing written),
+# and BOARD_SERVE=1 so the gate forms render.
+$boardPs1 = Join-Path $bin 'board.ps1'
+if ((Test-Path $boardPs1) -and (Select-String -Path $boardPs1 -Pattern 'function Gen-All' -Quiet) -and (Select-String -Path $boardPs1 -Pattern 'function Gen-Overview' -Quiet) -and (Select-String -Path $boardPs1 -Pattern 'function Gen-TaskPage' -Quiet) -and (Select-String -Path $boardPs1 -Pattern 'function Collect-Tasks' -Quiet) -and (Select-String -Path $boardPs1 -Pattern 'claim-rows.ps1' -Quiet) -and (Select-String -Path $boardPs1 -Pattern 'Get-ClaimRows' -Quiet) -and (Select-String -Path $boardPs1 -Pattern 'BOARD_OUT' -Quiet) -and (Select-String -Path $boardPs1 -Pattern 'BOARD_REFRESH_SECS' -Quiet) -and (Select-String -Path $boardPs1 -Pattern 'IDE_SCHEME' -Quiet)) { "  ok: board.ps1 generates statically (Gen-All/Overview/TaskPage/Collect-Tasks, claim-rows.ps1, board.sh env vars)" }
+else { "  SELFTEST-FAIL: board.ps1 missing or it does not carry the static generation + claim-rows parser + env vars"; $fail = 1 }
+if ((Test-Path $boardPs1) -and (Select-String -Path $boardPs1 -Pattern 'HttpListener' -Quiet) -and (Select-String -Path $boardPs1 -Pattern '127.0.0.1' -Quiet) -and (Select-String -Path $boardPs1 -Pattern '/fill' -Quiet) -and (Select-String -Path $boardPs1 -Pattern '/relay' -Quiet) -and (Select-String -Path $boardPs1 -Pattern 'SHA256' -Quiet) -and (Select-String -Path $boardPs1 -Pattern '409' -Quiet) -and (Select-String -Path $boardPs1 -Pattern 'BOARD_SERVE' -Quiet)) { "  ok: board.ps1 serves via HttpListener on 127.0.0.1 (/fill + /relay, sha256 guard, 409 stale, BOARD_SERVE=1)" }
+else { "  SELFTEST-FAIL: board.ps1 missing the HttpListener serve mode, routes, hash guard, or BOARD_SERVE"; $fail = 1 }
+if ((Select-String -Path (Join-Path $bin 'runner.ps1') -Pattern 'Invoke-RegenBoard' -Quiet) -and (Select-String -Path (Join-Path $bin 'runner.ps1') -Pattern 'board regenerated' -Quiet) -and (Select-String -Path (Join-Path $bin 'plane-poll.ps1') -Pattern 'Invoke-RegenBoard' -Quiet) -and (Select-String -Path (Join-Path $bin 'plane-poll.ps1') -Pattern 'board regenerated' -Quiet)) { "  ok: runner.ps1 + plane-poll.ps1 regenerate the static board after a non-empty diff" }
+else { "  SELFTEST-FAIL: runner.ps1 / plane-poll.ps1 lost the board regen step"; $fail = 1 }
 if ($fail -eq 0) { "SELFTEST-PASS: every gate demonstrated failing and passing"; exit 0 }
 else { "SELFTEST-FAIL: one or more gates unproven"; exit 1 }

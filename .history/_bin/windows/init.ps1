@@ -96,8 +96,6 @@ if ($Harness -eq "claude") {
 } elseif ((Test-Path "$Root\AGENTS.md") -and (Select-String -Path "$Root\AGENTS.md" -Pattern "workflow-pointer: v6 begin" -Quiet)) {
   "  ok: Codex AGENTS.md entrypoint present"
 } else { Add-Degraded "AGENTS.md Codex entrypoint missing — Codex will not load this workflow automatically" }
-if (Get-Command tmux -ErrorAction SilentlyContinue) { "  ok: tmux present (plane session host)" }
-else { Add-Degraded "tmux missing — no tmux push wake; the polling (Task Scheduler, every 30 min) is the wake" }
 Add-Degraded "no file-watcher tool on Windows — the polling (Task Scheduler, every 30 min) is the wake; register it before declaring boot complete"
 if (Test-Path "$Root\.history\_bin\windows\server.ps1") { "  ok: server.ps1 present (server lifecycle available)" }
 else { Add-Degraded "server.ps1 missing — server lifecycle (track F) unavailable" }

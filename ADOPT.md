@@ -1,6 +1,6 @@
 # Adopting the workflow from `.workflow/` — agent guide
 
-Status: **v6.6.3 (2026-11-29).** Ships in the package as `ADOPT.md`.
+Status: **v6.6.5 (2026-11-29).** Ships in the package as `ADOPT.md`.
 Decisions recorded in §1; the model is the rule, not a proposal.
 
 ## 0. Read first — the model
@@ -226,16 +226,15 @@ loopback grant, broker, server reachability).
     The polling is the general mechanism: it is always installed, on
     every platform and harness. The runner is a situational protocol:
     install it (cron / Task Scheduler, every 3 min) only when the
-    situation supports a push wake (a tmux pane is registered, or a
-    working harness CLI resume). Where no push is supported, there is
+    situation supports a push wake (a working harness CLI resume —
+    `codex queue`). Where no push is supported, there is
     no runner — polling carries the workflow. Cutover: if this project
     is migrating from a version whose shutdown left a `._watcher_stop`
     marker, clear it before the first polling/runner cycle, or the
     first cycle is silently skipped. Boot records the plane's session
     ID (`.history/._plane_session`, workers in
     `._worker_sessions/<slug>`) and the harness type, so the poll can
-    wake the session via the harness adapter (`codex queue` on Codex,
-    tmux send-keys on Claude).
+    wake the session via the harness adapter (`codex queue` on Codex).
 13. **Verify** (adopt is not complete until all pass) — see §9.
 
 ## 4. Procedure B — update / migrate (template refresh)
@@ -383,7 +382,7 @@ and no verification — don't.
   the current branch at the root (and refuses on unrelated histories).
   It cannot target `.workflow/`. Pulls happen inside the nested clone
   only; the parent never merges the workflow history.
-- **Degraded floor** (no hook support, no tmux, no scheduler, no
+- **Degraded floor** (no hook support, no scheduler, no
   Python runtime): the install still works as polling-only, but
   the receipt must say so and you must tell the human — never present
   a degraded install as a full one. The poll is not a timer
@@ -402,7 +401,7 @@ and no verification — don't.
   `/.workflow/`; `git -C .workflow log -1` shows the template version
   in use. A fresh clone has no `.workflow/` until §3 step 1 runs.
 - On Windows: `run-server-matrix.ps1` → target 19 pass / 0 fail;
-  Python and tmux stay skips on a box without them (the probe's
+  Python stays a skip on a box without it (the probe's
   port-dependent checks skip, not fail, when no mechanism can see
   listeners).
 - On Codex: `.codex/hooks.json` present with `commandWindows` pointing at
@@ -433,9 +432,11 @@ platform-specific parts, learned from running the workflow on both.
   empty notice file blocks the prompt (0 tokens), pending notices let
   it through. If the poll is stale, the hook lets the prompt through
   so the session runs `tick` itself.
-- The push wake is tmux send-keys (if a pane is registered). `claude
-  --resume` is a reopen, not a wake — it starts a new process and
-  loads the full transcript. Do not use it as the cron-triggered wake.
+- There is no push wake on Claude — the notice file carries every wake
+  (the poll writes it; the wake gate lets the prompt through when
+  notices are pending). `claude --resume` is a reopen, not a wake — it
+  starts a new process and loads the full transcript. Do not use it as
+  the cron-triggered wake.
 
 ### Codex
 
@@ -472,14 +473,14 @@ platform-specific parts, learned from running the workflow on both.
 
 - Scripts are `.history/_bin/linux/*.sh` (bash). Cron is the
   scheduler (`crontab`); the polling entry is every 30 min, the
-  runner (situational) every 3 min. tmux is available for the push
-  wake when a pane is registered.
+  runner (situational) every 3 min. The push wake is `codex queue`
+  (session ID from `.history/._plane_session`).
 
 ### Windows
 
 - Scripts are `.history/_bin/windows/*.ps1` (PowerShell 5.1+).
   Task Scheduler is the scheduler; the polling entry is every 30 min,
-  the runner (situational) every 3 min. There is no tmux and no file
+  the runner (situational) every 3 min. There is no file
   watcher — the polling + notice file carry the workflow. Resume the
   Codex session when the user or workflow requires another poll.
   PowerShell here-strings and `param()` placement are checked by the
@@ -509,8 +510,7 @@ platform-specific parts, learned from running the workflow on both.
   agent pid; the lock-holder fallback is the same), same broadcast
   and fire-and-forget semantics (no end-state verification, user
   ruling 2026-11-19). Windows-only differences: worker nudges go
-  through the harness wake (`codex queue`) instead of tmux pane
-  nudges, and it uninstalls both the runner and the poll scheduled
+  through the harness wake (`codex queue`), and it uninstalls both the runner and the poll scheduled
   jobs.
 - Scheduled-task principal (v6.6.2): the runner and poll jobs are
   registered with an S4U principal (`New-ScheduledTaskPrincipal

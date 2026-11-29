@@ -389,7 +389,7 @@ md=$(sed -n '/>>> agent-cmd matcher/,/<<< agent-cmd matcher/p' "$bin/declare-rol
   && is_agent_cmd "node /usr/local/bin/claude" \
   && ! is_agent_cmd "/bin/bash -c source /home/u/.claude/shell-snapshots/snapshot-bash-1.sh && eval x" \
   && ! is_agent_cmd "bash /repo/.claude/hooks/domain-guard.sh" \
-  && ! is_agent_cmd "tmux new -s claude" ) \
+  && ! is_agent_cmd "vim claude" ) \
   && ok "agent-cmd matcher accepts the CLI (native/script/node) and rejects the Bash-tool wrapper" \
   || bad "agent-cmd matcher misclassified the CLI or the Bash-tool wrapper"
 # (h) end-to-end, NO pid overrides: fake CLI -> Bash-tool-shaped wrapper
@@ -428,24 +428,6 @@ printf '%s' "$bout" | grep -q "lock taken" && [ ! -e "$broot/.history/SHUTDOWN.m
   && printf '%s' "$bout" | grep -q "EXECUTING" && printf '%s' "$bout" | grep -q "NEEDS-YOU" \
   && ok "boot.sh declares plane, takes the lock, clears spent markers and sweeps live claims in one call" \
   || bad "boot.sh fixture failed: $(printf '%s' "$bout" | tail -2)"
-# boot registers the plane pane from $TMUX (v6.5: the watcher used to do
-# this at start; the runner has no $TMUX, so boot owns it).
-pbroot="$PWD/$work/boot-pane-root"; mkdir -p "$pbroot/.history/2026-11-11-demo" "$pbroot/.history/_bin" "$pbroot/.history/_templates" "$pbroot/.history/_shared"
-cp -r "$bin" "$pbroot/.history/_bin/linux"; cp -r .history/_templates/* "$pbroot/.history/_templates/" 2>/dev/null
-printf '### demo\n' > "$pbroot/.history/TASK_LIST.md"
-printf '%s\n' '| # | Worker | Host:Pid | Launched-by | Phase | Method | Commitment | Write domain | Resource tokens | Claimed-at | Status | Granted-at | Notes |' '|---|---|---|---|---|---|---|---|---|---|---|---|---|' '| 1 | w1 | h:1 | human | impl | - | - | wt | - | t | EXECUTING | t | - |' > "$pbroot/.history/2026-11-11-demo/workers.md"
-printf 'state: BLOCKED qa\n' > "$pbroot/.history/2026-11-11-demo/worklog.md"
-mkdir -p "$work/fakebin3"
-cat > "$work/fakebin3/tmux" <<'FAKETMUX'
-#!/bin/sh
-printf '%s\n' 'plane:0.%0'
-FAKETMUX
-chmod +x "$work/fakebin3/tmux"
-fakebin3_abs="$PWD/$work/fakebin3"
-"$fakebin/claude" env WORKFLOW_ROOT="$pbroot" RUNNER_DISABLE=1 TMUX=/tmp/tmux-fake/default,1,0 PATH="$fakebin3_abs:$PATH" bash "$pbroot/.history/_bin/linux/boot.sh" "$pbroot" >/dev/null 2>&1
-[ "$(cat "$pbroot/.history/._plane_pane" 2>/dev/null)" = "plane:0.%0" ] \
-  && ok "boot.sh registers the plane pane from \$TMUX" \
-  || bad "boot.sh did not register the plane pane"
 # fixture: shutdown is fire-and-forget — signal + teardown, no waiting
 printf '# inbox\n' > "$broot/.history/2026-11-11-demo/inbox.md"
 sout=$("$fakebin/claude" env WORKFLOW_ROOT="$broot" bash -c 'bash "$1/declare-role.sh" plane >/dev/null; bash "$1/shutdown.sh" "$2" selftest' _ "$broot/.history/_bin/linux" "$broot" 2>&1)
@@ -831,7 +813,7 @@ bash "$ocprobe/.history/_bin/linux/init.sh" "$ocprobe" 2>&1 | grep -q 'has no MT
   || bad "init did not flag the missing server keys"
 srv_cleanup
 
-echo "== runner (v6.5): one cycle, diff-gated wake, tmux pre-checks, overdue check"
+echo "== runner (v6.5): one cycle, diff-gated wake, overdue check"
 # fixture: a minimal project with a lock held and one task worklog.
 # The runner runs one cycle and exits — no inotifywait, no --test-mode.
 wroot="$work/watch-root"
@@ -858,9 +840,9 @@ runner_run
 grep -q 'non-empty diff' "$wroot/.history/_runner.log" \
   && ok "runner notices a non-empty diff" \
   || bad "runner missed a non-empty diff"
-grep -q 'no plane pane registered' "$wroot/.history/_runner.log" \
-  && ok "runner does not guess a pane — backstop only without registration" \
-  || bad "runner woke without a registered pane"
+grep -q 'no push wake for plane (harness=unknown) — notice stays in _runner-notices.md' "$wroot/.history/_runner.log" \
+  && ok "runner falls back to the notice file when no push wake is available" \
+  || bad "runner woke (or logged no fallback) without a push wake"
 # track G: runner regenerates the static board after a non-empty diff.
 printf 'SENTINEL-OLD-BOARD\n' > "$wroot/.history/board.html"
 printf '2026-11-11 10:12 — progress note\n' >> "$wroot/.history/2026-11-11-demo/worklog.md"
@@ -892,45 +874,11 @@ STALE_AFTER=0 runner_run
 tail -15 "$wroot/.history/_runner.log" | grep -q 'overdue check: 1 overdue — oldest: 2026-11-11-demo WAITING kind:pre-test-review' \
   && ok "runner overdue check flags a WAITING row older than STALE_AFTER" \
   || bad "runner overdue check missed the stale WAITING row"
-if command -v tmux >/dev/null 2>&1; then
-  # pane running a shell command (not the agent): wake must be refused.
-  tmux kill-session -t muse-watch-test 2>/dev/null || true
-  tmux new-session -d -s muse-watch-test -x 80 -y 24 'sleep 120' 2>/dev/null
-  shell_pane="$(tmux display-message -p -t muse-watch-test '#{session_name}:#{window_index}.#{pane_id}' 2>/dev/null)"
-  printf '%s\n' "$shell_pane" > "$wroot/.history/._plane_pane"
-  printf '2026-11-11 10:10 — progress note\n' >> "$wroot/.history/2026-11-11-demo/worklog.md"
-  runner_run
-  grep -q "refusing wake: plane pane $shell_pane runs 'sleep'" "$wroot/.history/_runner.log" \
-    && ok "runner refuses to type into a non-agent pane" \
-    || bad "runner did not refuse the shell pane"
-  tmux capture-pane -p -t "$shell_pane" 2>/dev/null | grep -q 'plane-wake' \
-    && bad "wake line was typed into the shell pane" \
-    || ok "nothing was typed into the shell pane"
-  # pane running a binary named claude: wake must be delivered.
-  mkdir -p "$work/fakebin" && cp /bin/sleep "$work/fakebin/claude"
-  tmux kill-session -t muse-watch-test2 2>/dev/null || true
-  tmux new-session -d -s muse-watch-test2 -x 80 -y 24 "exec $work/fakebin/claude 120" 2>/dev/null
-  agent_pane="$(tmux display-message -p -t muse-watch-test2 '#{session_name}:#{window_index}.#{pane_id}' 2>/dev/null)"
-  printf '%s\n' "$agent_pane" > "$wroot/.history/._plane_pane"
-  printf '2026-11-11 10:15 — progress note\n' >> "$wroot/.history/2026-11-11-demo/worklog.md"
-  runner_run
-  grep -q "woke plane pane $agent_pane" "$wroot/.history/_runner.log" \
-    && ok "runner wakes the agent pane" \
-    || bad "runner did not wake the agent pane"
-  sleep 1
-  tmux capture-pane -p -t "$agent_pane" 2>/dev/null | grep -q 'plane-wake: .history changed' \
-    && ok "wake line arrived in the agent pane" \
-    || bad "wake line never arrived in the agent pane"
-  tmux kill-session -t muse-watch-test 2>/dev/null || true
-  tmux kill-session -t muse-watch-test2 2>/dev/null || true
-else
-  echo "  skip: tmux tests (tmux not installed — runner wake unavailable on this machine)"
-fi
 
 
 echo "== worker wake, Phase 2 (v6.5 runner): inbox change + waiting worker only"
 wwroot="$work/wwatch-root"
-mkdir -p "$wwroot/.history/_bin" "$wwroot/.history/._worker_panes" "$wwroot/.worktree/alpha" "$wwroot/.worktree/beta"
+mkdir -p "$wwroot/.history/_bin" "$wwroot/.worktree/alpha" "$wwroot/.worktree/beta"
 cp -r .history/_bin/linux "$wwroot/.history/_bin/linux"
 cp .history/_templates/TASK_LIST.template.md "$wwroot/.history/TASK_LIST.md"
 mkww() { # mkww <dir-slug> <state> — task dir with inbox + worklog + live row
@@ -951,59 +899,31 @@ bash "$wwroot/.history/_bin/linux/tick.sh" --plane --diff >/dev/null 2>&1 # base
 wwatch_run() { # wwatch_run — one runner cycle (inbox changes are found by the cycle's snapshot scan)
   (cd "$wwroot" && bash .history/_bin/linux/runner.sh >/dev/null 2>&1)
 }
-if command -v tmux >/dev/null 2>&1; then
-  tmux kill-session -t muse-ww-a 2>/dev/null || true
-  tmux kill-session -t muse-ww-b 2>/dev/null || true
-  tmux new-session -d -s muse-ww-a -x 80 -y 24 "exec $work/fakebin/claude 180" 2>/dev/null
-  tmux new-session -d -s muse-ww-b -x 80 -y 24 "exec $work/fakebin/claude 180" 2>/dev/null
-  pane_a="$(tmux display-message -p -t muse-ww-a '#{session_name}:#{window_index}.#{pane_id}' 2>/dev/null)"
-  pane_b="$(tmux display-message -p -t muse-ww-b '#{session_name}:#{window_index}.#{pane_id}' 2>/dev/null)"
-  printf '%s\n' "$pane_a" > "$wwroot/.history/._worker_panes/alpha"
-  printf '%s\n' "$pane_b" > "$wwroot/.history/._worker_panes/beta"
-  wwatch_run
-  grep -q 'woke worker' "$wwroot/.history/_runner.log" 2>/dev/null \
-    && bad "worker woken on first run (snapshots must baseline silently)" \
-    || ok "first run baselines inbox snapshots without waking"
-  printf 'plane: please answer Q1\n' >> "$wwroot/.history/2026-11-11-alpha/inbox.md"
-  wwatch_run
-  grep -q 'woke worker 2026-11-11-alpha pane' "$wwroot/.history/_runner.log" \
-    && ok "inbox change wakes the waiting worker" \
-    || bad "inbox change did not wake the waiting worker"
-  sleep 1
-  tmux capture-pane -p -t "$pane_a" 2>/dev/null | grep -q 'worker-wake: inbox changed for alpha' \
-    && ok "wake line arrived in worker alpha's pane" \
-    || bad "wake line never arrived in worker alpha's pane"
-  tmux capture-pane -p -t "$pane_b" 2>/dev/null | grep -q 'worker-wake' \
-    && bad "worker beta's pane was woken by alpha's inbox change" \
-    || ok "per-slug filter: beta's pane untouched by alpha's inbox change"
-  printf 'plane: please answer Q2\n' >> "$wwroot/.history/2026-11-11-beta/inbox.md"
-  wwatch_run
-  grep -q 'inbox changed for 2026-11-11-beta but worker is not waiting' "$wwroot/.history/_runner.log" \
-    && ok "ACTIVE worker is not woken by its inbox change" \
-    || bad "ACTIVE worker was woken (or the reason was not logged)"
-  tmux capture-pane -p -t "$pane_b" 2>/dev/null | grep -q 'worker-wake' \
-    && bad "wake line arrived in the ACTIVE worker's pane" \
-    || ok "nothing typed into the ACTIVE worker's pane"
-  mkww gamma WAITING
-  wwatch_run # baseline gamma's inbox snapshot
-  printf 'plane: please answer Q3\n' >> "$wwroot/.history/2026-11-11-gamma/inbox.md"
-  wwatch_run
-  grep -q 'inbox changed for waiting worker 2026-11-11-gamma but no pane registered' "$wwroot/.history/_runner.log" \
-    && ok "unregistered worker stays on polling, no crash" \
-    || bad "unregistered worker was woken or the watcher crashed"
-  mkww delta WAITING
-  printf 'nosuch:0.%%99\n' > "$wwroot/.history/._worker_panes/delta"
-  wwatch_run # baseline delta's inbox snapshot
-  printf 'plane: please answer Q4\n' >> "$wwroot/.history/2026-11-11-delta/inbox.md"
-  wwatch_run
-  grep -q 'refusing wake: worker 2026-11-11-delta pane nosuch:0.%99 does not exist' "$wwroot/.history/_runner.log" \
-    && ok "dead worker pane is refused, not typed into" \
-    || bad "dead worker pane was not refused"
-  tmux kill-session -t muse-ww-a 2>/dev/null || true
-  tmux kill-session -t muse-ww-b 2>/dev/null || true
-else
-  echo "  skip: worker-wake tmux tests (tmux not installed)"
-fi
+wwatch_run
+grep -q 'woke worker' "$wwroot/.history/_runner.log" 2>/dev/null \
+  && bad "worker woken on first run (snapshots must baseline silently)" \
+  || ok "first run baselines inbox snapshots without waking"
+printf 'plane: please answer Q1\n' >> "$wwroot/.history/2026-11-11-alpha/inbox.md"
+wwatch_run
+grep -q 'no push wake for worker 2026-11-11-alpha (harness=unknown) — notice stays in _runner-notices.md' "$wwroot/.history/_runner.log" \
+  && ok "inbox change attempts the wake for the waiting worker (no push wake — notice carries it)" \
+  || bad "inbox change did not attempt the waiting worker's wake"
+grep -q 'worker-wake: inbox changed for alpha' "$wwroot/.history/_runner-notices.md" \
+  && ! grep -q 'worker-wake: inbox changed for beta' "$wwroot/.history/_runner-notices.md" \
+  && ok "per-slug filter: the worker-wake notice names alpha only" \
+  || bad "worker-wake notice missing for alpha or leaked to beta"
+printf 'plane: please answer Q2\n' >> "$wwroot/.history/2026-11-11-beta/inbox.md"
+wwatch_run
+grep -q 'inbox changed for 2026-11-11-beta but worker is not waiting' "$wwroot/.history/_runner.log" \
+  && ok "ACTIVE worker is not woken by its inbox change" \
+  || bad "ACTIVE worker was woken (or the reason was not logged)"
+mkww gamma WAITING
+wwatch_run # baseline gamma's inbox snapshot
+printf 'plane: please answer Q3\n' >> "$wwroot/.history/2026-11-11-gamma/inbox.md"
+wwatch_run
+grep -q 'no push wake for worker 2026-11-11-gamma (harness=unknown) — notice stays in _runner-notices.md' "$wwroot/.history/_runner.log" \
+  && ok "waiting worker with no push wake stays on polling, no crash" \
+  || bad "waiting worker was woken or the watcher crashed"
 
 echo "== runner: one cycle and exits, install/uninstall (v6.5)"
 # no long-running process: the runner runs one cycle and exits; the
@@ -1068,7 +988,7 @@ grep -q 'notice_add' .history/_bin/mac/plane-poll.sh \
   || bad "plane-poll.sh does not write notices (or notices.sh is missing)"
 grep -q 'harness_wake' .history/_bin/mac/plane-poll.sh \
   && grep -q 'codex queue' .history/_bin/mac/wake.sh \
-  && ok "plane-poll.sh wakes via the harness adapter (codex queue / tmux)" \
+  && ok "plane-poll.sh wakes via the harness adapter (codex queue)" \
   || bad "plane-poll.sh does not use the harness wake"
 grep -q '\*/30' .history/_bin/mac/plane-poll.sh \
   && ok "plane-poll.sh installs at 30 min (the general cadence)" \
@@ -1079,9 +999,9 @@ grep -q '\*/30' .history/_bin/mac/plane-poll.sh \
 [ -f .history/_bin/mac/notices.sh ] && grep -q 'notice_add' .history/_bin/mac/notices.sh \
   && ok "notices.sh present with the notice_add helper" \
   || bad "notices.sh missing or lost notice_add"
-grep -q 'harness_wake' .history/_bin/mac/wake.sh && grep -q 'tmux_bin' .history/_bin/mac/wake.sh \
-  && ok "wake.sh carries the harness adapter + the TMUX_BIN fix" \
-  || bad "wake.sh lost harness_wake or tmux_bin"
+grep -q 'harness_wake' .history/_bin/mac/wake.sh && grep -q 'no push wake' .history/_bin/mac/wake.sh \
+  && ok "wake.sh carries the harness adapter (codex queue only, notice fallback)" \
+  || bad "wake.sh lost harness_wake or the no-push-wake fallback"
 grep -q 'plane-poll.sh.*install' .history/_bin/mac/boot.sh && grep -q '_plane_session' .history/_bin/mac/boot.sh \
   && ok "boot.sh registers the poll and records the plane session" \
   || bad "boot.sh does not register the poll / record the session"
@@ -1516,6 +1436,32 @@ grep -q '\[switch\]\$Discover' .history/_bin/windows/declare-role.ps1 \
   && grep -q 'agent-pid=' .history/_bin/windows/declare-role.ps1 \
   && ok "declare-role.ps1 has a read-only -Discover switch (v6.6.2)" \
   || bad "declare-role.ps1 -Discover switch missing"
+# (g) v6.6.4 session fallback — declare-role.ps1 + domain-guard.ps1.
+# Inside a Codex sandbox the Toolhelp parent walk sees ~3 processes and
+# the agent pid is undiscoverable, so declare-role falls back to a
+# session-<id> registry key (CODEX_THREAD_ID / CODEX_SESSION_ID) and the
+# guard reads the session file after the pid file. Static here — no
+# PowerShell host; the Windows selftest runs the same checks behaviorally.
+grep -q 'CODEX_THREAD_ID' .history/_bin/windows/declare-role.ps1 \
+  && grep -q 'CODEX_SESSION_ID' .history/_bin/windows/declare-role.ps1 \
+  && grep -q 'session-\$SessionKey' .history/_bin/windows/declare-role.ps1 \
+  && grep -Fq "replace '[^A-Za-z0-9._-]'" .history/_bin/windows/declare-role.ps1 \
+  && grep -q 'session \$SessionKey' .history/_bin/windows/declare-role.ps1 \
+  && grep -q 'DECLARE_ROLE_SESSION' .history/_bin/windows/declare-role.ps1 \
+  && ok "declare-role.ps1 falls back to a session-<id> registry key when the pid walk fails (v6.6.4)" \
+  || bad "declare-role.ps1 session fallback missing"
+grep -q '\$payload.session_id' .agent/hooks/domain-guard.ps1 \
+  && grep -q 'session-\$SessionKey' .agent/hooks/domain-guard.ps1 \
+  && grep -q 'Read-RoleFile' .agent/hooks/domain-guard.ps1 \
+  && grep -q 'The pid file wins' .agent/hooks/domain-guard.ps1 \
+  && ok "domain-guard.ps1 reads the session file after the pid file (v6.6.4)" \
+  || bad "domain-guard.ps1 session fallback missing"
+grep -q 'session-\$SessionKey' .agent/hooks/domain-guard.ps1 \
+  && grep -q 'registry files are per-session' .agent/hooks/domain-guard.ps1 \
+  && grep -q "else { \$Role = 'plane' }" .agent/hooks/domain-guard.ps1 \
+  && grep -q 'HOOK_AGENT_PID' .agent/hooks/domain-guard.ps1 \
+  && ok "guard carve-out covers the session file; plane fallback + HOOK_AGENT_PID override intact (v6.6.4)" \
+  || bad "guard session carve-out or plane fallback missing"
 grep -q "grep '\^host:pid '" .history/_bin/linux/lock.sh \
   && grep -q "grep '\^host:pid '" .history/_bin/mac/lock.sh \
   && ok "lock.sh (linux + mac) parses only the ^host:pid line" \
