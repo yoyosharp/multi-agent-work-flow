@@ -18,7 +18,7 @@ task's initial qa.md questions). Never auto-grill.
 
 ## 1. Boot and recover the plane
 
-1. Boot in ONE call: `bash .history/_bin/<platform>/boot.sh` — it declares your role (plane) once, and it cannot be changed (declare-role refuses a different role, v6.6.1 §53/5), clears spent shutdown markers, takes `plane.lock` (a live or unverifiable lock REFUSES: escalate to the human, never take over), registers the polling (cron / Task Scheduler, every 30 min — the general mechanism) and, only where a push wake is supported, the runner (every 3 min, situational), records your session (`.history/._plane_session`: harness + session ID, for the harness wake) and your tmux pane, and prints one sweep summary. Do not run these steps by hand. On activation, read `.history/_runner-notices.md` FIRST — act on pending notices for `role=plane`, then mark handled ones `- [x]`. Reports may go in `0.scratch/` (writable by every role, v6.6.1 §53/4).
+1. Boot in ONE call: `bash .history/_bin/<platform>/boot.sh` — it declares your role (plane) once, and it cannot be changed (declare-role refuses a different role), clears spent shutdown markers, takes `plane.lock` (a live or unverifiable lock REFUSES: escalate to the human, never take over), registers the polling (cron / Task Scheduler, every 30 min — the general mechanism) and, only where a push wake is supported, the runner (every 3 min, situational), records your session (`.history/._plane_session`: harness + session ID, for the harness wake) and your tmux pane, and prints one sweep summary. Do not run these steps by hand. On activation, read `.history/_runner-notices.md` FIRST — act on pending notices for `role=plane`, then mark handled ones `- [x]`. Reports may go in `0.scratch/` (writable by every role).
 2. If `TASK_LIST.md` is absent, initialize via the `workflow-init` skill (`.agent/skills/workflow-init/SKILL.md`): pre-install floor check first, then `init.sh` — it creates the dirs/files, gitignores, pointer
    block, TASK_LIST seed, and api-config. Never rewrite adapted rules —
    the skill flags them for human migration.
@@ -31,7 +31,7 @@ task's initial qa.md questions). Never auto-grill.
 
 ## 2. Poll and deliver changes
 
-The polling wakes you on its 30-min cycle (the runner adds a 3-min cycle where a push is supported): diff probe, `plane.lock` refresh (live plane only — a scheduled cycle never refreshes, v6.6.2), notice file, harness wake, overdue check, time-gated stale/relay scans, board regen when the diff is non-empty. On changed output,
+The polling wakes you on its 30-min cycle (the runner adds a 3-min cycle where a push is supported): diff probe, `plane.lock` refresh (live plane only — a scheduled cycle never refreshes), notice file, harness wake, overdue check, time-gated stale/relay scans, board regen when the diff is non-empty. On changed output,
 inspect named files and apply [async-inputs.md](async-inputs.md). Before a conflicting grant, force a stale scan (`--stale-now` / `-StaleNow`) and verify candidates first.
 
 After CLOSE, assign the next phase in the worker inbox only if the charter authorizes it; otherwise ask the human. Manual-test (§6) is the exception: it is
@@ -41,7 +41,7 @@ campaign — never stop to ask. Append observations to worklogs; never
 edit above your own last entry. Plane message lines (`— plane (verb) …`) carry
 `kind:<question|decision|blocker|status|handoff>` so the board can filter them; no marker → uncategorized, never dropped.
 
-**Sub-agent reports stay terse in console** — plan-review, pre-test-review (§3.1) and test-result-review returns are reported as verdict + finding count only; the full report lives in the task artifacts and the board trace (collapsed under its phase), never narrated in the plane console. The board (v6.4) is the human's primary surface: gates, stepper, docs and trace live there, and a board Submit is fill+release in one step ([async inputs](async-inputs.md#2-consume-inbox-and-human-input)).
+**Sub-agent reports stay terse in console** — plan-review, pre-test-review (§3.1) and test-result-review returns are reported as verdict + finding count only; the full report lives in the task artifacts and the board trace (collapsed under its phase), never narrated in the plane console. The board is the human's primary surface: gates, stepper, docs and trace live there, and a board Submit is fill+release in one step ([async inputs](async-inputs.md#2-consume-inbox-and-human-input)).
 
 **Held answers release through conversation, not commands** — surface filled
 qa.md/review.md A-slots at the human's next REPL interaction; any natural
