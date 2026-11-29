@@ -1,8 +1,8 @@
-﻿# eval.ps1 — Windows eval suite (v6.6.5). Ports eval.sh's 47 scenarios to PowerShell.
+﻿# eval.ps1 — Windows eval suite (v6.6.6). Ports eval.sh's 49 scenarios to PowerShell.
 #
 # The gate that shows a v6 install behaves identically on a second project
 # or machine, instead of asserting it: it copies the package to a temp
-# project, installs it fresh (init.ps1 -Harness claude), and runs 47 scripted
+# project, installs it fresh (init.ps1 -Harness claude), and runs 49 scripted
 # scenarios against the INSTALLED copy — init, selftest, scaffold, tick,
 # anchors, ratify, risk, chain, runner, line cap, metrics row, API index
 # (miss/hit/stale/merge-conflict/cross-machine/migration), server lifecycle
@@ -615,7 +615,20 @@ else { Bad "46 domain-guard.ps1 session fallback missing" }
 if ((Has-Str .agent\hooks\domain-guard.ps1 'session-\$SessionKey') -and (Has-Str .agent\hooks\domain-guard.ps1 'registry files are per-session') -and (Has-Str .agent\hooks\domain-guard.ps1 'else \{ \$Role = ''plane'' \}') -and (Has-Str .agent\hooks\domain-guard.ps1 'HOOK_AGENT_PID')) { Ok "47 guard carve-out covers the session file; plane fallback + HOOK_AGENT_PID override intact" }
 else { Bad "47 guard session carve-out or plane fallback missing" }
 
-"== EVAL: $($script:pass) passed, $($script:fail) failed, $($script:skip) skipped (of $($script:pass + $script:fail + $script:skip) checks across 47 scenarios)"
+# 48: board.ps1 PS 5.1 (v6.6.6) — no PS7 ternary in PowerShell code.
+# board.ps1:589 used a PS7 ternary (`? :`) that PowerShell 5.1 cannot
+# parse (found live in the v6.6.5 re-adoption). The JS ternaries inside
+# the board's JS here-string are fine; the regression check asserts the
+# specific v6.6.5 ternary is gone and the v6.6.6 if/else fix is present.
+# Static here.
+if ((-not (Has-Str .history\_bin\windows\board.ps1 '\? \$wstate :')) -and (Has-Str .history\_bin\windows\board.ps1 'PS 5.1 has no ternary operator')) { Ok "48 board.ps1 v6.6.5 ternary gone; v6.6.6 if/else fix present" }
+else { Bad "48 board.ps1 v6.6.5 ternary still present, or the v6.6.6 fix is missing" }
+
+# 49: boot.ps1 reads the Codex session id (v6.6.6). Static here.
+if ((Has-Str .history\_bin\windows\boot.ps1 'CODEX_THREAD_ID') -and (Has-Str .history\_bin\windows\boot.ps1 'CODEX_SESSION_ID') -and (Has-Str .history\_bin\windows\boot.ps1 'WORKFLOW_SESSION_ID')) { Ok "49 boot.ps1 reads CODEX_THREAD_ID / CODEX_SESSION_ID for the session record (WORKFLOW_SESSION_ID still wins)" }
+else { Bad "49 boot.ps1 does not read the Codex session id for the session record" }
+
+"== EVAL: $($script:pass) passed, $($script:fail) failed, $($script:skip) skipped (of $($script:pass + $script:fail + $script:skip) checks across 49 scenarios)"
 if ($script:fail -eq 0) { "EVAL-PASS (windows): every running check passed"; exit 0 }
 "EVAL-FAIL: $($script:fail) check(s) unproven"; exit 1
 } finally {

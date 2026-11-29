@@ -80,8 +80,12 @@ if ($env:RUNNER_DISABLE -eq '1') {
 # — Get-Process is read-only liveness inspection; the parent-chain walk
 # that boot.sh does needs Toolhelp, which lives in declare-role.ps1, not
 # here). The session ID comes from $WORKFLOW_SESSION_ID (the agent sets
-# it when it knows its own ID — e.g. the Codex thread UUID). If no
-# session ID is recorded, the poll still writes the notice; only the
+# it when it knows its own ID — e.g. the Codex thread UUID). If
+# WORKFLOW_SESSION_ID is not set, fall back to the Codex session id
+# (CODEX_THREAD_ID / CODEX_SESSION_ID, equal in Codex 0.172), like
+# declare-role.ps1 reads it (v6.6.6 — without it the push wake is
+# unavailable even though the session id is available to the shell).
+# If no session ID is recorded, the poll still writes the notice; only the
 # push wake is unavailable (the agent reads the notice file on its next
 # activation). The agent can record its session ID by hand:
 #   Set-Content .history\._plane_session "harness=codex`nsession=<uuid>"
@@ -92,7 +96,10 @@ if (-not $harness) {
   else { $harness = 'unknown' }
 }
 $sessionLines = @("harness=$harness")
-if ($env:WORKFLOW_SESSION_ID) { $sessionLines += "session=$env:WORKFLOW_SESSION_ID" }
+# v6.6.6: WORKFLOW_SESSION_ID wins if set; else CODEX_THREAD_ID, else
+# CODEX_SESSION_ID (the Codex session id, equal in Codex 0.172).
+$sessionId = if ($env:WORKFLOW_SESSION_ID) { $env:WORKFLOW_SESSION_ID } elseif ($env:CODEX_THREAD_ID) { $env:CODEX_THREAD_ID } elseif ($env:CODEX_SESSION_ID) { $env:CODEX_SESSION_ID } else { '' }
+if ($sessionId) { $sessionLines += "session=$sessionId" }
 # pid= (v6.6.2): tick.ps1 -Plane refreshes plane.lock only while this pid
 # is a live agent CLI process — a scheduled cycle with no live plane
 # never refreshes, so the lock ages out and the next boot can take it
@@ -102,7 +109,7 @@ if ($env:WORKFLOW_SESSION_ID) { $sessionLines += "session=$env:WORKFLOW_SESSION_
 $disc = & powershell -File (Join-Path $Bin 'declare-role.ps1') -Discover 2>$null | Out-String
 if ($disc -match 'agent-pid=(\d+)') { $sessionLines += "pid=$($Matches[1])" }
 Set-Content -Path '.history\._plane_session' -Value ($sessionLines -join "`n") -Encoding Ascii -NoNewline
-if ($env:WORKFLOW_SESSION_ID) {
+if ($sessionId) {
   "plane session recorded: harness=$harness (push wake available)"
 } else {
   "plane session recorded: harness=$harness, no session ID — push wake unavailable until the agent records its session ID in .history\._plane_session (the notice file still carries every wake)"

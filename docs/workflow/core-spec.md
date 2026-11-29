@@ -1,4 +1,4 @@
-# Core spec — the minimal binding spec (v6.6.5)
+# Core spec — the minimal binding spec (v6.6.6)
 
 What remains when every DIRECTION line and every DROP line is removed, every buried rule is promoted into the checklist that executes it, every duplication is collapsed to one normative home, and every stale or contradicted line is corrected. One line per rule; the normative home cited per item states it in full — join-point copies cite it by ID and never restate its content.
 

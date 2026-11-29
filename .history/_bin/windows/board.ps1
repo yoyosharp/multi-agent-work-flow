@@ -586,7 +586,9 @@ function Gen-Overview {
       $mtime = (Get-Item $wl).LastWriteTime
       $age = ([int][Math]::Ceiling(((Get-Date) - $mtime).TotalMinutes)).ToString() + 'm'
     }
-    $stateHtml = '<span class="tag">' + ($wstate -ne '' ? $wstate : 'no state line') + '</span>'
+    # v6.6.6: PS 5.1 has no ternary operator — the v6.6.5 `? :` here
+    # failed to parse on PowerShell 5.1 (the target). Plain if/else.
+    if ($wstate -ne '') { $stateHtml = '<span class="tag">' + $wstate + '</span>' } else { $stateHtml = '<span class="tag">no state line</span>' }
     if ($wstate -clike 'BLOCKED*') { $stateHtml = '<span class="tag b">' + $wstate + '</span>'; $blocked++ }
     elseif ($wstate -clike 'WAITING*') { $stateHtml = '<span class="tag w">' + $wstate + '</span>' }
     elseif ($wstate -clike 'ACTIVE*') { $stateHtml = '<span class="tag r">' + $wstate + '</span>' }

@@ -1,6 +1,6 @@
 # Adopting the workflow from `.workflow/` — agent guide
 
-Status: **v6.6.5 (2026-11-29).** Ships in the package as `ADOPT.md`.
+Status: **v6.6.6 (2026-11-30).** Ships in the package as `ADOPT.md`.
 Decisions recorded in §1; the model is the rule, not a proposal.
 
 ## 0. Read first — the model
@@ -150,6 +150,19 @@ loopback grant, broker, server reachability).
    `.workflow/.agent/skills/workflow-init/SKILL.md` and
    `.workflow/.history/_bin/` exist. `git -C .workflow log -1` shows the
    version in use.
+2a. **Declare your role as helper — before any write.** The adoption
+    agent is the helper, not the plane. Run the declare-role script
+    from the template (it exists now — step 1 cloned it):
+    `.workflow/.history/_bin/<platform>/declare-role.sh helper`
+    (Windows: `powershell -File .workflow\.history\_bin\windows\declare-role.ps1 helper`).
+    This registers the session as helper, so the domain guard resolves
+    it as helper. Without it, the guard's cwd fallback resolves any
+    undeclared session at the project root as plane, and the adopting
+    agent would run the adoption with plane privileges (v6.6.6 — the
+    re-adoption of v6.6.5 found this live). The declare-role session
+    fallback (v6.6.4) makes this work in-sandbox on Windows/Codex.
+    Do this before step 3 (the copy) — no file is written to the
+    install until the role is declared.
 3. **Get the package to the root.** Two variants; use (a) unless the
    human ruled otherwise:
    (a) **No package change:** copy the template to the root layout

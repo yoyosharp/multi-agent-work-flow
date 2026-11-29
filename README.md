@@ -1,4 +1,4 @@
-# Set-up v6.6.5 — anchors-based control-plane / parallel-agents workflow
+# Set-up v6.6.6 — anchors-based control-plane / parallel-agents workflow
 
 **Self-contained**: everything needed ships inside this folder, whatever it
 is named. Get the template from where the user says (a URL → clone; a
@@ -15,6 +15,7 @@ git clone <WORKFLOW_REPO_URL> .workflow   # URL → nested clone (ignored via /.
 # or: cp -r <local-template>/. <target-project>/   # local path → copy
 ```
 
+**What makes this v6.6.6**: four small fixes found live in the v6.6.5 re-adoption (2026-11-30): `board.ps1` no longer uses a PowerShell 7 ternary (PowerShell 5.1 could not parse it); the `selftest.ps1` finite-duration gate ignores comment lines (a pristine v6.6.5 failed its own Windows selftest on an explanatory comment); the adoption procedure has the adopting agent declare `declare-role helper` at the start (without it the domain guard's cwd fallback resolves the adopting agent as plane); and `boot.ps1` reads `CODEX_THREAD_ID` / `CODEX_SESSION_ID` for the session record, so the `codex queue` push wake is available even when `WORKFLOW_SESSION_ID` is not set.
 **What makes this v6.6.5**: a Windows-native board (`board.ps1` — static generation + HttpListener serve on 127.0.0.1, no Python) with a `regen_board` step in `runner.ps1` and `plane-poll.ps1` so the static board stays fresh; and the push wake is `codex queue` only — polling + the scheduler + the wake-gate hook cover the wake path.
 **What makes this v6.6.4**: the declare-role session-id fallback — inside a Codex sandbox on Windows the Toolhelp parent walk sees ~3 processes and the agent pid is undiscoverable, so `declare-role.ps1` failed and every sandboxed session fell back to plane; now it falls back to a `session-<id>` registry key (from `CODEX_THREAD_ID` / `CODEX_SESSION_ID`) and `domain-guard.ps1` reads the session file after the pid file, with the declare-once / refuse-different-role rules applying to the session key too.
 **What makes this v6.6.3**: the instruction-set authority cleanup — every workflow rule collapses to one normative home (timing constants, release machine, delivery rule, token lifecycle) with the rest citing by ID instead of restating; development-phase rationale/history is stripped out of the boot-read files into `dump/deleted-in-v6.6.3/`; and `layers.txt` becomes `docs/workflow/layers.md`.

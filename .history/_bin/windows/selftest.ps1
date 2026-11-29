@@ -335,17 +335,44 @@ else { "  SELFTEST-FAIL: shutdown release is missing checkpoint, session-end log
 # (-WindowStyle Hidden, §53/3) so no console flashes during work.
 foreach ($f in 'runner.ps1','plane-poll.ps1') {
   $p = Join-Path $bin $f
-  if ((Select-String -Path $p -Pattern 'New-TimeSpan -Days 3650' -Quiet) -and (-not (Select-String -Path $p -Pattern '\[TimeSpan\]::MaxValue' -Quiet))) { "  ok: $f -Install uses a finite 3650-day repetition (no TimeSpan.MaxValue)" }
+  # v6.6.6: ignore comment lines — the installers carry an explanatory
+  # comment naming [TimeSpan]::MaxValue (why the finite duration is used);
+  # the gate must reject the literal only in CODE, not in comments.
+  # (v6.6.5 failed its own Windows selftest on the comment alone.)
+  $codeLines = Get-Content $p | Where-Object { $_ -notmatch '^\s*#' }
+  $hasFinite = $codeLines | Select-String -Pattern 'New-TimeSpan -Days 3650' -Quiet
+  $hasMaxValue = $codeLines | Select-String -Pattern '\[TimeSpan\]::MaxValue' -Quiet
+  if ($hasFinite -and -not $hasMaxValue) { "  ok: $f -Install uses a finite 3650-day repetition (no TimeSpan.MaxValue in code)" }
   else { "  SELFTEST-FAIL: $f -Install still uses TimeSpan.MaxValue or lost the finite duration"; $fail = 1 }
   if (Select-String -Path $p -Pattern '-WindowStyle Hidden' -Quiet) { "  ok: $f -Install registers the task action headless (-WindowStyle Hidden)" }
   else { "  SELFTEST-FAIL: $f -Install does not register the task action headless"; $fail = 1 }
 }
+# prove the comment-aware check (v6.6.6): a fixture with the literal in a
+# comment + the finite duration in code must PASS, and a fixture with the
+# literal in a code line must FAIL — otherwise the gate is blind either way.
+$fxPass = Join-Path $work 'maxvalue-comment-fixture.ps1'
+[System.IO.File]::WriteAllText($fxPass, "# comment: [TimeSpan]::MaxValue serializes to P99999999DT23H59M59S`n`$d = New-TimeSpan -Days 3650`n", [System.Text.Encoding]::UTF8)
+$fxFail = Join-Path $work 'maxvalue-code-fixture.ps1'
+[System.IO.File]::WriteAllText($fxFail, "`$d = [TimeSpan]::MaxValue`n", [System.Text.Encoding]::UTF8)
+$fxPassLines = Get-Content $fxPass | Where-Object { $_ -notmatch '^\s*#' }
+$fxFailLines = Get-Content $fxFail | Where-Object { $_ -notmatch '^\s*#' }
+$fxPassOk = ($fxPassLines | Select-String -Pattern 'New-TimeSpan -Days 3650' -Quiet) -and -not ($fxPassLines | Select-String -Pattern '\[TimeSpan\]::MaxValue' -Quiet)
+$fxFailCaught = ($fxFailLines | Select-String -Pattern '\[TimeSpan\]::MaxValue' -Quiet)
+if ($fxPassOk -and $fxFailCaught) { "  ok: finite-duration gate ignores comments but still catches the literal in code" }
+else { "  SELFTEST-FAIL: finite-duration gate misreads the comment/code fixtures"; $fail = 1 }
 # boot.ps1 (v6.6.1 §53/2) must exist and carry the one-call boot:
 # declare plane, clear markers, take the lock, install poll (+ runner
 # when a push wake is supported), record the session, read notices,
 # sweep once via status.ps1.
 if ((Test-Path (Join-Path $bin 'boot.ps1')) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'declare-role.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'lock.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'plane-poll.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'runner.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern '_plane_session' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern '_runner-notices.md' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'status.ps1' -Quiet)) { "  ok: boot.ps1 present with the one-call boot (declare, lock, poll+runner, session, notices, sweep)" }
 else { "  SELFTEST-FAIL: boot.ps1 missing or lost a boot step (declare/lock/poll/runner/session/notices/sweep)"; $fail = 1 }
+# v6.6.6: boot.ps1 must read the Codex session id (CODEX_THREAD_ID /
+# CODEX_SESSION_ID) for the session record, like declare-role.ps1 does —
+# otherwise ._plane_session has no session ID and the codex queue push
+# wake is unavailable even though the id is available to the shell.
+# WORKFLOW_SESSION_ID still wins when set (precedence is in the code).
+if ((Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'CODEX_THREAD_ID' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'CODEX_SESSION_ID' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'WORKFLOW_SESSION_ID' -Quiet)) { "  ok: boot.ps1 reads CODEX_THREAD_ID / CODEX_SESSION_ID for the session record (WORKFLOW_SESSION_ID still wins)" }
+else { "  SELFTEST-FAIL: boot.ps1 does not read the Codex session id for the session record"; $fail = 1 }
 
 "== UTF-8 BOM gate (v6.6.2): every package .ps1 starts with EF BB BF"
 # PowerShell 5.1 decodes a BOM-less .ps1 as ANSI — an em dash becomes a

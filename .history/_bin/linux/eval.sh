@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# eval.sh — 47-scenario eval suite (v6 track D + track E + track F + track G + track H + v6.0 mapping + v6.1 shutdown + v6.2 scoper/helper + v6.3 registry + v6.6.2 BOM/S4U/shutdown/lock-refresh + v6.6.4 session fallback).
+# eval.sh — 49-scenario eval suite (v6 track D + track E + track F + track G + track H + v6.0 mapping + v6.1 shutdown + v6.2 scoper/helper + v6.3 registry + v6.6.2 BOM/S4U/shutdown/lock-refresh + v6.6.4 session fallback + v6.6.6 board/boot).
 #
 # The gate that shows a v6 install behaves identically on a second project
 # or machine, instead of asserting it: it copies the package to a temp
@@ -799,6 +799,27 @@ grep -q 'session-\$SessionKey' .agent/hooks/domain-guard.ps1 \
   && ok "47 guard carve-out covers the session file; plane fallback + HOOK_AGENT_PID override intact" \
   || bad "47 guard session carve-out or plane fallback missing"
 
-echo "== EVAL: $pass passed, $fail failed (of $((pass+fail)) checks across 47 scenarios)"
+# 48: board.ps1 PS 5.1 (v6.6.6) — no PS7 ternary in PowerShell code.
+# board.ps1:589 used a PS7 ternary (`? :`) that PowerShell 5.1 cannot
+# parse (found live in the v6.6.5 re-adoption); the JS ternaries inside
+# the board's JS here-string are fine. Strip the JS here-string (the
+# '@ ... '@ block) and assert no ` ? ` remains in the PowerShell code,
+# and the v6.6.6 if/else fix is present. Static here — no PowerShell host.
+{ ! sed "/^'@$/,/^'@$/d" .history/_bin/windows/board.ps1 | grep -q " ? "; } \
+  && grep -q 'PS 5.1 has no ternary operator' .history/_bin/windows/board.ps1 \
+  && ok "48 board.ps1 has no PS7 ternary in PowerShell code (JS ternaries kept); v6.6.6 if/else fix present" \
+  || bad "48 board.ps1 PS7 ternary still present in PowerShell code, or the v6.6.6 fix is missing"
+
+# 49: boot.ps1 reads the Codex session id (v6.6.6). boot.ps1 only read
+# WORKFLOW_SESSION_ID, so ._plane_session had no session ID even though
+# the Codex session id was available (declare-role.ps1 reads it) — the
+# codex queue push wake was unavailable. Static here.
+grep -q 'CODEX_THREAD_ID' .history/_bin/windows/boot.ps1 \
+  && grep -q 'CODEX_SESSION_ID' .history/_bin/windows/boot.ps1 \
+  && grep -q 'WORKFLOW_SESSION_ID' .history/_bin/windows/boot.ps1 \
+  && ok "49 boot.ps1 reads CODEX_THREAD_ID / CODEX_SESSION_ID for the session record (WORKFLOW_SESSION_ID still wins)" \
+  || bad "49 boot.ps1 does not read the Codex session id for the session record"
+
+echo "== EVAL: $pass passed, $fail failed (of $((pass+fail)) checks across 49 scenarios)"
 [ "$fail" -eq 0 ] && { echo "EVAL-PASS: every scenario demonstrated"; exit 0; }
 echo "EVAL-FAIL: $fail check(s) unproven"; exit 1
