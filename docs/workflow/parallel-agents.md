@@ -44,12 +44,14 @@ Executors are bound only through on-disk artifacts and process behavior (§3 led
 
 ## 7. Poll-driven recovery
 
-At boot/resume and on every runner cycle (every 3 min), the plane runs one
-fixed `runner.sh` cycle: the diff probe runs every time; stale and relay
+At boot/resume and on every poll cycle (the general `plane-poll`, every 30 min;
+plus the runner's 3-min cycle where a push wake is supported), the plane runs
+one fixed cycle: the diff probe runs every time; stale and relay
 scans run when due. Their last run times are cached under
-`.history/._runner_state`. A no-change diff skips artifact rereads but cannot
+`.history/._poll_state` (plane-poll) / `.history/._runner_state` (runner). A
+no-change diff skips artifact rereads but cannot
 prove a claim is live. Before a conflicting grant, force a stale scan
-(`runner.sh --stale-now` / `runner.ps1 -StaleNow`); verify scan candidates
+(`plane-poll.sh --stale-now` / `plane-poll.ps1 -StaleNow`); verify scan candidates
 against all artifact signals before marking STALE.
 
 A fresh GRANTED claim is adopted as-is; a newly observed DECLARED claim is
