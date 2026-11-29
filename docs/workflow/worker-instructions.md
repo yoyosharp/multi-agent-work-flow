@@ -26,7 +26,7 @@ conflicting writers. **How:**
 - Append your DECLARED row: identity, phase, method, commitment, write domain, resource
   tokens, time, notes (`host:pid` best effort, informational). Method = your harness's
   systematic protocol (free text); commitment = which steps you will run this phase. First worklog entry repeats `Method:` + `Commitment:`; while DECLARED, read-only preparation only.
-- Register a **durable** recurring wake every `HOT_RATE` (default 3 min): `tick.sh --diff <slug>` /
+- Register a **durable** recurring wake every `HOT_RATE`: `tick.sh --diff <slug>` /
   `tick.ps1 -Diff -Slugs <slug>`. No output = no-op; `POLL-RATE x → y` = re-register at y (delete +
   recreate, same prompt); any changed diff snaps back to `HOT_RATE`. Verify the wake exists (CronList)
   before declaring boot complete. If you run inside tmux, also record your pane so the plane can
@@ -74,7 +74,7 @@ changes. Heartbeat = a worklog append, commit, or domain mtime.
   `state: ACTIVE <phase>` when executing; `state: WAITING kind:<answer|dependency|access|plan-approval>
   clearer:<who> since:<HH:MM>` when paused on something outside your domain; `state: BLOCKED
   kind:<decision|dependency|access|process> …` when nothing further can proceed. A state older than `STALE_AFTER` with no heartbeat routes you.
-- Before one operation expected to outlast `STALE_AFTER` (default 30 min): append `[LONG-RUN] START <operation>; checkpoint <UTC time>`, then `[LONG-RUN] DONE <operation>` (check claim + inbox before further writes).
+- Before one operation expected to outlast `STALE_AFTER`: append `[LONG-RUN] START <operation>; checkpoint <UTC time>`, then `[LONG-RUN] DONE <operation>` (check claim + inbox before further writes).
 - Long-run discovery (exploration, test-surface mapping) goes to a **sub-agent on your
   harness**: write the discovery charter (question, scope, output file), spawn it, keep
   polling, verify its report. A worker absorbed in discovery looks like a dead holder — delegate whenever the work is delegation-shaped.

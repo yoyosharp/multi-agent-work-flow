@@ -48,24 +48,23 @@ refreshes). Its diff portion is silent when unchanged; due time-based scans
 print their findings. The poll-rate ladder below governs the worker's own wake
 cadence (see [constants](../docs/workflow/parallel-agents.md)).
 
-**Poll-rate ladder.** Polls run at `HOT_RATE` (default 3 min) while diffs
-change. After `BACKOFF_AFTER` (default 10) consecutive empty polls, cadence
-backs off to `WATCH_RATE` (default 10 min) when task markers exist (non-terminal
-claim rows, ANSWERED qa rows, unresolved review findings) and to
-`IDLE_CAP` (default 30 min) otherwise. A transition prints
+**Poll-rate ladder.** Polls run at `HOT_RATE` while diffs change; after
+`BACKOFF_AFTER` consecutive empty polls, cadence backs off to `WATCH_RATE`
+when task markers exist (non-terminal claim rows, ANSWERED qa rows,
+unresolved review findings) and to `IDLE_CAP` otherwise. A transition prints
 `POLL-RATE <old> → <new> min (streak N)` — the owning session re-registers its
 wake at the new cadence (delete + recreate, same prompt). Any changed diff
 resets the streak and snaps the rate straight back to `HOT_RATE`; backing off
 never delays noticing work. Streak state lives beside the snapshots
 (`.<slug>.streak`, `.<slug>.rate`; separate plane/worker namespaces, so a
-plane probe cannot consume a worker's change signal). Staleness thresholds are
-wall-clock and unaffected: `STALE_AFTER`=30 min, `RELAY_STALE`=30 min,
-`LOCK_STALE`=2·IDLE_CAP=60 min (a backed-off plane legitimately presents a
-lock up to IDLE_CAP old). Env overrides: `BACKOFF_AFTER`, `HOT_RATE`,
-`WATCH_RATE`, `IDLE_CAP`, `LOCK_STALE`.
+plane probe cannot consume a worker's change signal). Staleness thresholds
+(`STALE_AFTER`, `RELAY_STALE`, `LOCK_STALE`) are wall-clock and decoupled from
+poll cadence; values live in the [constants](../docs/workflow/parallel-agents.md),
+not here. Env overrides: `BACKOFF_AFTER`, `HOT_RATE`, `WATCH_RATE`,
+`IDLE_CAP`, `LOCK_STALE`.
 
 The diff probe cannot detect elapsed time. The poll runs `stale` and `relays`
-when due (each every 30 min by default). Use `plane-poll.sh --stale-now` (or
+when due (each `STALE_AFTER` / `RELAY_STALE` apart). Use `plane-poll.sh --stale-now` (or
 `runner.sh --stale-now` where the runner is installed) before a conflicting
 grant. Scans are read-only; the plane verifies candidates before changing
 claim or relay state. Scan intervals can be tuned with `STALE_SCAN_EVERY` and
