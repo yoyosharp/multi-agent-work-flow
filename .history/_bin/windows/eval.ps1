@@ -1,8 +1,8 @@
-﻿# eval.ps1 — Windows eval suite (v6.6.1). Ports eval.sh's 40 scenarios to PowerShell.
+﻿# eval.ps1 — Windows eval suite (v6.6.2). Ports eval.sh's 44 scenarios to PowerShell.
 #
 # The gate that shows a v6 install behaves identically on a second project
 # or machine, instead of asserting it: it copies the package to a temp
-# project, installs it fresh (init.ps1 -Harness claude), and runs 40 scripted
+# project, installs it fresh (init.ps1 -Harness claude), and runs 44 scripted
 # scenarios against the INSTALLED copy — init, selftest, scaffold, tick,
 # anchors, ratify, risk, chain, runner, line cap, metrics row, API index
 # (miss/hit/stale/merge-conflict/cross-machine/migration), server lifecycle
@@ -10,7 +10,8 @@
 # parsing (malformed lock, stale takeover), shutdown (command, marker,
 # runner stop, release flow), scoper (skill, commands, template, §0
 # pointers), helper (allowlist/denylist — hook only, skipped here),
-# registry (declare + registry entry). No live agent sessions are involved:
+# registry (declare + registry entry), BOM (every .ps1 UTF-8 with BOM),
+# S4U principal, shutdown.ps1, lock-refresh gating. No live agent sessions are involved:
 # the scenarios exercise the deterministic machinery (scripts + templates +
 # docs) that the agents run on. A live agent's judgement is still the
 # plane's, not the eval's.
@@ -517,7 +518,35 @@ Stop-Process -Id $regpid -Force -ErrorAction SilentlyContinue
 # 40: board v2 (v6.4) — SKIP: no board.ps1 on Windows.
 Skip "40 board v2: gates inbox + fleet matrix + task page (no board.ps1)"
 
-"== EVAL: $($script:pass) passed, $($script:fail) failed, $($script:skip) skipped (of $($script:pass + $script:fail + $script:skip) checks across 40 scenarios)"
+# 41: UTF-8 BOM (v6.6.2) — every package .ps1 starts with EF BB BF.
+$bomBad = @()
+foreach ($f in @(Get-ChildItem .history\_bin\windows -Filter *.ps1) + @(Get-Item .agent\hooks\domain-guard.ps1 -ErrorAction SilentlyContinue) + @(Get-Item run-server-matrix.ps1 -ErrorAction SilentlyContinue)) {
+  if (-not $f) { continue }
+  $b = [System.IO.File]::ReadAllBytes($f.FullName)
+  if (($b.Count -lt 3) -or ($b[0] -ne 0xEF) -or ($b[1] -ne 0xBB) -or ($b[2] -ne 0xBF)) { $bomBad += $f.FullName }
+}
+if (($bomBad.Count -eq 0) -and (Has-Str .history\_bin\windows\init.ps1 'BOM-less .ps1')) { Ok "41 every package .ps1 carries a UTF-8 BOM and init.ps1 gates it" }
+else { Bad "41 BOM-less .ps1 files: $($bomBad -join ', ') (or init.ps1 has no BOM gate)" }
+
+# 42: S4U principal (v6.6.2) — both installers register with an S4U
+# principal (no window, no stored password); -WindowStyle Hidden alone
+# does not prevent the console flash. Static here — no Task Scheduler
+# proof is claimed on the eval machine.
+if ((Has-Str .history\_bin\windows\runner.ps1 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited') -and (Has-Str .history\_bin\windows\plane-poll.ps1 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited') -and (Has-Str .history\_bin\windows\runner.ps1 '-Principal \$principal') -and (Has-Str .history\_bin\windows\plane-poll.ps1 '-Principal \$principal')) { Ok "42 runner + poll installers register with an S4U principal" }
+else { Bad "42 S4U principal missing from runner.ps1 or plane-poll.ps1 -Install" }
+
+# 43: shutdown.ps1 (v6.6.2) — Windows mirror of shutdown.sh: role check,
+# stop marker, scheduled-job uninstalls, lock release. Static here.
+if ((Test-Path .history\_bin\windows\shutdown.ps1) -and (Has-Str .history\_bin\windows\shutdown.ps1 'declare-role.ps1.*-Discover') -and (Has-Str .history\_bin\windows\shutdown.ps1 '\._watcher_stop') -and (Has-Str .history\_bin\windows\shutdown.ps1 'lock.ps1.*release') -and (Has-Str .history\_bin\windows\shutdown.ps1 'runner.ps1.*-Uninstall') -and (Has-Str .history\_bin\windows\shutdown.ps1 'plane-poll.ps1.*-Uninstall')) { Ok "43 shutdown.ps1 exists with role check, stop marker, job uninstalls, lock release" }
+else { Bad "43 shutdown.ps1 missing or incomplete" }
+
+# 44: lock-refresh gating (v6.6.2) — tick.ps1 -Plane refreshes only
+# while a live plane session holds the lock (pid= in ._plane_session);
+# boot.ps1 records pid=. Static here.
+if ((Has-Str .history\_bin\windows\tick.ps1 '_plane_session') -and (Has-Str .history\_bin\windows\tick.ps1 'pid=') -and (Has-Str .history\_bin\windows\boot.ps1 'pid=')) { Ok "44 tick -Plane refresh is pid-gated and boot.ps1 records pid=" }
+else { Bad "44 lock-refresh gating missing from tick.ps1 or boot.ps1" }
+
+"== EVAL: $($script:pass) passed, $($script:fail) failed, $($script:skip) skipped (of $($script:pass + $script:fail + $script:skip) checks across 44 scenarios)"
 if ($script:fail -eq 0) { "EVAL-PASS (windows): every running check passed"; exit 0 }
 "EVAL-FAIL: $($script:fail) check(s) unproven"; exit 1
 } finally {

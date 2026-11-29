@@ -347,6 +347,50 @@ foreach ($f in 'runner.ps1','plane-poll.ps1') {
 if ((Test-Path (Join-Path $bin 'boot.ps1')) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'declare-role.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'lock.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'plane-poll.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'runner.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern '_plane_session' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern '_runner-notices.md' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'status.ps1' -Quiet)) { "  ok: boot.ps1 present with the one-call boot (declare, lock, poll+runner, session, notices, sweep)" }
 else { "  SELFTEST-FAIL: boot.ps1 missing or lost a boot step (declare/lock/poll/runner/session/notices/sweep)"; $fail = 1 }
 
+"== UTF-8 BOM gate (v6.6.2): every package .ps1 starts with EF BB BF"
+# PowerShell 5.1 decodes a BOM-less .ps1 as ANSI — an em dash becomes a
+# quote delimiter and the file fails to parse (helper report 2026-11-29:
+# api.ps1 6 errors, boot.ps1 18, 0 with BOM). The gate reads the first
+# 3 bytes of every .ps1 in the package (the same check init.ps1 runs
+# in its floor check).
+function Test-Ps1Bom([string]$path) {
+  $b = [System.IO.File]::ReadAllBytes($path)
+  return (($b.Count -ge 3) -and ($b[0] -eq 0xEF) -and ($b[1] -eq 0xBB) -and ($b[2] -eq 0xBF))
+}
+$bomBad = @()
+foreach ($f in @(Get-ChildItem .history\_bin\windows -Filter *.ps1 -ErrorAction SilentlyContinue) + @(Get-Item .agent\hooks\domain-guard.ps1 -ErrorAction SilentlyContinue) + @(Get-Item run-server-matrix.ps1 -ErrorAction SilentlyContinue)) {
+  if ($f -and -not (Test-Ps1Bom $f.FullName)) { $bomBad += $f.FullName }
+}
+if ($bomBad.Count -eq 0) { "  ok: every package .ps1 carries a UTF-8 BOM" }
+else { "  SELFTEST-FAIL: BOM-less .ps1 files: $($bomBad -join ', ')"; $fail = 1 }
+# prove the check CAN fail: a BOM-less fixture with non-ASCII content
+# must be flagged, then removed.
+$bfx = Join-Path $work 'bom-fixture.ps1'
+[System.IO.File]::WriteAllBytes($bfx, [System.Text.Encoding]::UTF8.GetBytes("# fixture — em dash, no BOM`n`$x = 1`n"))
+if (-not (Test-Ps1Bom $bfx)) { "  ok: BOM gate flags a BOM-less fixture" }
+else { "  SELFTEST-FAIL: BOM gate never failed — BOM-less fixture not flagged"; $fail = 1 }
+Remove-Item -Force $bfx
+
+"== v6.6.2 static gates: S4U principal, shutdown.ps1, lock-refresh gating, -Discover"
+# No Task Scheduler or live plane here — these are static checks on the
+# installed copy (the Windows eval runs the same checks as scenarios
+# 42–44; the BOM gate is the section above).
+$s4u = Select-String -Path .history\_bin\windows\runner.ps1 -Pattern 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' -Quiet
+$s4u = $s4u -and (Select-String -Path .history\_bin\windows\plane-poll.ps1 -Pattern 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' -Quiet)
+$s4u = $s4u -and (Select-String -Path .history\_bin\windows\runner.ps1 -Pattern '-Principal \$principal' -Quiet)
+$s4u = $s4u -and (Select-String -Path .history\_bin\windows\plane-poll.ps1 -Pattern '-Principal \$principal' -Quiet)
+if ($s4u) { "  ok: runner + poll installers register with an S4U principal (v6.6.2)" }
+else { "  SELFTEST-FAIL: S4U principal missing from runner.ps1 or plane-poll.ps1 -Install"; $fail = 1 }
+$sd = (Test-Path .history\_bin\windows\shutdown.ps1) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'declare-role.ps1.*-Discover' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern '\._watcher_stop' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'lock.ps1.*release' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'runner.ps1.*-Uninstall' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'plane-poll.ps1.*-Uninstall' -Quiet)
+if ($sd) { "  ok: shutdown.ps1 exists with role check, stop marker, job uninstalls, lock release (v6.6.2)" }
+else { "  SELFTEST-FAIL: shutdown.ps1 missing or incomplete"; $fail = 1 }
+$lr = (Select-String -Path .history\_bin\windows\tick.ps1 -Pattern '_plane_session' -Quiet) -and (Select-String -Path .history\_bin\windows\tick.ps1 -Pattern 'pid=' -Quiet) -and (Select-String -Path .history\_bin\windows\boot.ps1 -Pattern 'pid=' -Quiet)
+if ($lr) { "  ok: tick -Plane refresh is pid-gated and boot.ps1 records pid= (v6.6.2)" }
+else { "  SELFTEST-FAIL: lock-refresh gating missing from tick.ps1 or boot.ps1"; $fail = 1 }
+$dc = (Select-String -Path .history\_bin\windows\declare-role.ps1 -Pattern '\[switch\]\$Discover' -Quiet) -and (Select-String -Path .history\_bin\windows\declare-role.ps1 -Pattern 'agent-pid=' -Quiet)
+if ($dc) { "  ok: declare-role.ps1 has a read-only -Discover switch (v6.6.2)" }
+else { "  SELFTEST-FAIL: declare-role.ps1 -Discover switch missing"; $fail = 1 }
+
 "== harness/session parsing (v6.6.1 D3): Read-SessionFile is BOM/whitespace tolerant"
 # D3: the poll logged an empty harness even though ._plane_session
 # existed. The leading hypothesis is a UTF-8 BOM (PowerShell 5.1

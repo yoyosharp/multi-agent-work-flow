@@ -1,4 +1,4 @@
-# boot.ps1 — one-call control-plane boot (v6.6.1, Windows).
+﻿# boot.ps1 — one-call control-plane boot (v6.6.2, Windows).
 #
 # Boot used to be ~10 separate agent steps (declare, lock, clear markers,
 # install the poll, install the runner, write the session record, sweep
@@ -75,7 +75,8 @@ if ($env:RUNNER_DISABLE -eq '1') {
   "runner: not installed — no push wake supported here (no codex CLI); the polling carries the workflow"
 }
 # Session record (.history/._plane_session): harness + session ID, for the
-# harness wake (wake.ps1 Send-HarnessWake). The harness is detected from
+# harness wake (wake.ps1 Send-HarnessWake), plus pid= (v6.6.2) for the
+# tick.ps1 -Plane lock refresh gate. The harness is detected from
 # $WORKFLOW_HARNESS, else from a running agent CLI process (codex/claude
 # — Get-Process is read-only liveness inspection; the parent-chain walk
 # that boot.sh does needs Toolhelp, which lives in declare-role.ps1, not
@@ -93,6 +94,14 @@ if (-not $harness) {
 }
 $sessionLines = @("harness=$harness")
 if ($env:WORKFLOW_SESSION_ID) { $sessionLines += "session=$env:WORKFLOW_SESSION_ID" }
+# pid= (v6.6.2): tick.ps1 -Plane refreshes plane.lock only while this pid
+# is a live agent CLI process — a scheduled cycle with no live plane
+# never refreshes, so the lock ages out and the next boot can take it
+# over. The pid comes from declare-role.ps1 -Discover (the registry
+# entry step 1 just wrote); Read-SessionFile ignores unknown keys, so
+# the extra line is safe for every reader.
+$disc = & powershell -File (Join-Path $Bin 'declare-role.ps1') -Discover 2>$null | Out-String
+if ($disc -match 'agent-pid=(\d+)') { $sessionLines += "pid=$($Matches[1])" }
 Set-Content -Path '.history\._plane_session' -Value ($sessionLines -join "`n") -Encoding Ascii -NoNewline
 if ($env:WORKFLOW_SESSION_ID) {
   "plane session recorded: harness=$harness (push wake available)"

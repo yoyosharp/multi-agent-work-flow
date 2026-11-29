@@ -31,7 +31,7 @@ task's initial qa.md questions). Never auto-grill.
 
 ## 2. Poll and deliver changes
 
-The polling wakes you on its 30-min cycle (the runner adds a 3-min cycle where a push is supported): diff probe, `plane.lock` refresh, notice file, harness wake, overdue check, time-gated stale/relay scans, board regen when the diff is non-empty. On changed output,
+The polling wakes you on its 30-min cycle (the runner adds a 3-min cycle where a push is supported): diff probe, `plane.lock` refresh (live plane only — a scheduled cycle never refreshes, v6.6.2), notice file, harness wake, overdue check, time-gated stale/relay scans, board regen when the diff is non-empty. On changed output,
 inspect named files and apply [async-inputs.md](async-inputs.md). Before a conflicting grant, force a stale scan (`--stale-now` / `-StaleNow`) and verify candidates first.
 
 After CLOSE, assign the next phase in the worker inbox only if the charter authorizes it; otherwise ask the human. Manual-test (§6) is the exception: it is

@@ -33,7 +33,9 @@
 #      close or kill. Unreleased claims are left for the next boot's STALE
 #      handling — shutdown.sh never force-releases a claim.
 # Exit: 0 = shutdown signalled and plane-side teardown done · 2 = refused.
-# Windows: run the steps by hand (no runner/tmux on Windows).
+# Windows: shutdown.ps1 (v6.6.2) mirrors this script; no tmux on Windows,
+# so worker nudges go through the harness wake instead of pane nudges, and
+# it uninstalls the poll job as well as the runner job.
 set -u
 
 ROOT="${1:-$(cd "$(dirname "$0")/../../.." && pwd -P)}"

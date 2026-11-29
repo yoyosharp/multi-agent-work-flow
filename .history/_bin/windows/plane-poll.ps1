@@ -1,4 +1,4 @@
-﻿# plane-poll.ps1 — the GENERAL polling (v6.6.1, §§39–42, Windows). One cycle,
+﻿# plane-poll.ps1 — the GENERAL polling (v6.6.2, §§39–42, Windows). One cycle,
 # then exit; the scheduler (Task Scheduler, every 30 min) is the loop.
 # Polling is the general mechanism — always installed, on every platform
 # and harness. The runner is a situational protocol (a faster 3-min cycle
@@ -76,7 +76,19 @@ if ($Install) {
     # fix used 3650 days). 3650 days (~10 years) is effectively
     # "forever" for a scheduled task and is accepted. Same in runner.ps1.
     $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 30) -RepetitionDuration (New-TimeSpan -Days 3650)
-    Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Description "Multi-agent workflow poll (v6.6.1) for $Root — one cycle every 30 min" | Out-Null
+    # S4U principal (v6.6.2): the task runs in the background with no
+    # window and no stored password — this is the console-flash fix.
+    # -WindowStyle Hidden alone does NOT prevent the flash: the task
+    # is registered with an InteractiveToken logon, so the console
+    # window is created before the host starts and Hidden only applies
+    # after (helper report 2026-11-29). S4U runs without an interactive
+    # session, so no window exists at all. Hidden is kept as
+    # belt-and-braces. Registering an S4U principal needs an elevated
+    # shell at install time; the selftest gates the registration
+    # statically — no live runtime proof is claimed here (no PowerShell
+    # host on the build machine).
+    $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType S4U -RunLevel Limited
+    Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Principal $principal -Description "Multi-agent workflow poll (v6.6.2) for $Root — one cycle every 30 min" | Out-Null
     "plane-poll: scheduled every 30 min (Task Scheduler, $name)"
     exit 0
   } catch {
@@ -135,7 +147,8 @@ function Test-WorkerWaiting([string]$taskDir) {
   return (($state -eq 'WAITING') -or ($state -eq 'BLOCKED'))
 }
 
-# 1. diff probe — the plane's lock is refreshed by tick -Plane
+# 1. diff probe — tick -Plane refreshes the lock only while a live plane
+#    session holds it (pid-gated, v6.6.2); a scheduled cycle never refreshes
 $tickOut = & (Join-Path $PSScriptRoot 'tick.ps1') -Plane -Diff 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0) {
   Write-PollLog "tick -Plane -Diff failed (rc=$LASTEXITCODE): $tickOut"

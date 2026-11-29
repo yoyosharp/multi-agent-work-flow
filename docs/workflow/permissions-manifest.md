@@ -28,7 +28,7 @@ not a routine workflow operation. The one scoped exception is the blessed server
 | C1 | List/read files under the repo and `.history/` (ls, cat, head, tail, wc, grep, diff, find, stat, `jq`, `python -m json.tool`) | plane + worker | Boot/resume: index TASK_LIST, sweep task dirs, inspect saved API response evidence |
 | C2 | Read wall-clock time (date) and file mtimes (stat) | plane | Staleness and lock age checks at boot, resume, or contention |
 | C3 | Read git state (status, log, diff, branch — no history-rewriting ops) | plane + worker | Verify SHAs vs report at CLOSE; heartbeat = new commits; resume = in-tree diff |
-| C4 | Write scaffold files and private probe snapshots under `.history/` | plane + worker | Seed task artifacts; plane poll may refresh plane.lock, worker probe updates only its snapshot |
+| C4 | Write scaffold files and private probe snapshots under `.history/` | plane + worker | Seed task artifacts; plane poll refreshes plane.lock only while a live plane session holds it (v6.6.2), worker probe updates only its snapshot |
 | C5 | Append/edit `.history/**` artifacts (workers.md rows, worklog, qa.md, review.md findings) | plane + worker | DECLARE claim row; status flips GRANTED/EXECUTING/RELEASED; append-only ledgers |
 | C6 | Process liveness inspection, read-only (ps, pgrep, pwdx, /proc reads) | plane + worker | Auxiliary heartbeat signal only — artifacts (worklog/commit/mtime) are authoritative liveness; pid re-verification before takeover/kill (cwd/cmdline match) when the recorded pid is verifiable |
 | C7 | Local hostname/pid discovery (hostname, $$ / getpid) | plane + worker | Best-effort host:pid identity into plane.lock and workers.md claim rows — informational; an agent session may not see its own agent-process pid |

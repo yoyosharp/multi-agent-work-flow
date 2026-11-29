@@ -1467,6 +1467,55 @@ grep -q "match '^host:pid" .history/_bin/windows/lock.ps1 \
 grep -v '^[[:space:]]*#' .history/_bin/windows/lock.ps1 | grep -q 'host:pid \$env:COMPUTERNAME:\$PID' \
   && bad "lock.ps1 still uses adjacent-variable interpolation in take" \
   || ok "lock.ps1 adjacent-variable interpolation is gone"
+
+# (e) UTF-8 BOM gate (v6.6.2): every package .ps1 starts with EF BB BF —
+# PowerShell 5.1 reads BOM-less UTF-8 as ANSI and the file fails to parse
+# (helper report 2026-11-29: api.ps1 6 errors, boot.ps1 18, 0 with BOM).
+bom_bad=""
+for _f in .history/_bin/windows/*.ps1 .agent/hooks/domain-guard.ps1 run-server-matrix.ps1; do
+  [ -f "$_f" ] || continue
+  _h=$(head -c 3 "$_f" | od -An -tx1 | tr -d ' \n')
+  [ "$_h" = "efbbbf" ] || bom_bad="$bom_bad $_f"
+done
+[ -z "$bom_bad" ] \
+  && ok "every package .ps1 carries a UTF-8 BOM (v6.6.2)" \
+  || bad "BOM-less .ps1 files:$bom_bad"
+# prove the check CAN fail: a BOM-less fixture with non-ASCII content
+# must be flagged, then removed.
+printf '# fixture \xe2\x80\x94 em dash, no BOM\n' > "$work/bom-fixture.ps1"
+_h=$(head -c 3 "$work/bom-fixture.ps1" | od -An -tx1 | tr -d ' \n')
+[ "$_h" != "efbbbf" ] \
+  && ok "BOM check flags a BOM-less fixture" \
+  || bad "BOM check never failed — BOM-less fixture not flagged"
+rm -f "$work/bom-fixture.ps1"
+
+# (f) v6.6.2 static gates — S4U principal, shutdown.ps1, lock-refresh
+# gating, declare-role -Discover. No PowerShell host here, so these are
+# static greps on the package copy (the Windows eval runs the same
+# checks as scenarios 42-44; the BOM gate is (e) above).
+grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' .history/_bin/windows/runner.ps1 \
+  && grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' .history/_bin/windows/plane-poll.ps1 \
+  && grep -q '\-Principal \$principal' .history/_bin/windows/runner.ps1 \
+  && grep -q '\-Principal \$principal' .history/_bin/windows/plane-poll.ps1 \
+  && ok "runner + poll installers register with an S4U principal (v6.6.2)" \
+  || bad "S4U principal missing from runner.ps1 or plane-poll.ps1 -Install"
+[ -f .history/_bin/windows/shutdown.ps1 ] \
+  && grep -q 'declare-role.ps1.*-Discover' .history/_bin/windows/shutdown.ps1 \
+  && grep -q '\._watcher_stop' .history/_bin/windows/shutdown.ps1 \
+  && grep -q 'lock.ps1.*release' .history/_bin/windows/shutdown.ps1 \
+  && grep -q 'runner.ps1.*-Uninstall' .history/_bin/windows/shutdown.ps1 \
+  && grep -q 'plane-poll.ps1.*-Uninstall' .history/_bin/windows/shutdown.ps1 \
+  && ok "shutdown.ps1 exists with role check, stop marker, job uninstalls, lock release (v6.6.2)" \
+  || bad "shutdown.ps1 missing or incomplete"
+grep -q '_plane_session' .history/_bin/windows/tick.ps1 \
+  && grep -q 'pid=' .history/_bin/windows/tick.ps1 \
+  && grep -q 'pid=' .history/_bin/windows/boot.ps1 \
+  && ok "tick -Plane refresh is pid-gated and boot.ps1 records pid= (v6.6.2)" \
+  || bad "lock-refresh gating missing from tick.ps1 or boot.ps1"
+grep -q '\[switch\]\$Discover' .history/_bin/windows/declare-role.ps1 \
+  && grep -q 'agent-pid=' .history/_bin/windows/declare-role.ps1 \
+  && ok "declare-role.ps1 has a read-only -Discover switch (v6.6.2)" \
+  || bad "declare-role.ps1 -Discover switch missing"
 grep -q "grep '\^host:pid '" .history/_bin/linux/lock.sh \
   && grep -q "grep '\^host:pid '" .history/_bin/mac/lock.sh \
   && ok "lock.sh (linux + mac) parses only the ^host:pid line" \

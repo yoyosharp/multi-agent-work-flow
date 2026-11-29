@@ -1,6 +1,6 @@
 # Adopting the workflow from `.workflow/` — agent guide
 
-Status: **v6.6.1 (2026-11-28).** Ships in the package as `ADOPT.md`.
+Status: **v6.6.2 (2026-11-29).** Ships in the package as `ADOPT.md`.
 Decisions recorded in §1; the model is the rule, not a proposal.
 
 ## 0. Read first — the model
@@ -104,6 +104,22 @@ manifest. Deferred: the sandbox profile promotion (bundled or split),
 Probe B gating, the loopback grant mechanism, the out-of-sandbox
 broker, server reachability, the api-config.env off-host check.
 Deferred: the init template-path variant (§7).
+
+Decisions resolved for v6.6.2: every Windows `.ps1` carries a UTF-8
+BOM (PowerShell 5.1 misreads BOM-less UTF-8 as ANSI — reproduced live
+on the helper's machine, api.ps1 6 parse errors, boot.ps1 18); a BOM
+gate in `init.ps1`/`selftest.ps1` proves it, with a proof-it-fails
+fixture; a Windows `shutdown.ps1` mirrors `linux/shutdown.sh` (stop
+marker, uninstalls the runner + poll scheduled tasks, releases
+`plane.lock`); `tick -Plane` refreshes the lock only while a live
+plane session is recorded (pid= in `.history/._plane_session`, process
+alive and an agent CLI), so a dead plane's lock ages out instead of
+blocking the next boot; the runner/poll scheduled tasks register with
+an S4U principal, which is what stops the console flash
+(`-WindowStyle Hidden` alone does not). Deferred: P2 (durable holder
+pid, released-lock tick diagnostic, battery settings, pwsh docs) and
+the v6.6.1-deferred profile items (sandbox profile promotion, Probe B,
+loopback grant, broker, server reachability).
 
 ## 2. Prerequisites
 
@@ -480,3 +496,38 @@ platform-specific parts, learned from running the workflow on both.
   §53/2). The manual-test driver is `api.ps1`/`evidence.ps1` (ports
   of `api.sh`/`evidence.sh`); loopback is still the deferred grant,
   so the driver is verified statically, not live, until then (§54/8).
+- UTF-8 BOM (v6.6.2): every `.ps1` in the package is saved as UTF-8
+  with BOM. PowerShell 5.1 decodes a BOM-less file as ANSI — an em
+  dash becomes a quote delimiter and the file fails to parse (helper
+  report 2026-11-29: api.ps1 6 errors, boot.ps1 18, 0 with BOM). A
+  BOM-less file is a broken package copy, not a degraded install:
+  init.ps1 hard-fails its floor check on one, and selftest.ps1 gates
+  it (with a BOM-less fixture proving the gate can fail). Re-save a
+  .ps1 as UTF-8 with BOM after any edit that touches it.
+- Shutdown (v6.6.2): `shutdown.ps1` mirrors `linux/shutdown.sh` —
+  same role check (`declare-role.ps1 -Discover` finds the caller
+  agent pid; the lock-holder fallback is the same), same broadcast
+  and fire-and-forget semantics (no end-state verification, user
+  ruling 2026-11-19). Windows-only differences: worker nudges go
+  through the harness wake (`codex queue`) instead of tmux pane
+  nudges, and it uninstalls both the runner and the poll scheduled
+  jobs.
+- Scheduled-task principal (v6.6.2): the runner and poll jobs are
+  registered with an S4U principal (`New-ScheduledTaskPrincipal
+  -UserId $env:USERNAME -LogonType S4U -RunLevel Limited`) — no
+  window, no stored password. S4U is the console-flash fix:
+  `-WindowStyle Hidden` alone does not prevent the flash (the task
+  is registered with an InteractiveToken logon, so the window is
+  created before the host starts; Hidden only applies after). Hidden
+  is kept as belt-and-braces. Registering an S4U principal needs an
+  elevated shell at install time.
+- Lock refresh (v6.6.2): `tick.ps1 -Plane` refreshes `plane.lock`
+  only while a live plane session holds it (`pid=` in
+  `.history/._plane_session`, recorded by boot.ps1 from
+  `declare-role.ps1 -Discover`, and the pid is a live agent CLI
+  process). A scheduled cycle runs with no live plane, so it never
+  refreshes — the lock ages out (LOCK_STALE 3600s) and the next boot
+  can take it over, instead of the old refusal "lock age <= 3600s
+  but pid dead — escalate to human" (helper report 2026-11-29). The
+  live plane refreshes explicitly via `lock.ps1 heartbeat` on
+  activation.

@@ -1,4 +1,4 @@
-# declare-role.ps1 - declare this session's workflow role to the hook registry.
+﻿# declare-role.ps1 - declare this session's workflow role to the hook registry.
 # Windows mirror of declare-role.sh (same usage, same registry format).
 # Usage: powershell -File .history\_bin\windows\declare-role.ps1 -Role <role> [-Slug <slug>] [-Label <label>]
 #   role: plane|worker|scoper|helper; slug required for worker only.
@@ -7,6 +7,11 @@
 #     GRANT. A short slug resolves to its unique full slug at DECLARE
 #     (exact .history\<slug> first, then .history\*-<slug>); zero
 #     matches or ambiguous → refused.
+#   -Discover: read-only (v6.6.2) — print `agent-pid=<pid>` for this
+#     session's agent CLI process and exit 0, writing nothing. Used by
+#     shutdown.ps1's role check so the Toolhelp parent-chain walk stays
+#     in this one home. DECLARE_ROLE_PID overrides the walk-up here too
+#     (selftest only).
 #
 # Writes .history\_sessions\<agent-pid> (two lines: `role=<role>` and, for
 # worker, `slug=<slug>` and, when given, `label=<label>`). The hook reads
@@ -48,16 +53,18 @@
 # writes a registry file by hand could forge another session's entry.
 # The registry is a guardrail + audit signal, not a sandbox (same limit
 # as the hook's other rules).
-param([string]$Role = "", [string]$Slug = "", [string]$Label = "")
+param([string]$Role = "", [string]$Slug = "", [string]$Label = "", [switch]$Discover)
 $ErrorActionPreference = 'Stop'
 
-if ($Role -notin 'plane','worker','scoper','helper') {
-  Write-Error "declare-role: role must be plane|worker|scoper|helper (got: $Role)"
-  exit 1
-}
-if (($Role -eq 'worker') -and ($Slug -eq "")) {
-  Write-Error "declare-role: worker needs a slug: declare-role.ps1 -Role worker -Slug <slug>"
-  exit 1
+if (-not $Discover) {
+  if ($Role -notin 'plane','worker','scoper','helper') {
+    Write-Error "declare-role: role must be plane|worker|scoper|helper (got: $Role)"
+    exit 1
+  }
+  if (($Role -eq 'worker') -and ($Slug -eq "")) {
+    Write-Error "declare-role: worker needs a slug: declare-role.ps1 -Role worker -Slug <slug>"
+    exit 1
+  }
 }
 $Root = if ($env:WORKFLOW_ROOT) { $env:WORKFLOW_ROOT } else { (Get-Item $PSScriptRoot).Parent.Parent.Parent.FullName }
 
@@ -155,6 +162,7 @@ if ($AgentPid -le 0) {
   Write-Error "declare-role: no agent CLI process found (no ancestor process is claude/codex) - are you running inside an agent session?"
   exit 1
 }
+if ($Discover) { "agent-pid=$AgentPid"; exit 0 }
 $sessionsDir = Join-Path $Root '.history\_sessions'
 New-Item -ItemType Directory -Force -Path $sessionsDir | Out-Null
 # Role-change block (v6.6.1 §53/5): refuse re-declaring a DIFFERENT

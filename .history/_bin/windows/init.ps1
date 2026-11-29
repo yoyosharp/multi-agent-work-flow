@@ -104,6 +104,20 @@ else { Add-Degraded "server.ps1 missing — server lifecycle (track F) unavailab
 if ((Test-Path "$Root\.history\_bin\windows\declare-role.ps1") -or (Test-Path (Join-Path $PSScriptRoot "declare-role.ps1"))) { "  ok: declare-role.ps1 present (session-declared roles available)" }
 else { $hardFail = "declare-role.ps1 missing under $Root\.history\_bin\windows\ and beside the init script (incomplete package copy)" }
 
+# UTF-8 BOM gate (v6.6.2): Windows PowerShell 5.1 decodes a BOM-less
+# .ps1 as ANSI — an em dash becomes a quote delimiter and the file fails
+# to parse (helper report 2026-11-29: api.ps1 6 errors, boot.ps1 18, 0
+# with BOM). Every .ps1 in the package must start with EF BB BF. A
+# BOM-less file is a broken package copy, not a degraded install.
+$bomBad = @()
+foreach ($ps in @(Get-ChildItem $PSScriptRoot -Filter *.ps1 -ErrorAction SilentlyContinue) + @(Get-Item "$Root\.agent\hooks\domain-guard.ps1" -ErrorAction SilentlyContinue) + @(Get-Item "$Root\run-server-matrix.ps1" -ErrorAction SilentlyContinue)) {
+  if (-not $ps) { continue }
+  $head = [System.IO.File]::ReadAllBytes($ps.FullName)
+  if (($head.Count -lt 3) -or ($head[0] -ne 0xEF) -or ($head[1] -ne 0xBB) -or ($head[2] -ne 0xBF)) { $bomBad += $ps.FullName }
+}
+if ($bomBad.Count -gt 0) { $hardFail = "BOM-less .ps1 files (PowerShell 5.1 misreads them): $($bomBad -join ', ') — re-save as UTF-8 with BOM" }
+else { "  ok: every package .ps1 carries a UTF-8 BOM" }
+
 # agent-config dir: the package ships .agent/; a Claude install maps it
 # to .claude/ (section 6 copies it). The smoke test reads whichever
 # is present — .agent on a fresh package copy, .claude once installed.
@@ -172,8 +186,8 @@ if (($tplOk -ne "") -and ($tplOk -ne "$Root\.history\_templates")) {
 }
 
 # --- new-script sync (v6.5): same never-overwrite delivery for the
-# scripts a package upgrade adds (claim-rows.ps1, runner.ps1).
-foreach ($s in @("claim-rows.ps1","runner.ps1")) {
+# scripts a package upgrade adds (claim-rows.ps1, runner.ps1, shutdown.ps1).
+foreach ($s in @("claim-rows.ps1","runner.ps1","shutdown.ps1")) {
   if ((Test-Path (Join-Path $PSScriptRoot $s)) -and (-not (Test-Path "$Root\.history\_bin\windows\$s"))) {
     New-Item -ItemType Directory -Force -Path "$Root\.history\_bin\windows" | Out-Null
     Copy-Item (Join-Path $PSScriptRoot $s) "$Root\.history\_bin\windows\$s"; Add-Created ".history\_bin\windows\$s (from package)"

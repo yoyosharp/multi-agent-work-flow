@@ -2,7 +2,8 @@
 # Windows/PowerShell variant.
 # Usage: powershell -File .history\_bin\windows\tick.ps1 [-Diff] [-Slugs ...]
 #   -Diff: print changed sections only; unchanged = no output.
-#   -Plane: refresh an existing plane.lock as part of the plane's poll.
+#   -Plane: refresh an existing plane.lock only when a live plane session
+#     holds it (pid-gated, v6.6.2); a scheduled cycle never refreshes.
 #   Snapshots live under .history\._tick_snapshots\.
 param([switch]$Diff, [switch]$Plane, [string[]]$Slugs = @())
 $ErrorActionPreference = 'SilentlyContinue'
@@ -56,7 +57,25 @@ if ($Plane) {
     Write-Error 'plane.lock is absent or released; acquire it with lock.ps1 take'
     exit 1
   }
-  (Get-Item .history\plane.lock).LastWriteTime = Get-Date
+  # v6.6.2: only a live plane session refreshes the lock. A scheduled
+  # cycle (runner/poll) runs with no plane session — if it refreshed,
+  # the lock would never age out and the next boot would be refused
+  # with "lock age <= 3600s but pid dead — escalate to human" (helper
+  # report 2026-11-29). The live plane refreshes explicitly via
+  # lock.ps1 heartbeat on activation; boot records pid= in
+  # ._plane_session. A dead pid (or no pid) means no refresh — the
+  # lock ages out and the next boot can take it over.
+  $planePid = 0
+  if (Test-Path .history\._plane_session) {
+    $pLine = Get-Content .history\._plane_session -ErrorAction SilentlyContinue | Where-Object { $_ -match '^pid=(\d+)' } | Select-Object -First 1
+    if ($pLine -and ($pLine -match '^pid=(\d+)')) { $planePid = [int]$Matches[1] }
+  }
+  $planeLive = $false
+  if ($planePid -gt 0) {
+    $pp = Get-Process -Id $planePid -ErrorAction SilentlyContinue
+    if ($pp -and ($pp.ProcessName -match '^(claude|codex)$')) { $planeLive = $true }
+  }
+  if ($planeLive) { (Get-Item .history\plane.lock).LastWriteTime = Get-Date }
 }
 
 if (-not $Slugs -or $Slugs.Count -eq 0) {

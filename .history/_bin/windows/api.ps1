@@ -1,4 +1,4 @@
-# api.ps1 — shared evidence-logging API caller for manual-test campaigns (v6.6.1, Windows).
+﻿# api.ps1 — shared evidence-logging API caller for manual-test campaigns (v6.6.1, Windows).
 # Port of linux/mac api.sh (same usage, same evidence format, same config).
 # The ENGINE is project-neutral. The project's auth scaffold and defaults
 # live in .history/_bin/api-config.env — the control plane instantiates it

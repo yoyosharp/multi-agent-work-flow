@@ -1,4 +1,4 @@
-# evidence.ps1 — fixed-path verbatim evidence appender for manual-test
+﻿# evidence.ps1 — fixed-path verbatim evidence appender for manual-test
 # campaigns (v6.6.1, Windows). Port of linux/mac evidence.sh (same usage,
 # same evidence format). Composed one-liner append providers (var
 # assignments, brace groups, substitutions) drift out of every allowlist

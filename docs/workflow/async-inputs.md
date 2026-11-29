@@ -27,7 +27,7 @@ summary, AND content (the diff) — read it, do not re-run `tick --diff`.
 Marking handled matters: the wake gate (§50) reads this file — an unmarked notice keeps waking you. A wake is only a nudge; if it cannot be sent, the notice stays in the file.
 
 Workers: no output means no change, so do not reread files or emit a summary.
-On change, read only named artifacts. The poll runs the diff probe once per cycle, writes a notice on a non-empty diff, refreshes `plane.lock`, runs stale/relay scans when due, and runs the overdue check (oldest WAITING first); scan times live in `.history/._poll_state`, worker polls never refresh the lock. A `POLL-RATE x → y` line governs the worker's own wake cadence (re-register at y minutes). Any changed diff snaps the rate back to `HOT_RATE`. See [toolkit notes](../../.history/_bin/README.md). On a poll/runner wake the plane's visible reply is ONE summary line; the detail goes to the worklog and the board.
+On change, read only named artifacts. The poll runs the diff probe once per cycle, writes a notice on a non-empty diff, refreshes `plane.lock` only while a live plane session holds it (v6.6.2 — a scheduled cycle never refreshes), runs stale/relay scans when due, and runs the overdue check (oldest WAITING first); scan times live in `.history/._poll_state`, worker polls never refresh the lock. A `POLL-RATE x → y` line governs the worker's own wake cadence (re-register at y minutes). Any changed diff snaps the rate back to `HOT_RATE`. See [toolkit notes](../../.history/_bin/README.md). On a poll/runner wake the plane's visible reply is ONE summary line; the detail goes to the worklog and the board.
 
 ## 2. Consume inbox and human input
 

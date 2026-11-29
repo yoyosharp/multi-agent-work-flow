@@ -1,4 +1,4 @@
-# domain-guard.ps1 — PreToolUse enforcement hook for the v6 workflow
+﻿# domain-guard.ps1 — PreToolUse enforcement hook for the v6 workflow
 # (Codex harness, Windows).
 #
 # Port of .agent/hooks/domain-guard.sh. The .sh is the Claude-harness copy;

@@ -1,4 +1,4 @@
-﻿# runner.ps1 — the SITUATIONAL fast cycle (v6.6.1, Windows). One cycle, then exit;
+﻿# runner.ps1 — the SITUATIONAL fast cycle (v6.6.2, Windows). One cycle, then exit;
 # the scheduler (Task Scheduler, every 3 min) is the loop.
 # The runner is a situational protocol, NOT the default: install it only
 # when the situation supports a push wake (a working harness CLI resume —
@@ -66,7 +66,19 @@ if ($Install) {
     # days). 3650 days (~10 years) is effectively "forever" for a
     # scheduled task and is accepted. Same in plane-poll.ps1.
     $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 3) -RepetitionDuration (New-TimeSpan -Days 3650)
-    Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Description "Multi-agent workflow runner (v6.6.1) for $Root — one cycle every 3 min" | Out-Null
+    # S4U principal (v6.6.2): the task runs in the background with no
+    # window and no stored password — this is the console-flash fix.
+    # -WindowStyle Hidden alone does NOT prevent the flash: the task
+    # is registered with an InteractiveToken logon, so the console
+    # window is created before the host starts and Hidden only applies
+    # after (helper report 2026-11-29). S4U runs without an interactive
+    # session, so no window exists at all. Hidden is kept as
+    # belt-and-braces. Registering an S4U principal needs an elevated
+    # shell at install time; the selftest gates the registration
+    # statically — no live runtime proof is claimed here (no PowerShell
+    # host on the build machine).
+    $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType S4U -RunLevel Limited
+    Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger -Principal $principal -Description "Multi-agent workflow runner (v6.6.2) for $Root — one cycle every 3 min" | Out-Null
     "runner: scheduled every 3 min (Task Scheduler, $name)"
     exit 0
   } catch {
@@ -112,7 +124,8 @@ function Test-Due($name, $interval, $force) {
   return (($now - $previous) -ge $interval)
 }
 
-# 1. diff probe — the plane's lock is refreshed by tick -Plane
+# 1. diff probe — tick -Plane refreshes the lock only while a live plane
+#    session holds it (pid-gated, v6.6.2); a scheduled cycle never refreshes
 $tickOut = & (Join-Path $PSScriptRoot 'tick.ps1') -Plane -Diff 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0) {
   Write-RunnerLog "tick -Plane -Diff failed (rc=$LASTEXITCODE): $tickOut"

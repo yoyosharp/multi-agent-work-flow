@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# eval.sh — 37-task eval suite (v6 track D + track E + track F + track G + track H + v6.0 mapping + v6.1 shutdown + v6.2 scoper/helper + v6.3 registry).
+# eval.sh — 44-scenario eval suite (v6 track D + track E + track F + track G + track H + v6.0 mapping + v6.1 shutdown + v6.2 scoper/helper + v6.3 registry + v6.6.2 BOM/S4U/shutdown/lock-refresh).
 #
 # The gate that shows a v6 install behaves identically on a second project
 # or machine, instead of asserting it: it copies the package to a temp
-# project, installs it fresh (init.sh), and runs 40 scripted scenarios
+# project, installs it fresh (init.sh), and runs 44 scripted scenarios
 # against the INSTALLED copy — init, selftest, scaffold, tick, anchors,
 # ratify, risk, chain, watcher, Stop hook, backstop, templates, domain
 # guard, line cap, metrics row, API index (miss/hit/stale/merge-conflict/
@@ -12,13 +12,14 @@
 # counts), auto-refresh tag, watcher board regen, lock holder parsing
 # (malformed lock, stale takeover), shutdown (command, marker, watcher/poller
 # stop, release flow), scoper (skill, commands, template, §0 pointers, hook domain), helper
-# (allowlist/denylist), registry (declare/enforce/fallback/stale). No live agent sessions are involved: the
+# (allowlist/denylist), registry (declare/enforce/fallback/stale), BOM (every .ps1
+# UTF-8 with BOM), S4U principal, shutdown.ps1, lock-refresh gating. No live agent sessions are involved: the
 # scenarios exercise the deterministic machinery (scripts + templates +
 # docs) that the agents run on. A live agent's judgement is still the
 # plane's, not the eval's.
 #
 # Usage: eval.sh [package-root]   (default: the v6 tree this script ships in)
-# Exit 0 = EVAL-PASS (79/79); nonzero = EVAL-FAIL with the failing scenarios named.
+# Exit 0 = EVAL-PASS (88/88); nonzero = EVAL-FAIL with the failing scenarios named.
 # Windows eval is pending (no PowerShell host here); linux/mac only.
 set -u
 PKG="${1:-$(cd "$(dirname "$0")/../../.." && pwd -P)}"
@@ -679,6 +680,53 @@ bash "$BIN/board.sh" >/dev/null 2>&1
   && ok "40 board v2: gates inbox + fleet matrix + task page (stepper, prerequisites, md renderer, goal)" \
   || bad "40 board v2 markers missing"
 
-echo "== EVAL: $pass passed, $fail failed (of $((pass+fail)) checks across 40 scenarios)"
+# 41: UTF-8 BOM (v6.6.2) — every package .ps1 starts with EF BB BF.
+# PowerShell 5.1 decodes a BOM-less .ps1 as ANSI and the file fails to
+# parse (helper report 2026-11-29); init.ps1 hard-fails its floor check
+# on one and selftest.ps1 gates it. Static here — no PowerShell host.
+bom_bad=""
+for _f in .history/_bin/windows/*.ps1 .agent/hooks/domain-guard.ps1 run-server-matrix.ps1; do
+  [ -f "$_f" ] || continue
+  _h=$(head -c 3 "$_f" | od -An -tx1 | tr -d ' \n')
+  [ "$_h" = "efbbbf" ] || bom_bad="$bom_bad $_f"
+done
+[ -z "$bom_bad" ] \
+  && grep -q 'BOM-less .ps1' .history/_bin/windows/init.ps1 \
+  && ok "41 every package .ps1 carries a UTF-8 BOM and init.ps1 gates it" \
+  || bad "41 BOM-less .ps1 files:$bom_bad (or init.ps1 has no BOM gate)"
+
+# 42: S4U principal (v6.6.2) — both scheduled-task installers register
+# with an S4U principal (no window, no stored password); -WindowStyle
+# Hidden alone does not prevent the console flash (helper report
+# 2026-11-29). Static here — no Task Scheduler on the build machine.
+grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' .history/_bin/windows/runner.ps1 \
+  && grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' .history/_bin/windows/plane-poll.ps1 \
+  && grep -q '\-Principal \$principal' .history/_bin/windows/runner.ps1 \
+  && grep -q '\-Principal \$principal' .history/_bin/windows/plane-poll.ps1 \
+  && ok "42 runner + poll installers register with an S4U principal" \
+  || bad "42 S4U principal missing from runner.ps1 or plane-poll.ps1 -Install"
+
+# 43: shutdown.ps1 (v6.6.2) — Windows mirror of shutdown.sh: role check,
+# stop marker, scheduled-job uninstall, lock release. Static here.
+[ -f .history/_bin/windows/shutdown.ps1 ] \
+  && grep -q 'declare-role.ps1.*-Discover' .history/_bin/windows/shutdown.ps1 \
+  && grep -q '\._watcher_stop' .history/_bin/windows/shutdown.ps1 \
+  && grep -q 'lock.ps1.*release' .history/_bin/windows/shutdown.ps1 \
+  && grep -q 'runner.ps1.*-Uninstall' .history/_bin/windows/shutdown.ps1 \
+  && grep -q 'plane-poll.ps1.*-Uninstall' .history/_bin/windows/shutdown.ps1 \
+  && ok "43 shutdown.ps1 exists with role check, stop marker, job uninstalls, lock release" \
+  || bad "43 shutdown.ps1 missing or incomplete"
+
+# 44: lock-refresh gating (v6.6.2) — tick.ps1 -Plane refreshes only
+# while a live plane session holds the lock (pid= in
+# ._plane_session); boot.ps1 records pid=. A scheduled cycle with no
+# live plane never refreshes, so the lock ages out. Static here.
+grep -q '_plane_session' .history/_bin/windows/tick.ps1 \
+  && grep -q 'pid=' .history/_bin/windows/tick.ps1 \
+  && grep -q 'pid=' .history/_bin/windows/boot.ps1 \
+  && ok "44 tick -Plane refresh is pid-gated and boot.ps1 records pid=" \
+  || bad "44 lock-refresh gating missing from tick.ps1 or boot.ps1"
+
+echo "== EVAL: $pass passed, $fail failed (of $((pass+fail)) checks across 44 scenarios)"
 [ "$fail" -eq 0 ] && { echo "EVAL-PASS: every scenario demonstrated"; exit 0; }
 echo "EVAL-FAIL: $fail check(s) unproven"; exit 1

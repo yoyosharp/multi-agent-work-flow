@@ -1,4 +1,4 @@
-# claim-rows.ps1 — shared claim-row parser + CLOSE extractor (v6.5, L-C4/L-C5).
+﻿# claim-rows.ps1 — shared claim-row parser + CLOSE extractor (v6.5, L-C4/L-C5).
 # Dot-sourced by the _bin\windows scripts that read <task-dir>\workers.md
 # claim rows or extract CLOSE entries from worklog.md. One parser, both
 # workers.md header shapes (new: leading | # | column; old: no # column,
