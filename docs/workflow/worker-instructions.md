@@ -21,12 +21,12 @@ conflicting writers. **How:**
 
 - No slug: read `.history/TASK_LIST.md`; list PLANNED/IN_PROGRESS tasks with no non-terminal
   claim (DECLARED, GRANTED, EXECUTING, STALE, CHALLENGED); ask the human to choose, then stop.
-- With slug: declare your role first — `bash .history/_bin/<platform>/declare-role.sh worker <slug> [label]` (on Windows, `powershell -File .history\_bin\windows\declare-role.ps1 worker <slug> [label]`) (label defaults to the task short — the slug minus its `YYYY-MM-DD-` prefix; the plane names you by label) — once, and it cannot be changed (declare-role refuses a different role, v6.6.1 §53/5) — then `cd` to the worktree `.worktree/<slug>/` (edits/builds/tests target the task branch). Require `.history/<slug>/brief*.md`, else report valid slugs and
-  stop. Seed the task dir with `scaffold.sh <slug>` (copies workers.md/qa.md/worklog.md/inbox.md/plan.md from `.history/_templates/`). Reports may go in `0.scratch/` (writable by every role, v6.6.1 §53/4); code and evidence stay under your task dir / worktree.
+- With slug: declare your role first — `bash .history/_bin/<platform>/declare-role.sh worker <slug> [label]` (on Windows, `powershell -File .history\_bin\windows\declare-role.ps1 worker <slug> [label]`) (label defaults to the task short — the slug minus its `YYYY-MM-DD-` prefix; the plane names you by label) — once, and it cannot be changed (declare-role refuses a different role) — then `cd` to the worktree `.worktree/<slug>/` (edits/builds/tests target the task branch). Require `.history/<slug>/brief*.md`, else report valid slugs and
+  stop. Seed the task dir with `scaffold.sh <slug>` (copies workers.md/qa.md/worklog.md/inbox.md/plan.md from `.history/_templates/`). Reports may go in `0.scratch/` (writable by every role); code and evidence stay under your task dir / worktree.
 - Append your DECLARED row: identity, phase, method, commitment, write domain, resource
   tokens, time, notes (`host:pid` best effort, informational). Method = your harness's
   systematic protocol (free text); commitment = which steps you will run this phase. First worklog entry repeats `Method:` + `Commitment:`; while DECLARED, read-only preparation only.
-- Register a **durable** recurring wake every `HOT_RATE` (default 3 min): `tick.sh --diff <slug>` /
+- Register a **durable** recurring wake every `HOT_RATE`: `tick.sh --diff <slug>` /
   `tick.ps1 -Diff -Slugs <slug>`. No output = no-op; `POLL-RATE x → y` = re-register at y (delete +
   recreate, same prompt); any changed diff snaps back to `HOT_RATE`. Verify the wake exists (CronList)
   before declaring boot complete. If you run inside tmux, also record your pane so the plane can
@@ -74,7 +74,7 @@ changes. Heartbeat = a worklog append, commit, or domain mtime.
   `state: ACTIVE <phase>` when executing; `state: WAITING kind:<answer|dependency|access|plan-approval>
   clearer:<who> since:<HH:MM>` when paused on something outside your domain; `state: BLOCKED
   kind:<decision|dependency|access|process> …` when nothing further can proceed. A state older than `STALE_AFTER` with no heartbeat routes you.
-- Before one operation expected to outlast `STALE_AFTER` (default 30 min): append `[LONG-RUN] START <operation>; checkpoint <UTC time>`, then `[LONG-RUN] DONE <operation>` (check claim + inbox before further writes).
+- Before one operation expected to outlast `STALE_AFTER`: append `[LONG-RUN] START <operation>; checkpoint <UTC time>`, then `[LONG-RUN] DONE <operation>` (check claim + inbox before further writes).
 - Long-run discovery (exploration, test-surface mapping) goes to a **sub-agent on your
   harness**: write the discovery charter (question, scope, output file), spawn it, keep
   polling, verify its report. A worker absorbed in discovery looks like a dead holder — delegate whenever the work is delegation-shaped.

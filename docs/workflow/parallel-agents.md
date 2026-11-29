@@ -16,7 +16,7 @@ Two workers may run concurrently iff **write domains are disjoint** (different w
 One token per **declared write domain** (normally one per task; §5 scope-split grants one per domain on the same task). Every GRANTED row in `<task-dir>/workers.md` holds its declared domain: only holders write/commit/build/boot there; everyone else — second worker, plane, human at another terminal — is read/review-only there.
 
 - **DECLARE** (worker's first action): append a workers.md row — identity label/host:pid, launched-by (`human` | `control-plane`), phase, write domain, resource tokens needed, risk class (`low` / `medium` / `high` / `critical` — the risk of the phase's actions, not of the task). Status DECLARED. **host:pid is informational, not authoritative** — an agent session may be unable to capture its own agent-process pid (the shell it types into is not the agent); record the best available pid, never block on it.
-- **Ratify**: on boot or the next control-plane poll, check §2 against active workers → GRANTED, or DENIED with reason. GRANT IS ATOMIC: execution token + all requested resource tokens together; never execute while waiting on a resource token. Before GRANTED: read-only prep only. Ratify also covers method-fit: if the declared Method clearly cannot produce the reasoning outputs the charter asks for (alternatives, acceptance slicing, derived cases), ask the worker to change Method before GRANT, with reason in Notes — name the missing output, never a replacement skill. **Risk gate (v6, gap 3): low/medium ratify as today; a high/critical claim is NOT granted until the human confirms — the plane asks in qa.md (question title carries "risk"), the human answers, the plane mirrors RELEASED, and only then may it be GRANTED. `closecheck.sh risk <slug>` lists high/critical rows and fails a granted one with no released risk confirmation. Do NOT add confirmations for all tools: too many confirmations cause rubber-stamping, which is itself a failure mode. Human-launched claims are surfaced to the user; the task-dir row is the durable decision record.
+- **Ratify**: on boot or the next control-plane poll, check §2 against active workers → GRANTED, or DENIED with reason. GRANT IS ATOMIC: execution token + all requested resource tokens together; never execute while waiting on a resource token. Before GRANTED: read-only prep only. Ratify also covers method-fit: if the declared Method clearly cannot produce the reasoning outputs the charter asks for (alternatives, acceptance slicing, derived cases), ask the worker to change Method before GRANT, with reason in Notes — name the missing output, never a replacement skill. **Risk gate: low/medium ratify as today; a high/critical claim is NOT granted until the human confirms — the plane asks in qa.md (question title carries "risk"), the human answers, the plane mirrors RELEASED, and only then may it be GRANTED. `closecheck.sh risk <slug>` lists high/critical rows and fails a granted one with no released risk confirmation. Do NOT add confirmations for all tools: too many confirmations cause rubber-stamping, which is itself a failure mode. Human-launched claims are surfaced to the user; the task-dir row is the durable decision record.
 - **Heartbeat**: no dedicated file — worklog append, new commit, or write-domain mtime change. **Artifact signals are the authority**; a live process matching the claim's host:pid is a bonus signal only — with an unverifiable pid, artifacts alone decide staleness (an all-artifacts-cold row is STALE regardless of live same-name processes, and a fresh-artifact row is alive regardless of a dead recorded pid).
 - **Long operation marker**: before a single operation expected to exceed `STALE_AFTER`, the worker appends `[LONG-RUN] START <operation>; checkpoint <UTC time>` to worklog; it appends `[LONG-RUN] DONE <operation>` at completion. A future checkpoint defers STALE marking until that time. If a challenger arrives meanwhile, the challenge window starts at the checkpoint, so an active operation is not revoked mid-run.
 - **RELEASE**: worker writes report + `DONE` marker, flips its own row RELEASED; resource tokens return to the pool.
@@ -44,12 +44,14 @@ Executors are bound only through on-disk artifacts and process behavior (§3 led
 
 ## 7. Poll-driven recovery
 
-At boot/resume and on every runner cycle (every 3 min), the plane runs one
-fixed `runner.sh` cycle: the diff probe runs every time; stale and relay
+At boot/resume and on every poll cycle (the general `plane-poll`, every 30 min;
+plus the runner's 3-min cycle where a push wake is supported), the plane runs
+one fixed cycle: the diff probe runs every time; stale and relay
 scans run when due. Their last run times are cached under
-`.history/._runner_state`. A no-change diff skips artifact rereads but cannot
+`.history/._poll_state` (plane-poll) / `.history/._runner_state` (runner). A
+no-change diff skips artifact rereads but cannot
 prove a claim is live. Before a conflicting grant, force a stale scan
-(`runner.sh --stale-now` / `runner.ps1 -StaleNow`); verify scan candidates
+(`plane-poll.sh --stale-now` / `plane-poll.ps1 -StaleNow`); verify scan candidates
 against all artifact signals before marking STALE.
 
 A fresh GRANTED claim is adopted as-is; a newly observed DECLARED claim is

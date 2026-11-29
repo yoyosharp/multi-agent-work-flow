@@ -7,7 +7,8 @@ which can drift into permission prompts. Same inventory per platform:
 | Script | Purpose | Writes? |
 |---|---|---|
 | `tick` | Change probe: task artifacts, claim rows, worklog tail, worktree state. `--diff` emits changed sections only; unchanged = no output. Emits `POLL-RATE x → y` on cadence transitions. | private snapshots |
-| `runner` | Periodic runner (v6.5): one cycle every 3 min — runs `tick --plane --diff`, wakes the plane via tmux only on a non-empty diff; wakes a WAITING worker's registered pane when its `inbox.md` changes; runs the overdue check (WAITING rows older than `STALE_AFTER`, oldest first) and wakes the plane with an overdue notice; regenerates `.history/board.html` + task pages only when the diff is non-empty (board.html and board/ are outside tick's diff, so no self-trigger — a failed regen is logged, never fatal). Replaces `plane-watch` + `plane-poll` (both deleted in v6.5). Linux/macOS + Windows (`runner.ps1` via Task Scheduler). | `.history/._runner_state`, `.history/_runner.log` |
+| `runner` | Situational push-wake protocol (v6.5): a faster 3-min cycle, installed only where a push wake is supported (tmux pane, or a working harness CLI resume). Same cycle as `plane-poll` (diff probe + worker wakes + overdue check + board regen); the general mechanism is `plane-poll` (see `async-inputs.md` §1), which this does NOT replace. Linux/macOS + Windows (`runner.ps1` via Task Scheduler). | `.history/._runner_state`, `.history/_runner.log` |
+| `plane-poll` | General polling (v6.6): one cycle every 30 min — the always-installed clock on every platform and harness. Runs `tick --plane --diff`; on a non-empty diff appends a notice to `.history/_runner-notices.md`, attempts the harness wake (`codex queue` / tmux send-keys), and regenerates the board. Also worker inbox-change wakes, the overdue check, and time-gated stale/relay scans. See `async-inputs.md` §1. | `.history/._poll_state`, `.history/_poll.log`, `.history/_runner-notices.md` |
 | `claim-rows` | Shared claim-row parser (v6.5): `claim_rows <workers.md>` → TSV `num<TAB>worker<TAB>phase<TAB>status<TAB>risk` (both header shapes, old shape included); `close_text <worklog.md>` → the last CLOSE block. Sourced by board, tick, status, stale, chain, closecheck, shutdown, selftest. Windows: `claim-rows.ps1`. | no |
 | `wake` | Shared tmux wake helper (v6.5, Linux/macOS): `send_wake <pane> <message>` — pane-alive + agent-CLI checks, never guessed. Sourced by runner.sh and shutdown.sh. | no |
 | `chain` | Hash-chained evidence log (v6): `chain.sh append <slug>` chains a CLOSE entry, `chain.sh verify <slug>` checks the chain; `closecheck.sh anchors` verifies it at CLOSE. Windows: `chain.ps1` (untested). | task worklog `chain: <hash>` lines |
@@ -37,33 +38,34 @@ lives in one gitignored file.
 
 ## Polling and notifications
 
-Register a durable wake for the plane's runner and each worker's `tick`,
-starting at `HOT_RATE` (3 minutes). One fixed invocation handles each role.
-Inbox rows and claim changes arrive on the next poll; no live-session message
-channel is required. `tick -Plane` refreshes `plane.lock` only while a live plane session holds it (v6.6.2 — a scheduled cycle never refreshes). Its diff portion
-is silent when unchanged; due time-based scans print their findings. The
-runner runs at a fixed 3-min period; the poll-rate ladder below governs the
-worker's own wake cadence.
+Register a durable wake for the plane's poll (`plane-poll`, every 30 min — the
+general mechanism) and each worker's `tick`. Where a push wake is supported,
+also register the `runner` (every 3 min, situational). One fixed invocation
+handles each role. Inbox rows and claim changes arrive on the next poll; no
+live-session message channel is required. `tick -Plane` refreshes `plane.lock`
+only while a live plane session holds it (a scheduled cycle never
+refreshes). Its diff portion is silent when unchanged; due time-based scans
+print their findings. The poll-rate ladder below governs the worker's own wake
+cadence (see [constants](../docs/workflow/parallel-agents.md)).
 
-**Poll-rate ladder.** Polls run at `HOT_RATE` (default 3 min) while diffs
-change. After `BACKOFF_AFTER` (default 10) consecutive empty polls, cadence
-backs off to `WATCH_RATE` (default 10 min) when task markers exist (non-terminal
-claim rows, ANSWERED qa rows, unresolved review findings) and to
-`IDLE_CAP` (default 30 min) otherwise. A transition prints
+**Poll-rate ladder.** Polls run at `HOT_RATE` while diffs change; after
+`BACKOFF_AFTER` consecutive empty polls, cadence backs off to `WATCH_RATE`
+when task markers exist (non-terminal claim rows, ANSWERED qa rows,
+unresolved review findings) and to `IDLE_CAP` otherwise. A transition prints
 `POLL-RATE <old> → <new> min (streak N)` — the owning session re-registers its
 wake at the new cadence (delete + recreate, same prompt). Any changed diff
 resets the streak and snaps the rate straight back to `HOT_RATE`; backing off
 never delays noticing work. Streak state lives beside the snapshots
 (`.<slug>.streak`, `.<slug>.rate`; separate plane/worker namespaces, so a
-plane probe cannot consume a worker's change signal). Staleness thresholds are
-wall-clock and unaffected: `STALE_AFTER`=30 min, `RELAY_STALE`=30 min,
-`LOCK_STALE`=2·IDLE_CAP=60 min (a backed-off plane legitimately presents a
-lock up to IDLE_CAP old). Env overrides: `BACKOFF_AFTER`, `HOT_RATE`,
-`WATCH_RATE`, `IDLE_CAP`, `LOCK_STALE`.
+plane probe cannot consume a worker's change signal). Staleness thresholds
+(`STALE_AFTER`, `RELAY_STALE`, `LOCK_STALE`) are wall-clock and decoupled from
+poll cadence; values live in the [constants](../docs/workflow/parallel-agents.md),
+not here. Env overrides: `BACKOFF_AFTER`, `HOT_RATE`, `WATCH_RATE`,
+`IDLE_CAP`, `LOCK_STALE`.
 
-The diff probe cannot detect elapsed time. The runner runs `stale` at boot
-and every `STALE_AFTER` (30 minutes), and `relays` at boot and every
-`RELAY_STALE` (30 minutes). Use `runner.sh --stale-now` before a conflicting
+The diff probe cannot detect elapsed time. The poll runs `stale` and `relays`
+when due (each `STALE_AFTER` / `RELAY_STALE` apart). Use `plane-poll.sh --stale-now` (or
+`runner.sh --stale-now` where the runner is installed) before a conflicting
 grant. Scans are read-only; the plane verifies candidates before changing
 claim or relay state. Scan intervals can be tuned with `STALE_SCAN_EVERY` and
 `RELAY_SCAN_EVERY` (seconds).

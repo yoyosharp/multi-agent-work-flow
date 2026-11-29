@@ -95,6 +95,6 @@ a worktree; `MT_SERVER_MATCH` unconfigured = deny (Q-H7).
 
 ## Delivery
 
-Before any DELIVERED flip, run [delivery.md](delivery.md) — pre-flight,
-cherry-pick (non-`TEST_` individually, never `git merge --ff-only`), human
-approval — and record the verdict in the worklog closing entry.
+Before any DELIVERED flip, run [delivery.md](delivery.md) — its pre-flight,
+cherry-pick, and human approval — and record the verdict in the worklog
+closing entry.
