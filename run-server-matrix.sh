@@ -17,7 +17,7 @@ SCRATCH="$ROOT/server-probe-scratch"
 BIN="$ROOT/.history/_bin/linux"
 [ "$(uname -s)" = "Darwin" ] && BIN="$ROOT/.history/_bin/mac"
 PLAT="$(basename "$BIN")"
-HOOK="$ROOT/.agent/hooks/domain-guard.sh"
+if [ -d "$ROOT/.workflow-agent" ]; then HOOK="$ROOT/.workflow-agent/hooks/domain-guard.sh"; elif [ -d "$ROOT/.agent" ]; then HOOK="$ROOT/.agent/hooks/domain-guard.sh"; else HOOK="$ROOT/.claude/hooks/domain-guard.sh"; fi
 # Fail fast: the probe needs a real v6 tree (fresh extract, after init).
 # Without this the cp below fails silently and every later test
 # misreports. Usage: run-server-matrix.sh [project-root] (manual tests 7-11

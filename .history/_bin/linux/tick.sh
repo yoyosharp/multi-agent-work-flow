@@ -44,7 +44,7 @@ LOCK_STALE="${LOCK_STALE:-3600}"
 #   otherwise → IDLE_CAP (30 min)
 # Transitions only: the POLL-RATE line prints on rate CHANGE, so unchanged
 # cadence stays a silent no-op (empty output = nothing to do).
-BACKOFF_AFTER="${BACKOFF_AFTER:-10}"
+BACKOFF_AFTER="${BACKOFF_AFTER:-3}"
 HOT_RATE="${HOT_RATE:-3}"
 WATCH_RATE="${WATCH_RATE:-10}"
 IDLE_CAP="${IDLE_CAP:-30}"

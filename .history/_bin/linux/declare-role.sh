@@ -10,7 +10,9 @@
 #     matches or ambiguous → refused.
 #
 # Writes .history/_sessions/<agent-pid> (`role=<role>` and, for worker,
-# `slug=<slug>` and, when given, `label=<label>`). The hook (domain-guard.sh) reads that file first
+# `slug=<slug>` and, when given, `label=<label>`, plus `harness=<harness>`,
+# `pid=<agent-pid>` and, when known, `session=<session-id>`). The hook
+# (domain-guard.sh) reads that file first
 # — registry beats the WORKFLOW_ROLE env var and the cwd derivation — so
 # no launch-time env var or cd is needed: run the command (/worker,
 # /control-plane, /grill, /helper) from anywhere and it declares the role
@@ -111,6 +113,17 @@ AGENT_PID="$(find_agent_pid)"
 [ -n "$AGENT_PID" ] \
   || { echo "declare-role: no agent CLI process found (no ancestor process is the agent CLI) — are you running inside an agent session?" >&2; exit 1; }
 mkdir -p "$ROOT/.history/_sessions"
+# Harness contract: the registry records the harness explicitly — (pid,
+# harness) is the composite session key. Codex is detected by its session
+# env vars (CODEX_THREAD_ID / CODEX_SESSION_ID); otherwise the session is
+# Claude (the pid walk found a `claude` CLI). For Codex the 'pid' is the
+# thread id; for Claude it is the process id from the pid walk.
+if [ -n "${CODEX_THREAD_ID:-}" ] || [ -n "${CODEX_SESSION_ID:-}" ]; then
+  HARNESS=codex
+else
+  HARNESS=claude
+fi
+SESSION_ID="${CODEX_THREAD_ID:-${CODEX_SESSION_ID:-}}"
 # Role-change block (v6.6.1 §53/5): refuse re-declaring a DIFFERENT
 # role once one is registered for this pid. Same-role re-declaration
 # stays idempotent (the file is rewritten with the same role).
@@ -123,6 +136,9 @@ tmp="$ROOT/.history/_sessions/.tmp.$$"
   printf 'role=%s\n' "$ROLE"
   if [ "$ROLE" = "worker" ]; then printf 'slug=%s\n' "$SLUG"; fi
   if [ "$ROLE" = "worker" ] && [ -n "$LABEL" ]; then printf 'label=%s\n' "$LABEL"; fi
+  printf 'harness=%s\n' "$HARNESS"
+  printf 'pid=%s\n' "$AGENT_PID"
+  if [ -n "$SESSION_ID" ]; then printf 'session=%s\n' "$SESSION_ID"; fi
 } > "$tmp" && mv "$tmp" "$ROOT/.history/_sessions/$AGENT_PID" \
   || { echo "declare-role: failed to write the registry entry" >&2; rm -f "$tmp"; exit 1; }
-echo "declare-role: role=$ROLE${SLUG:+ slug=$SLUG}${LABEL:+ label=$LABEL} (agent pid $AGENT_PID)"
+echo "declare-role: role=$ROLE${SLUG:+ slug=$SLUG}${LABEL:+ label=$LABEL} harness=$HARNESS (agent pid $AGENT_PID)"

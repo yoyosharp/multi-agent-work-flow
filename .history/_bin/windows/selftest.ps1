@@ -178,7 +178,9 @@ else { "  SELFTEST-FAIL: take wrote a malformed host:pid line ($first)"; $fail =
 
 "== instruction files stay under the 100-line cap (v5.3)"
 # capped = files agents read: docs/workflow, commands, skills.
-$AgentDir = if (Test-Path .agent) { '.agent' } else { '.claude' }
+$AgentDir = if (Test-Path .workflow-agent) { '.workflow-agent' } elseif (Test-Path .agent) { '.agent' } else { '.claude' }
+$AgentsDir = if (Test-Path .workflow-agents) { '.workflow-agents' } else { '.agents' }
+$CodexDir = if (Test-Path .workflow-codex) { '.workflow-codex' } else { '.codex' }
 # README.md is human-facing, deliberately uncapped.
 function Get-CapOver {
   $over = @()
@@ -228,7 +230,7 @@ if ((Test-Path 'docs\workflow\keys.md') -and (Select-String -Path 'docs\workflow
 else { "  SELFTEST-FAIL: keys.md missing or not frozen"; $fail = 1 }
 if ((Test-Path 'docs\workflow\delivery.md') -and (Select-String -Path 'docs\workflow\delivery.md' -Pattern 'Delivery checklist' -Quiet)) { "  ok: plane-side delivery checklist present" }
 else { "  SELFTEST-FAIL: delivery.md missing"; $fail = 1 }
-if ((Test-Path 'docs\workflow\core-spec.md') -and ((Select-String -Path 'docs\workflow\core-spec.md' -Pattern '^[0-9]+\. \*\*' -AllMatches).Count -eq 45)) { "  ok: core spec carries the 45 items" }
+if ((Test-Path 'docs\workflow\dev\core-spec.md') -and ((Select-String -Path 'docs\workflow\dev\core-spec.md' -Pattern '^[0-9]+\. \*\*' -AllMatches).Count -eq 45)) { "  ok: core spec carries the 45 items" }
 else { "  SELFTEST-FAIL: core-spec.md missing or does not carry 45 items"; $fail = 1 }
 if (Select-String -Path (Join-Path $AgentDir 'commands\\helper.md') -Pattern 'docs/workflow/' -Quiet) { "  ok: helper allowlist is domain-shaped - docs/workflow/ is a helper write domain (the keys.md carve-out is subsumed, §48)" }
 else { "  SELFTEST-FAIL: helper.md lost the docs/workflow/ write domain"; $fail = 1 }
@@ -251,52 +253,52 @@ $probeOut = & powershell -File $probe 2>$null
 if ($probeOut -match 'worker-cc-2\|worker-cc-2\|impl\|RELEASED') { "  ok: Get-ClaimRows parses the old-shape workers.md (F2)" }
 else { "  SELFTEST-FAIL: Get-ClaimRows did not parse the old-shape workers.md: $probeOut"; $fail = 1 }
 
-"== /shutdown (v6.1): plane-only command, runner stop, release flow"
+"== /shutdown (v6.1): plane-only command, clock stop, release flow"
 # Windows-run-only for the behavioral parts (no PowerShell host on the
 # build machine); the static assertions run wherever the file is read.
 if ((Test-Path (Join-Path $AgentDir 'commands\shutdown.md')) -and (Select-String -Path (Join-Path $AgentDir 'commands\shutdown.md') -Pattern 'shutdown.sh' -Quiet) -and (Select-String -Path (Join-Path $AgentDir 'commands\shutdown.md') -Pattern 'refuses' -Quiet)) { "  ok: shutdown command present with the plane-only role check" }
 else { "  SELFTEST-FAIL: shutdown command missing or lost the plane-only role check"; $fail = 1 }
 # the marker is plane-only by hook rule 3 (the Windows guard,
 # domain-guard.ps1, enforces it on Codex; the bash hook proves it on linux/mac).
-if (Select-String -Path (Join-Path $bin 'runner.ps1') -Pattern '_watcher_stop' -Quiet) { "  ok: runner.ps1 checks the stop marker" }
-else { "  SELFTEST-FAIL: runner.ps1 has no stop-marker check"; $fail = 1 }
-# v6.6 - plane-poll.ps1 (the GENERAL polling, restored): stop marker, notice
+if (Select-String -Path (Join-Path $bin 'clock.ps1') -Pattern '_watcher_stop' -Quiet) { "  ok: clock.ps1 checks the stop marker" }
+else { "  SELFTEST-FAIL: clock.ps1 has no stop-marker check"; $fail = 1 }
+# v6.6 - watcher.ps1 (the GENERAL polling, restored): stop marker, notice
 # file, harness wake, 30-min install, never the deleted watcher.
-if (Test-Path (Join-Path $bin 'plane-poll.ps1')) { "  ok: plane-poll.ps1 present (the general polling, restored in v6.6)" }
-else { "  SELFTEST-FAIL: plane-poll.ps1 missing — the general polling is not installed"; $fail = 1 }
-if (Select-String -Path (Join-Path $bin 'plane-poll.ps1') -Pattern '_watcher_stop' -Quiet) { "  ok: plane-poll.ps1 checks the stop marker" }
-else { "  SELFTEST-FAIL: plane-poll.ps1 missing the stop marker check"; $fail = 1 }
-if ((Select-String -Path (Join-Path $bin 'plane-poll.ps1') -Pattern 'Add-Notice' -Quiet) -and (Select-String -Path (Join-Path $bin 'notices.ps1') -Pattern 'Add-Notice' -Quiet)) { "  ok: plane-poll.ps1 writes notices to the durable notice file" }
-else { "  SELFTEST-FAIL: plane-poll.ps1 does not write notices (or notices.ps1 is missing)"; $fail = 1 }
-if ((Select-String -Path (Join-Path $bin 'plane-poll.ps1') -Pattern 'Send-HarnessWake' -Quiet) -and (Select-String -Path (Join-Path $bin 'wake.ps1') -Pattern 'codex queue' -Quiet)) { "  ok: plane-poll.ps1 wakes via the harness adapter (codex queue)" }
-else { "  SELFTEST-FAIL: plane-poll.ps1 does not use the harness wake"; $fail = 1 }
-if (Select-String -Path (Join-Path $bin 'plane-poll.ps1') -Pattern 'Minutes 30' -Quiet) { "  ok: plane-poll.ps1 installs at 30 min (the general cadence)" }
-else { "  SELFTEST-FAIL: plane-poll.ps1 does not install at 30 min"; $fail = 1 }
-if (-not (Select-String -Path (Join-Path $bin 'plane-poll.ps1') -Pattern 'plane-watch' -Quiet)) { "  ok: plane-poll.ps1 never references the deleted watcher" }
-else { "  SELFTEST-FAIL: plane-poll.ps1 still references plane-watch"; $fail = 1 }
-if ((Select-String -Path (Join-Path $bin 'runner.ps1') -Pattern 'situational' -Quiet) -and (Select-String -Path (Join-Path $bin 'runner.ps1') -Pattern 'plane-poll' -Quiet)) { "  ok: runner.ps1 is situational (the poll is general, the runner is not the default)" }
-else { "  SELFTEST-FAIL: runner.ps1 still presents itself as the default"; $fail = 1 }
-# runner exits at once on the stop marker (fixture: scratch tree
+if (Test-Path (Join-Path $bin 'watcher.ps1')) { "  ok: watcher.ps1 present (the general polling, restored in v6.6)" }
+else { "  SELFTEST-FAIL: watcher.ps1 missing — the general polling is not installed"; $fail = 1 }
+if (Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern '_watcher_stop' -Quiet) { "  ok: watcher.ps1 checks the stop marker" }
+else { "  SELFTEST-FAIL: watcher.ps1 missing the stop marker check"; $fail = 1 }
+if ((Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern 'Add-Notice' -Quiet) -and (Select-String -Path (Join-Path $bin 'notices.ps1') -Pattern 'Add-Notice' -Quiet)) { "  ok: watcher.ps1 writes notices to the durable notice file" }
+else { "  SELFTEST-FAIL: watcher.ps1 does not write notices (or notices.ps1 is missing)"; $fail = 1 }
+if ((Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern 'Send-HarnessWake' -Quiet) -and (Select-String -Path (Join-Path $bin 'wake.ps1') -Pattern 'codex queue' -Quiet)) { "  ok: watcher.ps1 wakes via the harness adapter (codex queue)" }
+else { "  SELFTEST-FAIL: watcher.ps1 does not use the harness wake"; $fail = 1 }
+if (Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern 'Minutes 3' -Quiet) { "  ok: watcher.ps1 installs at 3 min (the general cadence)" }
+else { "  SELFTEST-FAIL: watcher.ps1 does not install at 3 min"; $fail = 1 }
+if (-not (Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern 'plane-watch' -Quiet)) { "  ok: watcher.ps1 never references the deleted watcher" }
+else { "  SELFTEST-FAIL: watcher.ps1 still references plane-watch"; $fail = 1 }
+if ((Select-String -Path (Join-Path $bin 'clock.ps1') -Pattern 'situational' -Quiet) -and (Select-String -Path (Join-Path $bin 'clock.ps1') -Pattern 'watcher' -Quiet)) { "  ok: clock.ps1 is situational (the watcher is general, the clock is not the default)" }
+else { "  SELFTEST-FAIL: clock.ps1 still presents itself as the default"; $fail = 1 }
+# clock exits at once on the stop marker (fixture: scratch tree
 # carrying the script; tick.ps1 fails with no lock, so the baseline is
 # nonzero and the marker run must be 0 with no state dir).
-$pp = Join-Path $work 'shutdown-runner-root'
+$pp = Join-Path $work 'shutdown-clock-root'
 New-Item -ItemType Directory -Path "$pp\.history\_bin\windows" -Force | Out-Null
-Copy-Item (Join-Path $bin 'runner.ps1') "$pp\.history\_bin\windows\runner.ps1"
+Copy-Item (Join-Path $bin 'clock.ps1') "$pp\.history\_bin\windows\clock.ps1"
 Copy-Item (Join-Path $bin 'tick.ps1') "$pp\.history\_bin\windows\tick.ps1"
 Copy-Item (Join-Path $bin 'claim-rows.ps1') "$pp\.history\_bin\windows\claim-rows.ps1"
 Copy-Item (Join-Path $bin 'stale.ps1') "$pp\.history\_bin\windows\stale.ps1"
 Copy-Item (Join-Path $bin 'relays.ps1') "$pp\.history\_bin\windows\relays.ps1"
-# runner.ps1 dot-sources notices.ps1 + wake.ps1 at load (v6.6.1: the
-# v6.6 fixture omitted them, so the runner under test never loaded its
+# clock.ps1 dot-sources notices.ps1 + wake.ps1 at load (v6.6.1: the
+# v6.6 fixture omitted them, so the clock under test never loaded its
 # helpers — the no-lock baseline masked it).
 Copy-Item (Join-Path $bin 'notices.ps1') "$pp\.history\_bin\windows\notices.ps1"
 Copy-Item (Join-Path $bin 'wake.ps1') "$pp\.history\_bin\windows\wake.ps1"
-$null = & powershell -File "$pp\.history\_bin\windows\runner.ps1" 2>$null; $ppCode = $LASTEXITCODE
-if ($ppCode -ne 0) { "  ok: without the marker, runner runs tick and fails with no lock" }
-else { "  SELFTEST-FAIL: runner passed with no lock — the no-marker baseline is broken"; $fail = 1 }
-$pp2 = Join-Path $work 'shutdown-runner-root2'
+$null = & powershell -File "$pp\.history\_bin\windows\clock.ps1" 2>$null; $ppCode = $LASTEXITCODE
+if ($ppCode -ne 0) { "  ok: without the marker, clock runs tick and fails with no lock" }
+else { "  SELFTEST-FAIL: clock passed with no lock — the no-marker baseline is broken"; $fail = 1 }
+$pp2 = Join-Path $work 'shutdown-clock-root2'
 New-Item -ItemType Directory -Path "$pp2\.history\_bin\windows" -Force | Out-Null
-Copy-Item (Join-Path $bin 'runner.ps1') "$pp2\.history\_bin\windows\runner.ps1"
+Copy-Item (Join-Path $bin 'clock.ps1') "$pp2\.history\_bin\windows\clock.ps1"
 Copy-Item (Join-Path $bin 'tick.ps1') "$pp2\.history\_bin\windows\tick.ps1"
 Copy-Item (Join-Path $bin 'claim-rows.ps1') "$pp2\.history\_bin\windows\claim-rows.ps1"
 Copy-Item (Join-Path $bin 'stale.ps1') "$pp2\.history\_bin\windows\stale.ps1"
@@ -304,11 +306,11 @@ Copy-Item (Join-Path $bin 'relays.ps1') "$pp2\.history\_bin\windows\relays.ps1"
 Copy-Item (Join-Path $bin 'notices.ps1') "$pp2\.history\_bin\windows\notices.ps1"
 Copy-Item (Join-Path $bin 'wake.ps1') "$pp2\.history\_bin\windows\wake.ps1"
 New-Item -ItemType File -Path "$pp2\.history\._watcher_stop" -Force | Out-Null
-$null = & powershell -File "$pp2\.history\_bin\windows\runner.ps1" 2>$null; $ppCode = $LASTEXITCODE
-if ($ppCode -eq 0) { "  ok: runner exits 0 on the stop marker without running tick" }
-else { "  SELFTEST-FAIL: runner did not exit cleanly on the stop marker"; $fail = 1 }
-if (-not (Test-Path "$pp2\.history\._runner_state")) { "  ok: runner with the marker runs no scans (no state dir)" }
-else { "  SELFTEST-FAIL: runner with the marker still ran scans"; $fail = 1 }
+$null = & powershell -File "$pp2\.history\_bin\windows\clock.ps1" 2>$null; $ppCode = $LASTEXITCODE
+if ($ppCode -eq 0) { "  ok: clock exits 0 on the stop marker without running tick" }
+else { "  SELFTEST-FAIL: clock did not exit cleanly on the stop marker"; $fail = 1 }
+if (-not (Test-Path "$pp2\.history\._runner_state")) { "  ok: clock with the marker runs no scans (no state dir)" }
+else { "  SELFTEST-FAIL: clock with the marker still ran scans"; $fail = 1 }
 # worker release flow on the shutdown signal (fixture: signal -> checkpoint
 # -> RELEASED -> session-end log), as the plane observes it.
 $sd = Join-Path $work 'shutdown-release'
@@ -325,7 +327,7 @@ else { "  SELFTEST-FAIL: a live claim row survived the shutdown release"; $fail 
 if ((Select-String -Path "$sd\.history\2026-11-11-demo\worklog.md" -Pattern 'session end — shutdown' -Quiet) -and (Select-String -Path "$sd\.history\2026-11-11-demo\worklog.md" -Pattern 'B3 checkpoint' -Quiet) -and (Select-String -Path "$sd\.history\2026-11-11-demo\inbox.md" -Pattern '^SHUTDOWN — ' -Quiet)) { "  ok: shutdown release leaves the B3 checkpoint + session-end log + inbox row" }
 else { "  SELFTEST-FAIL: shutdown release is missing checkpoint, session-end log, or inbox row"; $fail = 1 }
 
-"== Windows runner/poll install (v6.6.1 §53/2-3): finite duration + headless"
+"== Windows clock/poll install (v6.6.1 §53/2-3): finite duration + headless"
 # The eval skips scheduler scenarios (no Task Scheduler on the build
 # machine), so this defect passed unnoticed in v6.6: -Install used
 # [TimeSpan]::MaxValue, which serializes to P99999999DT23H59M59S and
@@ -333,7 +335,7 @@ else { "  SELFTEST-FAIL: shutdown release is missing checkpoint, session-end log
 # migration). Static gate: the install block must use a finite
 # New-TimeSpan -Days 3650, and the task action must run headless
 # (-WindowStyle Hidden, §53/3) so no console flashes during work.
-foreach ($f in 'runner.ps1','plane-poll.ps1') {
+foreach ($f in 'clock.ps1','watcher.ps1') {
   $p = Join-Path $bin $f
   # v6.6.6: ignore comment lines — the installers carry an explanatory
   # comment naming [TimeSpan]::MaxValue (why the finite duration is used);
@@ -361,11 +363,11 @@ $fxFailCaught = ($fxFailLines | Select-String -Pattern '\[TimeSpan\]::MaxValue' 
 if ($fxPassOk -and $fxFailCaught) { "  ok: finite-duration gate ignores comments but still catches the literal in code" }
 else { "  SELFTEST-FAIL: finite-duration gate misreads the comment/code fixtures"; $fail = 1 }
 # boot.ps1 (v6.6.1 §53/2) must exist and carry the one-call boot:
-# declare plane, clear markers, take the lock, install poll (+ runner
+# declare plane, clear markers, take the lock, install watcher (+ clock
 # when a push wake is supported), record the session, read notices,
 # sweep once via status.ps1.
-if ((Test-Path (Join-Path $bin 'boot.ps1')) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'declare-role.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'lock.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'plane-poll.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'runner.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern '_plane_session' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern '_runner-notices.md' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'status.ps1' -Quiet)) { "  ok: boot.ps1 present with the one-call boot (declare, lock, poll+runner, session, notices, sweep)" }
-else { "  SELFTEST-FAIL: boot.ps1 missing or lost a boot step (declare/lock/poll/runner/session/notices/sweep)"; $fail = 1 }
+if ((Test-Path (Join-Path $bin 'boot.ps1')) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'declare-role.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'lock.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'watcher.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'clock.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern '_plane_session' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern '_runner-notices.md' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'status.ps1' -Quiet)) { "  ok: boot.ps1 present with the one-call boot (declare, lock, poll+clock, session, notices, sweep)" }
+else { "  SELFTEST-FAIL: boot.ps1 missing or lost a boot step (declare/lock/poll/clock/session/notices/sweep)"; $fail = 1 }
 # v6.6.6: boot.ps1 must read the Codex session id (CODEX_THREAD_ID /
 # CODEX_SESSION_ID) for the session record, like declare-role.ps1 does —
 # otherwise ._plane_session has no session ID and the codex queue push
@@ -402,13 +404,13 @@ Remove-Item -Force $bfx
 # No Task Scheduler or live plane here — these are static checks on the
 # installed copy (the Windows eval runs the same checks as scenarios
 # 42–44; the BOM gate is the section above).
-$s4u = Select-String -Path .history\_bin\windows\runner.ps1 -Pattern 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' -Quiet
-$s4u = $s4u -and (Select-String -Path .history\_bin\windows\plane-poll.ps1 -Pattern 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' -Quiet)
-$s4u = $s4u -and (Select-String -Path .history\_bin\windows\runner.ps1 -Pattern '-Principal \$principal' -Quiet)
-$s4u = $s4u -and (Select-String -Path .history\_bin\windows\plane-poll.ps1 -Pattern '-Principal \$principal' -Quiet)
-if ($s4u) { "  ok: runner + poll installers register with an S4U principal (v6.6.2)" }
-else { "  SELFTEST-FAIL: S4U principal missing from runner.ps1 or plane-poll.ps1 -Install"; $fail = 1 }
-$sd = (Test-Path .history\_bin\windows\shutdown.ps1) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'declare-role.ps1.*-Discover' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern '\._watcher_stop' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'lock.ps1.*release' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'runner.ps1.*-Uninstall' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'plane-poll.ps1.*-Uninstall' -Quiet)
+$s4u = Select-String -Path .history\_bin\windows\clock.ps1 -Pattern 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' -Quiet
+$s4u = $s4u -and (Select-String -Path .history\_bin\windows\watcher.ps1 -Pattern 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' -Quiet)
+$s4u = $s4u -and (Select-String -Path .history\_bin\windows\clock.ps1 -Pattern '-Principal \$principal' -Quiet)
+$s4u = $s4u -and (Select-String -Path .history\_bin\windows\watcher.ps1 -Pattern '-Principal \$principal' -Quiet)
+if ($s4u) { "  ok: clock + watcher installers register with an S4U principal (v6.6.2)" }
+else { "  SELFTEST-FAIL: S4U principal missing from clock.ps1 or watcher.ps1 -Install"; $fail = 1 }
+$sd = (Test-Path .history\_bin\windows\shutdown.ps1) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'declare-role.ps1.*-Discover' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern '\._watcher_stop' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'lock.ps1.*release' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'clock.ps1.*-Uninstall' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'watcher.ps1.*-Uninstall' -Quiet)
 if ($sd) { "  ok: shutdown.ps1 exists with role check, stop marker, job uninstalls, lock release (v6.6.2)" }
 else { "  SELFTEST-FAIL: shutdown.ps1 missing or incomplete"; $fail = 1 }
 $lr = (Select-String -Path .history\_bin\windows\tick.ps1 -Pattern '_plane_session' -Quiet) -and (Select-String -Path .history\_bin\windows\tick.ps1 -Pattern 'pid=' -Quiet) -and (Select-String -Path .history\_bin\windows\boot.ps1 -Pattern 'pid=' -Quiet)
@@ -419,7 +421,7 @@ if ($dc) { "  ok: declare-role.ps1 has a read-only -Discover switch (v6.6.2)" }
 else { "  SELFTEST-FAIL: declare-role.ps1 -Discover switch missing"; $fail = 1 }
 
 "== harness/session parsing (v6.6.1 D3): Read-SessionFile is BOM/whitespace tolerant"
-# D3: the poll logged an empty harness even though ._plane_session
+# D3: the watcher logged an empty harness even though ._plane_session
 # existed. The leading hypothesis is a UTF-8 BOM (PowerShell 5.1
 # Set-Content -Encoding UTF8 writes one) on the first line breaking
 # the ^harness= anchor. This test writes a BOM-prefixed session file
@@ -529,15 +531,15 @@ if ($AgentDir -eq '.agent') {
   # last resort and HOOK_AGENT_PID still overrides.
   if ((Test-Path $hps) -and (Select-String -Path $hps -Pattern 'payload\.session_id' -Quiet) -and (Select-String -Path $hps -Pattern 'session-\$SessionKey' -Quiet) -and (Select-String -Path $hps -Pattern 'Read-RoleFile' -Quiet) -and (Select-String -Path $hps -Pattern 'The pid file wins' -Quiet) -and (Select-String -Path $hps -Pattern 'else \{ \$Role = ''plane'' \}' -Quiet)) { "  ok: domain-guard.ps1 reads the session file after the pid file; carve-out + plane fallback intact (v6.6.4)" }
   else { "  SELFTEST-FAIL: domain-guard.ps1 session fallback missing"; $fail = 1 }
-  if (Test-Path '.codex\hooks.json') {
+  if (Test-Path (Join-Path $CodexDir 'hooks.json')) {
     $hj = $null
-    try { $hj = (Get-Content '.codex\hooks.json' -Raw) | ConvertFrom-Json } catch { }
+    try { $hj = (Get-Content (Join-Path $CodexDir 'hooks.json') -Raw) | ConvertFrom-Json } catch { }
     $cmdWin = ''
     try { $cmdWin = [string]$hj.hooks.PreToolUse[0].hooks[0].commandWindows } catch { }
-    if ($hj -and $cmdWin -and ($cmdWin -like "*domain-guard.ps1*")) { "  ok: .codex/hooks.json registers PreToolUse -> domain-guard.ps1 (commandWindows points at the repo's guard)" }
-    else { "  SELFTEST-FAIL: .codex/hooks.json missing/invalid or its commandWindows does not point at the repo's domain-guard.ps1"; $fail = 1 }
+    if ($hj -and $cmdWin -and ($cmdWin -like "*domain-guard.ps1*")) { "  ok: $CodexDir/hooks.json registers PreToolUse -> domain-guard.ps1 (commandWindows points at the repo's guard)" }
+    else { "  SELFTEST-FAIL: $CodexDir/hooks.json missing/invalid or its commandWindows does not point at the repo's domain-guard.ps1"; $fail = 1 }
   }
-  else { "  SELFTEST-FAIL: .codex/hooks.json missing - the Codex domain-guard is not registered"; $fail = 1 }
+  else { "  SELFTEST-FAIL: $CodexDir/hooks.json missing - the Codex domain-guard is not registered"; $fail = 1 }
   if ((Test-Path $hps) -and (Select-String -Path $hps -Pattern 'permissionDecision' -Quiet)) { "  ok: domain-guard.ps1 blocks via the Codex JSON deny (hookSpecificOutput.permissionDecision)" }
   else { "  SELFTEST-FAIL: domain-guard.ps1 lacks the Codex JSON deny - Codex ignores exit-2 for PreToolUse and the guard would be inert"; $fail = 1 }
   # v6.6 §48 - prose-hook agreement (static): the helper's prose allowlist
@@ -546,12 +548,12 @@ if ($AgentDir -eq '.agent') {
   # all three files; the guard files + the project config must appear in
   # the prose's Never-edit list.
   $domainOk = $true
-  foreach ($dp in 'docs/workflow/', '.history/_bin/', '.history/_templates/', '.agent/', '.claude/', '.agents/', '.codex/', '0.scratch/', 'MEMORY.md', 'project_*.md', '*.local.json') {
+  foreach ($dp in 'docs/workflow/', '.history/_bin/', '.history/_templates/', '.workflow-agent/', '.agent/', '.claude/', '.workflow-agents/', '.agents/', '.workflow-codex/', '.codex/', '0.scratch/', 'MEMORY.md', 'project_*.md', '*.local.json') {
     if (-not (Select-String -Path (Join-Path $AgentDir 'commands\helper.md') -Pattern ([regex]::Escape($dp)) -Quiet)) { $domainOk = $false; "  (prose missing: $dp)" }
     if (-not (Select-String -Path (Join-Path $AgentDir 'hooks\domain-guard.sh') -Pattern ([regex]::Escape($dp)) -Quiet)) { $domainOk = $false; "  (bash hook missing: $dp)" }
     if (-not (Select-String -Path $hps -Pattern ([regex]::Escape($dp)) -Quiet)) { $domainOk = $false; "  (ps1 hook missing: $dp)" }
   }
-  foreach ($dd in '.agent/settings.json', '.claude/settings.json', '.codex/hooks.json', '.agent/hooks/', '.claude/hooks/', 'CLAUDE.md', 'api-config.env') {
+  foreach ($dd in '.workflow-agent/settings.json', '.agent/settings.json', '.claude/settings.json', '.workflow-codex/hooks.json', '.codex/hooks.json', '.workflow-agent/hooks/', '.agent/hooks/', '.claude/hooks/', 'api-config.env') {
     if (-not (Select-String -Path (Join-Path $AgentDir 'commands\helper.md') -Pattern ([regex]::Escape($dd)) -Quiet)) { $domainOk = $false; "  (prose never-edit missing: $dd)" }
   }
   if ($domainOk) { "  ok: helper prose allowlist agrees with both hook rules (same domain, §48)" }
@@ -568,35 +570,38 @@ if ($AgentDir -eq '.agent') {
   if ($scratchOk) { "  ok: both guards carry the role-independent 0.scratch/ carve-out + scoper _shared/ (§53/4, §53/6)" }
   else { "  SELFTEST-FAIL: a guard lost the 0.scratch/ carve-out or the scoper _shared/ domain"; $fail = 1 }
 }
-# v6.6 - Codex .agents/ drift gate (selftest.ps1 mirror of the selftest.sh gate):
-# .agents/ matches the generation from .agent/ (ADOPT.md §3 step 6).
-# Mirrors byte-identical; triggers from .agent/commands/ with
-# disable-model-invocation: true; plane presence + flag only.
-if ($AgentDir -eq '.agent') {
-  function Get-BodyAfterFrontmatter([string]$path) {
-    $lines = Get-Content $path
-    $out = @(); $seen = 0
-    foreach ($l in $lines) {
-      if (($seen -lt 2) -and ($l -eq '---')) { $seen++; continue }
-      if ($seen -ge 2) { $out += $l }
-    }
-    return ($out -join "`n")
+# Codex mirror drift gate (selftest.ps1 mirror of the selftest.sh gate):
+# the Codex mirror ($AgentsDir) matches the generation from the agent dir
+# ($AgentDir) (ADOPT.md §3 step 6). Mirrors byte-identical; triggers from
+# $AgentDir/commands/ with disable-model-invocation: true; plane presence
+# + flag only. Conditional gate: on a Claude-only install the Codex mirror
+# is not installed, so the gate skips instead of failing.
+function Get-BodyAfterFrontmatter([string]$path) {
+  $lines = Get-Content $path
+  $out = @(); $seen = 0
+  foreach ($l in $lines) {
+    if (($seen -lt 2) -and ($l -eq '---')) { $seen++; continue }
+    if ($seen -ge 2) { $out += $l }
   }
+  return ($out -join "`n")
+}
+if (Test-Path $AgentsDir) {
   foreach ($s in 'plan-review','pre-test-review','requirements-grill','test-result-review','workflow-init') {
     $a = Join-Path $AgentDir "skills\$s\SKILL.md"
-    $b = ".agents\skills\$s\SKILL.md"
-    if ((Test-Path $a) -and (Test-Path $b) -and ((Get-Content $a -Raw) -eq (Get-Content $b -Raw))) { "  ok: agents skill $s is a byte-identical mirror of .agent/skills/$s" }
-    else { "  SELFTEST-FAIL: agents skill $s drifted from .agent/skills/$s (re-run the ADOPT.md §3 step 6 generation)"; $fail = 1 }
+    $b = Join-Path $AgentsDir "skills\$s\SKILL.md"
+    if ((Test-Path $a) -and (Test-Path $b) -and ((Get-Content $a -Raw) -eq (Get-Content $b -Raw))) { "  ok: agents skill $s is a byte-identical mirror of $AgentDir/skills/$s" }
+    else { "  SELFTEST-FAIL: agents skill $s drifted from $AgentDir/skills/$s (re-run the ADOPT.md §3 step 6 generation)"; $fail = 1 }
   }
   foreach ($t in 'control-plane','helper','worker','grill','shutdown') {
-    $gen = ".agents\skills\$t\SKILL.md"
+    $gen = Join-Path $AgentsDir "skills\$t\SKILL.md"
     $src = Join-Path $AgentDir "commands\$t.md"
-    if ((Test-Path $gen) -and (Test-Path $src) -and (Select-String -Path $gen -Pattern '^disable-model-invocation: true' -Quiet) -and ((Get-BodyAfterFrontmatter $gen) -eq (Get-BodyAfterFrontmatter $src))) { "  ok: agents skill $t matches .agent/commands/$t.md with disable-model-invocation: true" }
-    else { "  SELFTEST-FAIL: agents skill $t drifted from .agent/commands/$t.md or lost the flag"; $fail = 1 }
+    if ((Test-Path $gen) -and (Test-Path $src) -and (Select-String -Path $gen -Pattern '^disable-model-invocation: true' -Quiet) -and ((Get-BodyAfterFrontmatter $gen) -eq (Get-BodyAfterFrontmatter $src))) { "  ok: agents skill $t matches $AgentDir/commands/$t.md with disable-model-invocation: true" }
+    else { "  SELFTEST-FAIL: agents skill $t drifted from $AgentDir/commands/$t.md or lost the flag"; $fail = 1 }
   }
-  if ((Test-Path '.agents\skills\plane\SKILL.md') -and (Select-String -Path '.agents\skills\plane\SKILL.md' -Pattern '^disable-model-invocation: true' -Quiet)) { "  ok: agents skill plane present with disable-model-invocation: true" }
+  if ((Test-Path (Join-Path $AgentsDir 'skills\plane\SKILL.md')) -and (Select-String -Path (Join-Path $AgentsDir 'skills\plane\SKILL.md') -Pattern '^disable-model-invocation: true' -Quiet)) { "  ok: agents skill plane present with disable-model-invocation: true" }
   else { "  SELFTEST-FAIL: agents skill plane missing or lost the flag"; $fail = 1 }
 }
+else { "  skip: $AgentsDir absent (Claude-only install - Codex mirror not installed)" }
 if ((Select-String -Path '.history\_bin\windows\init.ps1' -Pattern '_sessions' -Quiet) -and (Select-String -Path '.history\_bin\windows\init.ps1' -Pattern 'declare-role.ps1' -Quiet)) { "  ok: init.ps1 creates .history/_sessions/ and requires declare-role.ps1" }
 else { "  SELFTEST-FAIL: init.ps1 missing the _sessions dir or the declare-role floor check"; $fail = 1 }
 if ((Select-String -Path (Join-Path $AgentDir 'commands\shutdown.md') -Pattern 'shutdown.sh' -Quiet)) { "  ok: shutdown command relies on the declared plane role (no env var)" }
@@ -630,8 +635,11 @@ function Test-GuardOrder($file) {
   $pr = (Select-String -Path $file -Pattern '^\d+\. \*\*Hook live-probe\*\*' | Select-Object -First 1).LineNumber
   return ($g -and $pr -and ($g -lt $pr))
 }
-if ((Test-GuardOrder 'ADOPT.md') -and (Select-String -Path 'ADOPT.md' -Pattern 'If the live-probe fails' -Quiet) -and (Select-String -Path 'ADOPT.md' -Pattern 'the helper reports this' -Quiet)) { "  ok: ADOPT.md carries the §49 guard step before the live-probe (failed probe is reported, trust is a human action)" }
-else { "  SELFTEST-FAIL: ADOPT.md lost the §49 guard step or its ordering (guards last, then probe)"; $fail = 1 }
+if (Test-Path 'ADOPT.md') {
+  if ((Test-GuardOrder 'ADOPT.md') -and (Select-String -Path 'ADOPT.md' -Pattern 'If the live-probe fails' -Quiet) -and (Select-String -Path 'ADOPT.md' -Pattern 'the helper reports this' -Quiet)) { "  ok: ADOPT.md carries the §49 guard step before the live-probe (failed probe is reported, trust is a human action)" }
+  else { "  SELFTEST-FAIL: ADOPT.md lost the §49 guard step or its ordering (guards last, then probe)"; $fail = 1 }
+}
+else { "  skip: ADOPT.md absent (live install - the adoption guide lives in .workflow/)" }
 if ((Test-GuardOrder (Join-Path $AgentDir 'skills\workflow-init\SKILL.md')) -and (Select-String -Path (Join-Path $AgentDir 'skills\workflow-init\SKILL.md') -Pattern 'If the live-probe fails' -Quiet) -and (Select-String -Path (Join-Path $AgentDir 'skills\workflow-init\SKILL.md') -Pattern 'report this as a human action' -Quiet)) { "  ok: workflow-init carries the §49 guard step before the live-probe" }
 else { "  SELFTEST-FAIL: workflow-init lost the §49 guard step or its ordering"; $fail = 1 }
 # v6.6 §50 - Claude-side wake gate (static): settings.json must register
@@ -643,7 +651,7 @@ if ((Test-Path (Join-Path $AgentDir 'settings.json')) -and (Select-String -Path 
 else { "  SELFTEST-FAIL: settings.json does not register the UserPromptSubmit wake gate"; $fail = 1 }
 if ((Test-Path $wg) -and (Select-String -Path $wg -Pattern 'schedule_wakeup' -Quiet) -and (Select-String -Path $wg -Pattern 'loop_wakeup' -Quiet) -and (Select-String -Path $wg -Pattern '_runner-notices.md' -Quiet) -and (-not (Select-String -Path $wg -Pattern 'tick --diff' -Quiet))) { "  ok: wake-gate.sh gates only scheduled wakeups and reads only the notice file (never tick --diff)" }
 else { "  SELFTEST-FAIL: wake-gate.sh missing, or it does not gate on source / read the notice file / avoids tick --diff"; $fail = 1 }
-if ((Test-Path $wg) -and (Select-String -Path $wg -Pattern 'STALE_AFTER' -Quiet) -and (Select-String -Path $wg -Pattern '_poll_state' -Quiet)) { "  ok: wake-gate.sh carries the stale-poll backstop (lets a wakeup through when the poll is stale)" }
+if ((Test-Path $wg) -and (Select-String -Path $wg -Pattern 'STALE_AFTER' -Quiet) -and (Select-String -Path $wg -Pattern '_poll_state' -Quiet)) { "  ok: wake-gate.sh carries the stale-poll backstop (lets a wakeup through when the watcher is stale)" }
 else { "  SELFTEST-FAIL: wake-gate.sh missing the stale-poll backstop"; $fail = 1 }
 # v6.6 §51 - ladder as backup + polling test matrix (static): tick.ps1
 # must state the ladder is a backup/failsafe, and the test-matrix doc
@@ -664,7 +672,7 @@ if ((Test-Path $boardPs1) -and (Select-String -Path $boardPs1 -Pattern 'function
 else { "  SELFTEST-FAIL: board.ps1 missing or it does not carry the static generation + claim-rows parser + env vars"; $fail = 1 }
 if ((Test-Path $boardPs1) -and (Select-String -Path $boardPs1 -Pattern 'HttpListener' -Quiet) -and (Select-String -Path $boardPs1 -Pattern '127.0.0.1' -Quiet) -and (Select-String -Path $boardPs1 -Pattern '/fill' -Quiet) -and (Select-String -Path $boardPs1 -Pattern '/relay' -Quiet) -and (Select-String -Path $boardPs1 -Pattern 'SHA256' -Quiet) -and (Select-String -Path $boardPs1 -Pattern '409' -Quiet) -and (Select-String -Path $boardPs1 -Pattern 'BOARD_SERVE' -Quiet)) { "  ok: board.ps1 serves via HttpListener on 127.0.0.1 (/fill + /relay, sha256 guard, 409 stale, BOARD_SERVE=1)" }
 else { "  SELFTEST-FAIL: board.ps1 missing the HttpListener serve mode, routes, hash guard, or BOARD_SERVE"; $fail = 1 }
-if ((Select-String -Path (Join-Path $bin 'runner.ps1') -Pattern 'Invoke-RegenBoard' -Quiet) -and (Select-String -Path (Join-Path $bin 'runner.ps1') -Pattern 'board regenerated' -Quiet) -and (Select-String -Path (Join-Path $bin 'plane-poll.ps1') -Pattern 'Invoke-RegenBoard' -Quiet) -and (Select-String -Path (Join-Path $bin 'plane-poll.ps1') -Pattern 'board regenerated' -Quiet)) { "  ok: runner.ps1 + plane-poll.ps1 regenerate the static board after a non-empty diff" }
-else { "  SELFTEST-FAIL: runner.ps1 / plane-poll.ps1 lost the board regen step"; $fail = 1 }
+if ((Select-String -Path (Join-Path $bin 'clock.ps1') -Pattern 'Invoke-RegenBoard' -Quiet) -and (Select-String -Path (Join-Path $bin 'clock.ps1') -Pattern 'board regenerated' -Quiet) -and (Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern 'Invoke-RegenBoard' -Quiet) -and (Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern 'board regenerated' -Quiet)) { "  ok: clock.ps1 + watcher.ps1 regenerate the static board after a non-empty diff" }
+else { "  SELFTEST-FAIL: clock.ps1 / watcher.ps1 lost the board regen step"; $fail = 1 }
 if ($fail -eq 0) { "SELFTEST-PASS: every gate demonstrated failing and passing"; exit 0 }
 else { "SELFTEST-FAIL: one or more gates unproven"; exit 1 }

@@ -5,7 +5,7 @@
 # gitignore, pointer block, seed TASK_LIST, instantiate api-config). v6
 # makes it a script: deterministic, idempotent, receipted. The
 # workflow-init skill invokes this script and then does the parts that
-# need judgement (fill api-config values, adoption checklists, runner
+# need judgement (fill api-config values, adoption checklists, clock
 # registration).
 #
 # Usage: init.sh [project-root] [--check-only]
@@ -25,7 +25,7 @@
 #   and no writes.
 #   soft — recorded in the receipt, install continues degraded: python3
 #   (hook + board.sh), claude CLI + version (verified floor 2.1.150,
-#   compared with python3 when available), the runner's scheduler
+#   compared with python3 when available), the clock's scheduler
 #   (cron on Linux/mac), hook script + settings.json wiring
 #   (functional smoke test, not just file presence). A machine below the
 #   soft floor gets a degraded install with the receipt saying so — never
@@ -103,8 +103,8 @@ else
   note_degraded "claude CLI not found — hooks cannot fire; workflow runs polling-only until a supported CLI is installed"
 fi
 command -v crontab >/dev/null 2>&1 \
-  && echo "  ok: crontab present (runner scheduling available)" \
-  || note_degraded "crontab missing — the runner cannot be scheduled; run runner.sh by hand on a timer or another trigger"
+  && echo "  ok: crontab present (clock scheduling available)" \
+  || note_degraded "crontab missing — the clock cannot be scheduled; run clock.sh by hand on a timer or another trigger"
 [ -f "$ROOT/.history/_bin/$PLATFORM/server.sh" ] \
   && echo "  ok: server.sh present (server lifecycle available)" \
   || note_degraded "server.sh missing — server lifecycle (track F) unavailable; manual-test workers cannot stop their server"
@@ -117,10 +117,13 @@ else
   hard_fail="declare-role.sh missing under $ROOT/.history/_bin/$PLATFORM/ and beside the init script (incomplete package copy)"
 fi
 
-# agent-config dir: the package ships .agent/; a Claude install maps it
+# agent-config dir: the package ships .workflow-agent/; a Claude install maps it
 # to .claude/ (section 6 copies it). The smoke test reads whichever
-# is present — .agent on a fresh package copy, .claude once installed.
-AGENT_SRC="$ROOT/.agent"; [ -d "$AGENT_SRC" ] || AGENT_SRC="$ROOT/.claude"
+# is present — .workflow-agent on a fresh package copy, .agent on a Codex
+# live install, .claude once installed.
+if [ -d "$ROOT/.workflow-agent" ]; then AGENT_SRC="$ROOT/.workflow-agent"
+elif [ -d "$ROOT/.agent" ]; then AGENT_SRC="$ROOT/.agent"
+else AGENT_SRC="$ROOT/.claude"; fi
 HOOK="$AGENT_SRC/hooks/domain-guard.sh"
 if [ -f "$HOOK" ] && grep -q 'PreToolUse' "$AGENT_SRC/settings.json" 2>/dev/null; then
   # functional smoke test, not just file presence (synthetic PreToolUse stdin;
@@ -190,8 +193,8 @@ if [ -f "$BIN/declare-role.sh" ] && [ ! -f "$ROOT/.history/_bin/$PLATFORM/declar
 fi
 
 # --- new-script sync (v6.5): same never-overwrite delivery for the
-# scripts a package upgrade adds (claim-rows.sh, runner.sh, wake.sh).
-for s in claim-rows.sh runner.sh wake.sh; do
+# scripts a package upgrade adds (claim-rows.sh, clock.sh, wake.sh).
+for s in claim-rows.sh clock.sh wake.sh; do
   if [ -f "$BIN/$s" ] && [ ! -f "$ROOT/.history/_bin/$PLATFORM/$s" ]; then
     mkdir -p "$ROOT/.history/_bin/$PLATFORM"
     cp "$BIN/$s" "$ROOT/.history/_bin/$PLATFORM/$s" \
@@ -206,10 +209,10 @@ echo "== init ($MODE) — $ROOT"
 mkdir -p "$ROOT/.history" "$ROOT/.worktree" "$ROOT/.history/_bin" "$ROOT/.history/_templates" "$ROOT/.history/_pending" "$ROOT/.history/_sessions"
 note_kept ".history/ + .worktree/ dirs present"
 # scripts ship non-executable in the package (zip loses +x), so status.sh /
-# runner.sh fail calling siblings directly on a fresh extract — make
+# clock.sh fail calling siblings directly on a fresh extract — make
 # this platform's scripts and the hook executable here, at install time.
 chmod +x "$ROOT/.history/_bin/$PLATFORM/"*.sh 2>/dev/null
-[ -f "$ROOT/.agent/hooks/domain-guard.sh" ] && chmod +x "$ROOT/.agent/hooks/domain-guard.sh" 2>/dev/null
+for _d in .workflow-agent .agent .claude; do [ -f "$ROOT/$_d/hooks/domain-guard.sh" ] && chmod +x "$ROOT/$_d/hooks/domain-guard.sh" 2>/dev/null; done
 [ -f "$ROOT/.claude/hooks/domain-guard.sh" ] && chmod +x "$ROOT/.claude/hooks/domain-guard.sh" 2>/dev/null
 note_kept "platform scripts + hook executable"
 
@@ -321,33 +324,33 @@ else
   note_created ".history/_bin/api-config.env (from template — fill <...> values only if this project uses api.sh, then run api.sh login smoke test)"
 fi
 
-# --- 6. agent-config mapping: .agent/ (package) -> .claude/ (Claude) + worktree symlinks ---
-# The package ships the harness-neutral .agent/ dir. Claude Code reads
-# .claude/, so init copies .agent/ -> .claude/ when .claude/ is missing.
+# --- 6. agent-config mapping: .workflow-agent/ (package) -> .claude/ (Claude) + worktree symlinks ---
+# The package ships the harness-neutral .workflow-agent/ dir. Claude Code reads
+# .claude/, so init copies .workflow-agent/ -> .claude/ when .claude/ is missing.
 # On re-run over an adopted .claude/ (checklists filled), init never
 # overwrites it — it only copies skill dirs and command files missing there,
-# so a package upgrade still delivers new skills and commands. Other harnesses map .agent/ to
-# their own dir at adoption (Codex: AGENTS.md entrypoint, no .claude/).
-if [ -d "$ROOT/.agent" ] && [ ! -d "$ROOT/.claude" ]; then
-  cp -r "$ROOT/.agent" "$ROOT/.claude" && chmod +x "$ROOT/.claude/hooks/domain-guard.sh" 2>/dev/null \
-    && note_created ".claude/ (copied from package .agent/)"
-elif [ -d "$ROOT/.agent" ] && [ -d "$ROOT/.claude" ]; then
-  for s in "$ROOT/.agent/skills/"*/; do
+# so a package upgrade still delivers new skills and commands. Other harnesses map .workflow-agent/ to
+# their own dir at adoption (Codex: .agent/, AGENTS.md entrypoint, no .claude/).
+if [ -d "$AGENT_SRC" ] && [ ! -d "$ROOT/.claude" ]; then
+  cp -r "$AGENT_SRC" "$ROOT/.claude" && chmod +x "$ROOT/.claude/hooks/domain-guard.sh" 2>/dev/null \
+    && note_created ".claude/ (copied from package $(basename "$AGENT_SRC")/)"
+elif [ -d "$AGENT_SRC" ] && [ -d "$ROOT/.claude" ]; then
+  for s in "$AGENT_SRC/skills/"*/; do
     [ -d "$s" ] || continue
     skill="$(basename "$s")"
     if [ ! -d "$ROOT/.claude/skills/$skill" ]; then
-      cp -r "$s" "$ROOT/.claude/skills/$skill" && note_created ".claude/skills/$skill/ (new skill from package .agent/)"
+      cp -r "$s" "$ROOT/.claude/skills/$skill" && note_created ".claude/skills/$skill/ (new skill from package $(basename "$AGENT_SRC")/)" 
     fi
   done
   # v6.1: same never-overwrite policy for command files — a new command
   # (e.g. /shutdown) must reach an upgraded install, not just fresh ones.
-  if [ -d "$ROOT/.agent/commands" ]; then
+  if [ -d "$AGENT_SRC/commands" ]; then
     mkdir -p "$ROOT/.claude/commands" 2>/dev/null
-    for c in "$ROOT/.agent/commands/"*.md; do
+    for c in "$AGENT_SRC/commands/"*.md; do
       [ -f "$c" ] || continue
       cmd="$(basename "$c")"
       if [ ! -f "$ROOT/.claude/commands/$cmd" ]; then
-        cp "$c" "$ROOT/.claude/commands/$cmd" && note_created ".claude/commands/$cmd (new command from package .agent/)"
+        cp "$c" "$ROOT/.claude/commands/$cmd" && note_created ".claude/commands/$cmd (new command from package $(basename "$AGENT_SRC")/)" 
       fi
     done
   fi
@@ -362,7 +365,7 @@ if [ -d "$ROOT/.claude" ]; then
     else ln -s ../../.claude "$d.claude" && note_created ".worktree/$slug/.claude -> ../../.claude"; fi
   done
 else
-  note_flagged ".agent/ missing in project root — copy the package .agent/ here, then re-run init.sh"
+  note_flagged ".workflow-agent/ missing in project root — copy the package .workflow-agent/ here, then re-run init.sh"
 fi
 
 # --- 7. receipt ---------------------------------------------------------------
@@ -379,7 +382,7 @@ RECEIPT="$ROOT/.history/_init_receipt.md"
   echo "## next steps"
   echo "- fill .history/_bin/api-config.env <...> values (only if this project uses api.sh — otherwise leave the template), then run api.sh login smoke test"
   echo "- fill any <...> placeholders left in the installed specs (or migrate flagged adapted rules by hand)"
-  echo "- register the runner (cron, every 3 min — runner.sh install) and run selftest.sh — expect SELFTEST-PASS"
+  echo "- register the clock (cron, every 3 min — clock.sh install) and run selftest.sh — expect SELFTEST-PASS"
   echo "- live-probe the hook once (headless out-of-domain edit must block) if this machine's CLI version was never probed"
 } > "$RECEIPT"
 
@@ -389,5 +392,5 @@ echo "kept:$kept"
 [ -n "$flagged" ] && echo "flagged:$flagged"
 [ -n "$degraded" ] && echo "degraded:$degraded"
 echo "receipt: .history/_init_receipt.md"
-echo "next: fill api-config.env (only if this project uses api.sh), fill <...> placeholders, register the runner (runner.sh install), run selftest.sh"
+echo "next: fill api-config.env (only if this project uses api.sh), fill <...> placeholders, register the clock (clock.sh install), run selftest.sh"
 exit 0

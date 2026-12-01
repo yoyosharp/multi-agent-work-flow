@@ -1,7 +1,7 @@
 ﻿# wake.ps1 — harness wake helper (v6.6.1, Windows). Dot-sourced by
-# plane-poll.ps1 and runner.ps1.
+# watcher.ps1 and clock.ps1.
 #   Send-HarnessWake <role> <slug> <message> — the harness adapter
-#   (§§39–47): the poll/runner calls this so the wake goes through the
+#   (§§39–47): the watcher/clock calls this so the wake goes through the
 #   harness that owns the session. Codex:
 #   `codex queue --thread <session-id> --message <msg>` (the session
 #   ID from .history/._plane_session, workers in
@@ -25,7 +25,7 @@ function Read-SessionFile([string]$sfile) {
   # (.history/._plane_session, .history/._worker_sessions/<slug>).
   # BOM/whitespace tolerant (v6.6.1, D3): a UTF-8 BOM — written by
   # PowerShell 5.1 Set-Content -Encoding UTF8 — sits on the first line
-  # and breaks the ^harness= anchor, so the poll logged an empty
+  # and breaks the ^harness= anchor, so the watcher logged an empty
   # harness even though the session file existed; leading whitespace
   # breaks it the same way. Strip both before matching.
   $harness = ''; $session = ''

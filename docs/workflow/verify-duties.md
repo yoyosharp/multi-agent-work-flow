@@ -28,7 +28,7 @@ one line naming each inferred claim confirmed or rejected to the worklog
 
 **Trigger (binding): the worker's plan-complete declare — `state: WAITING
 kind:plan-approval` + plan pointer — the plane spawns plan-review itself
-within one poll cycle; no human order.** Spawn the `plan-review` skill on
+within one watcher cycle; no human order.** Spawn the `plan-review` skill on
 `<task-dir>/plan.md` (rev N). **Mutual agreement** = plane `plan-review …
 VERDICT: CLEAN (rev N)` **plus** the worker's rev-cited acceptance line
 after it — CLEAN alone is not the agreement. CHANGES-NEEDED → worker revises
@@ -43,7 +43,7 @@ just that decision back.
 ## Pre-test review gate
 
 **Trigger (binding): on verified impl CLOSE — ANCHOR-PASS + IN_REVIEW flip —
-the plane schedules the reviewer itself, within one poll cycle; no human
+the plane schedules the reviewer itself, within one watcher cycle; no human
 order. The reviewer is a plane-spawned phase agent (see [core
 spec](control-plane-pm.md)).** At the pre-test gate, invoke the
 `pre-test-review` skill the plane's own harness provides with `<slug>
@@ -53,7 +53,7 @@ rules](control-plane-pm.md#3-code-review-gates).
 ## Test-result review gate (v6.0)
 
 At unit-test CLOSE and at manual-test campaign CLOSE, run the
-`test-result-review` skill (`.agent/skills/test-result-review/`, arg
+`test-result-review` skill (`.workflow-agent/skills/test-result-review/`, arg
 `phase=unit|manual`) before ratifying the phase. CLEAN → ratify; GAPS →
 relay the findings to the worker as a fix round and re-run the subagent
 on refreshed evidence. Same scoped-context rule as §3.1: adjudicate on

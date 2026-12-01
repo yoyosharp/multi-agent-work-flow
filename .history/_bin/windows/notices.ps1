@@ -1,5 +1,5 @@
 ﻿# notices.ps1 — durable notice-file helper (v6.6, §39). Dot-sourced by
-# plane-poll.ps1 and runner.ps1.
+# watcher.ps1 and clock.ps1.
 #   Add-Notice <role> <kind> <summary> [content]
 #     role: "plane" or "worker <slug>"; kind: diff|overdue|worker-wake.
 #     Appends one notice to .history/_runner-notices.md under the
@@ -11,7 +11,7 @@
 #     role without parsing sections. The file is append-only; the agent
 #     reads it on activation (boot, resume, or after any wake), acts on
 #     pending notices (`- [ ]`), and marks handled ones `- [x]` (or
-#     deletes them). A notice is never removed by the poll/runner.
+#     deletes them). A notice is never removed by the watcher/clock.
 # The caller defines $Root (project root) before sourcing.
 function Add-Notice([string]$role, [string]$kind, [string]$summary, [string]$content) {
   $file = Join-Path $Root '.history\_runner-notices.md'
@@ -20,7 +20,7 @@ function Add-Notice([string]$role, [string]$kind, [string]$summary, [string]$con
   if (-not (Test-Path $file)) {
     Set-Content -Path $file -Value '# Runner notices (append-only)' -Encoding UTF8
     Add-Content -Path $file -Value '' -Encoding UTF8
-    Add-Content -Path $file -Value 'The agent reads this file on activation (boot, resume, or after any wake), acts on pending notices (`- [ ]`), and marks handled ones `- [x]` (or deletes them). Each notice carries its role (`role=plane` or `role=worker:<slug>`) and kind (`kind=diff|overdue|worker-wake`); the wake gate (§50) reads only the notices for its own role. The poll/runner append here; they never remove a notice.' -Encoding UTF8
+    Add-Content -Path $file -Value 'The agent reads this file on activation (boot, resume, or after any wake), acts on pending notices (`- [ ]`), and marks handled ones `- [x]` (or deletes them). Each notice carries its role (`role=plane` or `role=worker:<slug>`) and kind (`kind=diff|overdue|worker-wake`); the wake gate (§50) reads only the notices for its own role. The watcher/clock append here; they never remove a notice.' -Encoding UTF8
   }
   $lastSection = ''
   $sections = Select-String -Path $file -Pattern '^## ' | Select-Object -Last 1

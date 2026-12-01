@@ -10,7 +10,7 @@ record for choosing between them and the fallback.
 ## The three options
 
 - **A — Script poll + notice file + `codex queue` (Codex).** A platform
-  script (Task Scheduler / cron) runs `plane-poll` every 30 min; on a
+  script (Task Scheduler / cron) runs `watcher` every 30 min; on a
   non-empty diff it appends to `.history/_runner-notices.md`, then
   attempts `codex queue --thread <session-id> --message <notice>`.
 - **B — Script poll + notice file + Claude scheduler + §50 wake gate

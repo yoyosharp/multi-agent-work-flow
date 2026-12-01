@@ -96,7 +96,7 @@ if ($Harness -eq "claude") {
 } elseif ((Test-Path "$Root\AGENTS.md") -and (Select-String -Path "$Root\AGENTS.md" -Pattern "workflow-pointer: v6 begin" -Quiet)) {
   "  ok: Codex AGENTS.md entrypoint present"
 } else { Add-Degraded "AGENTS.md Codex entrypoint missing — Codex will not load this workflow automatically" }
-Add-Degraded "no file-watcher tool on Windows — the polling (Task Scheduler, every 30 min) is the wake; register it before declaring boot complete"
+Add-Degraded "no file-watcher tool on Windows — the watcher (Task Scheduler, every 3 min) is the wake; register it before declaring boot complete"
 if (Test-Path "$Root\.history\_bin\windows\server.ps1") { "  ok: server.ps1 present (server lifecycle available)" }
 else { Add-Degraded "server.ps1 missing — server lifecycle (track F) unavailable" }
 if ((Test-Path "$Root\.history\_bin\windows\declare-role.ps1") -or (Test-Path (Join-Path $PSScriptRoot "declare-role.ps1"))) { "  ok: declare-role.ps1 present (session-declared roles available)" }
@@ -116,10 +116,11 @@ foreach ($ps in @(Get-ChildItem $PSScriptRoot -Filter *.ps1 -ErrorAction Silentl
 if ($bomBad.Count -gt 0) { $hardFail = "BOM-less .ps1 files (PowerShell 5.1 misreads them): $($bomBad -join ', ') — re-save as UTF-8 with BOM" }
 else { "  ok: every package .ps1 carries a UTF-8 BOM" }
 
-# agent-config dir: the package ships .agent/; a Claude install maps it
+# agent-config dir: the package ships .workflow-agent/; a Claude install maps it
 # to .claude/ (section 6 copies it). The smoke test reads whichever
-# is present — .agent on a fresh package copy, .claude once installed.
-$agentSrc = if (Test-Path "$Root\.agent") { "$Root\.agent" } else { "$Root\.claude" }
+# is present — .workflow-agent on a fresh package copy, .agent on a Codex
+# live install, .claude once installed.
+$agentSrc = if (Test-Path "$Root\.workflow-agent") { "$Root\.workflow-agent" } elseif (Test-Path "$Root\.agent") { "$Root\.agent" } else { "$Root\.claude" }
 $hook = "$agentSrc\hooks\domain-guard.sh"
 if ($Harness -eq "codex") {
   # Codex enforcement is the PowerShell guard via .codex/hooks.json
@@ -184,8 +185,8 @@ if (($tplOk -ne "") -and ($tplOk -ne "$Root\.history\_templates")) {
 }
 
 # --- new-script sync (v6.5): same never-overwrite delivery for the
-# scripts a package upgrade adds (claim-rows.ps1, runner.ps1, shutdown.ps1).
-foreach ($s in @("claim-rows.ps1","runner.ps1","shutdown.ps1")) {
+# scripts a package upgrade adds (claim-rows.ps1, clock.ps1, shutdown.ps1).
+foreach ($s in @("claim-rows.ps1","clock.ps1","shutdown.ps1")) {
   if ((Test-Path (Join-Path $PSScriptRoot $s)) -and (-not (Test-Path "$Root\.history\_bin\windows\$s"))) {
     New-Item -ItemType Directory -Force -Path "$Root\.history\_bin\windows" | Out-Null
     Copy-Item (Join-Path $PSScriptRoot $s) "$Root\.history\_bin\windows\$s"; Add-Created ".history\_bin\windows\$s (from package)"
@@ -322,28 +323,28 @@ else {
   Add-Created ".history\_bin\api-config.env (from template — fill <...> values only if this project uses api.sh, then run api.sh login smoke test)"
 }
 
-# --- 6. agent-config mapping: .agent/ (package) -> .claude/ (Claude) + worktree symlinks ---
-# The package ships the harness-neutral .agent/ dir. Claude Code reads
-# .claude/, so init copies .agent/ -> .claude/ when .claude/ is missing.
+# --- 6. agent-config mapping: .workflow-agent/ (package) -> .claude/ (Claude) + worktree symlinks ---
+# The package ships the harness-neutral .workflow-agent/ dir. Claude Code reads
+# .claude/, so init copies .workflow-agent/ -> .claude/ when .claude/ is missing.
 # On re-run over an adopted .claude/ (checklists filled), init never
 # overwrites it — it only copies skill dirs and command files missing there,
 # so a package upgrade still delivers new skills and commands. Codex needs no .claude/ mapping
 # (AGENTS.md entrypoint).
 if ($Harness -eq "claude") {
-  if ((Test-Path "$Root\.agent") -and (-not (Test-Path "$Root\.claude"))) {
-    Copy-Item -Recurse "$Root\.agent" "$Root\.claude"; Add-Created ".claude/ (copied from package .agent/)"
-  } elseif ((Test-Path "$Root\.agent") -and (Test-Path "$Root\.claude")) {
-    foreach ($s in Get-ChildItem "$Root\.agent\skills" -Directory -ErrorAction SilentlyContinue) {
+  if ((Test-Path $agentSrc) -and (-not (Test-Path "$Root\.claude"))) {
+    Copy-Item -Recurse $agentSrc "$Root\.claude"; Add-Created ".claude/ (copied from package $(Split-Path $agentSrc -Leaf)/)"
+  } elseif ((Test-Path $agentSrc) -and (Test-Path "$Root\.claude")) {
+    foreach ($s in Get-ChildItem "$agentSrc\skills" -Directory -ErrorAction SilentlyContinue) {
       if (-not (Test-Path "$Root\.claude\skills\$($s.Name)")) {
-        Copy-Item -Recurse $s.FullName "$Root\.claude\skills\$($s.Name)"; Add-Created ".claude\skills\$($s.Name)\ (new skill from package .agent\)"
+        Copy-Item -Recurse $s.FullName "$Root\.claude\skills\$($s.Name)"; Add-Created ".claude\skills\$($s.Name)\ (new skill from package $(Split-Path $agentSrc -Leaf)\)"
       }
     }
     # v6.1: same never-overwrite policy for command files — a new command
     # (e.g. /shutdown) must reach an upgraded install, not just fresh ones.
-    foreach ($c in Get-ChildItem "$Root\.agent\commands" -File -Filter *.md -ErrorAction SilentlyContinue) {
+    foreach ($c in Get-ChildItem "$agentSrc\commands" -File -Filter *.md -ErrorAction SilentlyContinue) {
       if (-not (Test-Path "$Root\.claude\commands\$($c.Name)")) {
         if (-not (Test-Path "$Root\.claude\commands")) { New-Item -ItemType Directory -Path "$Root\.claude\commands" | Out-Null }
-        Copy-Item $c.FullName "$Root\.claude\commands\$($c.Name)"; Add-Created ".claude\commands\$($c.Name) (new command from package .agent\)"
+        Copy-Item $c.FullName "$Root\.claude\commands\$($c.Name)"; Add-Created ".claude\commands\$($c.Name) (new command from package $(Split-Path $agentSrc -Leaf)\)"
       }
     }
     Add-Kept ".claude/ present (adopted — never overwritten)"
@@ -358,7 +359,7 @@ if ($Harness -eq "claude") {
         catch { Add-Flagged ".worktree\$($d.Name)\.claude symlink failed ($($_.Exception.Message)) — needs Developer Mode or admin; create it by hand" }
       }
     }
-  } else { Add-Flagged ".agent/ missing in project root — copy the package .agent/ here, then re-run init.ps1" }
+  } else { Add-Flagged ".workflow-agent/ missing in project root — copy the package .workflow-agent/ here, then re-run init.ps1" }
 } else {
   Add-Kept "Codex harness: no .claude/ mapping (AGENTS.md entrypoint)"
 }
@@ -379,7 +380,7 @@ $floorLine = "hard floor met" + $(if ($degraded.Count -gt 0) { "; soft gaps:`n" 
 "## next steps",
 "- fill .history\_bin\api-config.env <...> values (only if this project uses api.sh — otherwise leave the template), then run api.sh login smoke test",
 "- fill any <...> placeholders left in the installed specs (or migrate flagged adapted rules by hand)",
-"- register the runner (Task Scheduler, every 3 min) and run selftest.ps1 — expect SELFTEST-PASS",
+"- register the clock (Task Scheduler, every 3 min) and run selftest.ps1 — expect SELFTEST-PASS",
 "- live-probe the hook once (headless out-of-domain edit must block) if this machine's CLI version was never probed"
 ) | Set-Content -Path $receipt
 
@@ -389,5 +390,5 @@ $floorLine = "hard floor met" + $(if ($degraded.Count -gt 0) { "; soft gaps:`n" 
 if ($flagged.Count -gt 0) { "flagged:"; $flagged }
 if ($degraded.Count -gt 0) { "degraded:"; $degraded }
 "receipt: .history\_init_receipt.md"
-"next: fill api-config.env (only if this project uses api.sh), fill <...> placeholders, register the runner, run selftest.ps1"
+"next: fill api-config.env (only if this project uses api.sh), fill <...> placeholders, register the clock, run selftest.ps1"
 exit 0

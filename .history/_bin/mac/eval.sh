@@ -19,7 +19,7 @@
 # plane's, not the eval's.
 #
 # Usage: eval.sh [package-root]   (default: the v6 tree this script ships in)
-# Exit 0 = EVAL-PASS (88/88); nonzero = EVAL-FAIL with the failing scenarios named.
+# Exit 0 = EVAL-PASS (93/93); nonzero = EVAL-FAIL with the failing scenarios named.
 # Windows eval is pending (no PowerShell host here); linux/mac only.
 set -u
 PKG="${1:-$(cd "$(dirname "$0")/../../.." && pwd -P)}"
@@ -33,7 +33,7 @@ bad() { echo "EVAL-FAIL: $1"; fail=$((fail+1)); }
 cd "$PROJ" || exit 1
 git init -q .
 BIN=.history/_bin/linux
-chmod +x "$BIN"/*.sh .agent/hooks/*.sh 2>/dev/null || true
+chmod +x "$BIN"/*.sh .workflow-agent/hooks/*.sh .agent/hooks/*.sh .claude/hooks/*.sh 2>/dev/null || true
 
 # 1-4: init
 bash "$BIN/init.sh" --check-only >/dev/null 2>&1 \
@@ -141,7 +141,7 @@ bash "$BIN/chain.sh" verify "_selftest/eval-chain" 2>/dev/null | grep -q 'CHAIN-
   && ok "13b chain catches a tampered CLOSE entry" \
   || bad "13b chain did not catch the tamper"
 
-# 14: runner one cycle (empty diff silent, non-empty noticed)
+# 14: clock one cycle (empty diff silent, non-empty noticed)
 mkdir -p ".history/2026-11-11-evalwatch"
 printf '2026-11-11 10:00 — worker: executing\n' > ".history/2026-11-11-evalwatch/worklog.md"
 printf '%s\n' \
@@ -151,10 +151,10 @@ printf '%s\n' \
   > ".history/2026-11-11-evalwatch/workers.md"
 bash "$BIN/tick.sh" --plane --diff >/dev/null 2>&1
 printf '2026-11-11 10:05 — probe change\n' >> ".history/2026-11-11-evalwatch/worklog.md"
-bash "$BIN/runner.sh" >/dev/null 2>&1
+bash "$BIN/clock.sh" >/dev/null 2>&1
 grep -q 'non-empty diff' .history/_runner.log \
-  && ok "14 runner notices a non-empty diff in one cycle" \
-  || bad "14 runner missed the non-empty diff"
+  && ok "14 clock notices a non-empty diff in one cycle" \
+  || bad "14 clock missed the non-empty diff"
 
 # 15: Stop hook signals only at phase end
 mkdir -p ".history/2026-11-11-evalstop"
@@ -175,12 +175,21 @@ grep -q '"slug":"evalstop"' .history/._events.log \
   && ok "15b Stop hook signals at phase end" \
   || bad "15b Stop hook did not signal at phase end"
 
-# 16: runner runs one cycle and exits — no long-running process to restart
-(cd "$PROJ" && bash "$BIN/runner.sh" >/dev/null 2>&1)
+# 16: clock runs one cycle and exits — no long-running process to restart
+(cd "$PROJ" && bash "$BIN/clock.sh" >/dev/null 2>&1)
 [ $? -eq 0 ] \
-  && ok "16 runner runs one cycle and exits 0" \
-  || bad "16 runner did not exit cleanly"
-# no /proc on mac: the 16b leak check is linux-only.
+  && ok "16 clock runs one cycle and exits 0" \
+  || bad "16 clock did not exit cleanly"
+# 11-18 fix: no clock (or its subshell) may outlive scenario 16.
+sleep 1 # let the cycle's processes finish
+leak=0
+for _p in $(pgrep -f 'clock\.sh' 2>/dev/null); do
+  _c=$(readlink "/proc/$_p/cwd" 2>/dev/null || true)
+  case "$_c" in "$PROJ"*) leak=1 ;; esac
+done
+[ "$leak" = 0 ] \
+  && ok "16b no clock processes leak from scenario 16" \
+  || bad "16b clock processes leaked (cwd under $PROJ)"
 
 # 17: governance templates
 grep -q '^\- \*\*Risk\*\*' .history/_templates/brief.template.md \
@@ -200,7 +209,7 @@ printf '{"tool_name":"Edit","tool_input":{"file_path":"%s/README.md"},"cwd":"%s/
   || ok "18b domain guard blocks an out-of-domain write"
 
 # 19: line cap (same glob as the selftest cap check)
-over="$(wc -l docs/workflow/*.md .agent/commands/*.md .agent/skills/*/SKILL.md 2>/dev/null | awk '$1 > 100 && $2 != "total" {print $2}')"
+over="$(wc -l docs/workflow/*.md  .workflow-agent/commands/*.md  .workflow-agent/skills/*/SKILL.md 2>/dev/null | awk '$1 > 100 && $2 != "total" {print $2}')"
 [ -z "$over" ] \
   && ok "19 all instruction files stay under the 100-line cap" \
   || bad "19 over-cap files: $over"
@@ -305,7 +314,7 @@ git clone -q "$PROJ" "$EVAL_ROOT/machineB" 2>/dev/null
 
 # 26: migration — blanket line + user lines → re-run replaces exactly the blanket line
 mkdir -p "$EVAL_ROOT/migproj"
-(cd "$EVAL_ROOT/migproj" && cp -r "$PKG/.history" . && cp -r "$PKG/docs" "$PKG/.agent" . && git init -q .)
+(cd "$EVAL_ROOT/migproj" && cp -r "$PKG/.history" . && cp -r "$PKG/docs" "$PKG/.workflow-agent" . && git init -q .)
 bash "$EVAL_ROOT/migproj/.history/_bin/linux/init.sh" "$EVAL_ROOT/migproj" >/dev/null 2>&1
 printf 'node_modules/\n.history/\n*.log\n' > "$EVAL_ROOT/migproj/.gitignore"
 printf '# API contract index\n\n## GET /api/v1/old\n- discovered-by: old-task, 2026-11-01\n- last-verified-by: old-task, 2026-11-01\n' > "$EVAL_ROOT/migproj/.history/_shared/api-index.md"
@@ -447,22 +456,22 @@ grep -q 'boardScroll' .history/board.html \
   && ok "31d scroll-restore snippet present" \
   || bad "31d scroll-restore snippet missing"
 
-# 32: runner regenerates the static board.html after a non-empty diff (v6 track G)
+# 32: clock regenerates the static board.html after a non-empty diff (v6 track G)
 printf 'SENTINEL-OLD-BOARD\n' > .history/board.html
 printf '2026-11-11 10:10 — probe change for board regen\n' >> .history/2026-11-11-evalwatch/worklog.md
-bash "$BIN/runner.sh" >/dev/null 2>&1
+bash "$BIN/clock.sh" >/dev/null 2>&1
 grep -q 'board regenerated' .history/_runner.log \
   && ! grep -q 'SENTINEL-OLD-BOARD' .history/board.html \
   && grep -q 'data-cat="decision"' .history/board.html \
-  && ok "32 runner regenerates board.html after a non-empty diff" \
-  || bad "32 runner did not regenerate board.html"
+  && ok "32 clock regenerates board.html after a non-empty diff" \
+  || bad "32 clock did not regenerate board.html"
 printf '<!-- board-only touch -->\n' >> .history/board.html
 cp .history/board.html "$EVAL_ROOT/board-after-regen.html"
-bash "$BIN/runner.sh" >/dev/null 2>&1
+bash "$BIN/clock.sh" >/dev/null 2>&1
 tail -5 .history/_runner.log | grep -q 'empty diff — no wake' \
   && cmp -s .history/board.html "$EVAL_ROOT/board-after-regen.html" \
   && ok "32b board.html-only change: empty diff, no regen, no wake loop" \
-  || bad "32b board.html write re-triggered the runner"
+  || bad "32b board.html write re-triggered the clock"
 
 # 33: plane lock holder parsing (v6 track H) — malformed lock must not read
 # a timestamp as holder; stale takeover still works, new line well-formed
@@ -482,10 +491,10 @@ head -1 .history/plane.lock | grep -q "^host:pid $(hostname):[0-9][0-9]*$" \
   || bad "33d take wrote a malformed host:pid line"
 rm -f .history/plane.lock
 
-# 34: agent-config mapping (v6.0) — fresh init copies .agent/ -> .claude/;
+# 34: agent-config mapping (v6.0) — fresh init copies  .workflow-agent/ -> .claude/;
 # re-run over an adopted .claude/ copies only missing skill dirs
 [ -f .claude/skills/plan-review/SKILL.md ] && [ -f .claude/skills/test-result-review/SKILL.md ] \
-  && ok "34 fresh init maps .agent/ to .claude/ incl. the new review skills" \
+  && ok "34 fresh init maps  .workflow-agent/ to .claude/ incl. the new review skills" \
   || bad "34 fresh init did not map the new review skills to .claude/"
 rm -rf .claude/skills/test-result-review
 printf '\n<!-- adopted-marker -->\n' >> .claude/skills/pre-test-review/SKILL.md
@@ -495,9 +504,9 @@ bash "$BIN/init.sh" >/dev/null 2>&1
   || bad "34b init re-run did not restore the skill dir or overwrote an adopted file"
 
 # 35: /shutdown (v6.1) — plane-only command, marker denied to workers,
-# runner stop on the marker, release flow
-[ -f .agent/commands/shutdown.md ] && [ -f .claude/commands/shutdown.md ] \
-  && grep -q 'shutdown.sh' .agent/commands/shutdown.md \
+# clock stop on the marker, release flow
+[ -f  .workflow-agent/commands/shutdown.md ] && [ -f .claude/commands/shutdown.md ] \
+  && grep -q 'shutdown.sh'  .workflow-agent/commands/shutdown.md \
   && ok "35 shutdown command present in the package and mapped to .claude/" \
   || bad "35 shutdown command missing from the package or the install"
 rm -f .claude/commands/shutdown.md
@@ -515,18 +524,18 @@ printf '{"tool_name":"Edit","tool_input":{"file_path":"%s/.history/SHUTDOWN.md"}
   | WORKFLOW_ROLE=plane bash .claude/hooks/domain-guard.sh >/dev/null 2>&1 \
   && ok "35d hook allows the plane to write the shutdown marker" \
   || bad "35d hook blocked the plane's shutdown marker write"
-# runner exits on the stop marker (reuses the evalwatch task dir)
+# clock exits on the stop marker (reuses the evalwatch task dir)
 touch .history/._watcher_stop
-(cd "$PROJ" && bash "$BIN/runner.sh" >/dev/null 2>&1)
+(cd "$PROJ" && bash "$BIN/clock.sh" >/dev/null 2>&1)
 [ $? -eq 0 ] && grep -q 'stop marker present' .history/_runner.log \
-  && ok "35e runner exits on the stop marker" \
-  || bad "35e runner did not exit on the stop marker"
-# runner exits on the stop marker (no tick, no scans, no state dir)
+  && ok "35e clock exits on the stop marker" \
+  || bad "35e clock did not exit on the stop marker"
+# clock exits on the stop marker (no tick, no scans, no state dir)
 rm -rf .history/._runner_state
-(cd "$PROJ" && bash "$BIN/runner.sh" --stale-now --relays-now >/dev/null 2>&1)
+(cd "$PROJ" && bash "$BIN/clock.sh" --stale-now --relays-now >/dev/null 2>&1)
 [ $? -eq 0 ] && [ ! -d .history/._runner_state ] \
-  && ok "35f runner exits on the stop marker (no scans, no state dir)" \
-  || bad "35f runner did not exit cleanly on the stop marker"
+  && ok "35f clock exits on the stop marker (no scans, no state dir)" \
+  || bad "35f clock did not exit cleanly on the stop marker"
 rm -f .history/._watcher_stop
 # worker release flow on the shutdown signal (fixture task dir)
 mkdir -p .history/2026-11-11-evalshutdown
@@ -551,15 +560,15 @@ grep -q 'session end — shutdown' .history/2026-11-11-evalshutdown/worklog.md \
   || bad "35h shutdown release is missing checkpoint, session-end log, or inbox row"
 
 # 36: scoper (v6.2) — skill, commands, template, §0 pointers, hook domain
-[ -f .agent/skills/requirements-grill/SKILL.md ] && [ -f .claude/skills/requirements-grill/SKILL.md ] \
-  && grep -q 'grill-me' .agent/skills/requirements-grill/SKILL.md \
-  && grep -q 'Phase 0' .agent/skills/requirements-grill/SKILL.md \
+[ -f  .workflow-agent/skills/requirements-grill/SKILL.md ] && [ -f .claude/skills/requirements-grill/SKILL.md ] \
+  && grep -q 'grill-me'  .workflow-agent/skills/requirements-grill/SKILL.md \
+  && grep -q 'Phase 0'  .workflow-agent/skills/requirements-grill/SKILL.md \
   && ok "36 scoper skill present in the package and mapped to .claude/" \
   || bad "36 scoper skill missing from the package or the install"
-[ -f .agent/commands/grill.md ] && [ -f .claude/commands/grill.md ] \
-  && [ -f .agent/commands/helper.md ] && [ -f .claude/commands/helper.md ] \
-  && grep -q 'declare-role.sh scoper' .agent/commands/grill.md \
-  && grep -q 'declare-role.sh helper' .agent/commands/helper.md \
+[ -f  .workflow-agent/commands/grill.md ] && [ -f .claude/commands/grill.md ] \
+  && [ -f  .workflow-agent/commands/helper.md ] && [ -f .claude/commands/helper.md ] \
+  && grep -q 'declare-role.sh scoper'  .workflow-agent/commands/grill.md \
+  && grep -q 'declare-role.sh helper'  .workflow-agent/commands/helper.md \
   && ok "36b grill + helper commands present in the package and mapped to .claude/" \
   || bad "36b grill/helper commands missing from the package or the install"
 [ -f .history/_templates/intake.template.md ] && [ -d .history/_pending ] \
@@ -578,6 +587,22 @@ printf '{"tool_name":"Edit","tool_input":{"file_path":"%s/.history/TASK_LIST.md"
   | WORKFLOW_ROLE=scoper bash .claude/hooks/domain-guard.sh >/dev/null 2>&1 \
   && bad "36f hook allowed a scoper write to TASK_LIST.md" \
   || ok "36f hook denies a scoper write outside _pending/"
+printf '{"tool_name":"Edit","tool_input":{"file_path":"%s/.history/_shared/plan-backlog-2026-11-28.md"},"cwd":"%s"}' "$PROJ" "$PROJ" \
+  | WORKFLOW_ROLE=scoper bash .claude/hooks/domain-guard.sh >/dev/null 2>&1 \
+  && ok "36g hook allows a scoper write to _shared/ (its queue list, v6.6.1 §53/6)" \
+  || bad "36g hook blocked a scoper write to _shared/"
+# 36h: 0.scratch/ is writable by EVERY role for reports (v6.6.1 §53/4) —
+# the carve-out sits before the role branches, so a plane (which may
+# otherwise write only under .history/) and a scoper (only _pending/ +
+# _shared/) both get it.
+printf '{"tool_name":"Edit","tool_input":{"file_path":"%s/0.scratch/plane-report.md"},"cwd":"%s"}' "$PROJ" "$PROJ" \
+  | WORKFLOW_ROLE=plane bash .claude/hooks/domain-guard.sh >/dev/null 2>&1 \
+  && ok "36h hook allows a plane write to 0.scratch/ (report, v6.6.1 §53/4)" \
+  || bad "36h hook blocked a plane write to 0.scratch/"
+printf '{"tool_name":"Edit","tool_input":{"file_path":"%s/0.scratch/scoper-note.md"},"cwd":"%s"}' "$PROJ" "$PROJ" \
+  | WORKFLOW_ROLE=scoper bash .claude/hooks/domain-guard.sh >/dev/null 2>&1 \
+  && ok "36h hook allows a scoper write to 0.scratch/ (report, v6.6.1 §53/4)" \
+  || bad "36h hook blocked a scoper write to 0.scratch/"
 
 # 37: helper role (v6.2) — allowlist allow/deny against the installed copy
 hprobe() { # hprobe <file-path> <role> — hook exit code (0 allow, 2 deny)
@@ -626,6 +651,18 @@ WORKFLOW_ROOT="$PROJ" DECLARE_ROLE_PID="$regpid" bash "$BIN/declare-role.sh" wor
   && grep -qx 'slug=2026-11-11-evalreg' ".history/_sessions/$regpid" \
   && ok "38b declare-role.sh writes role=worker slug=2026-11-11-evalreg for the injected pid (v6.5: the resolved full slug is registered)" \
   || bad "38b declare-role.sh did not write the registry entry"
+# 38f/38g: role-change block (v6.6.1 §53/5) — same role re-declared
+# is idempotent, a DIFFERENT role is refused and the entry is unchanged.
+WORKFLOW_ROOT="$PROJ" DECLARE_ROLE_PID="$regpid" bash "$BIN/declare-role.sh" worker evalreg >/dev/null 2>&1; _rc=$?
+[ "$_rc" -eq 0 ] \
+  && grep -qx 'role=worker' ".history/_sessions/$regpid" \
+  && ok "38f declare-role.sh re-declaring the same role is idempotent" \
+  || bad "38f declare-role.sh refused a same-role re-declaration"
+WORKFLOW_ROOT="$PROJ" DECLARE_ROLE_PID="$regpid" bash "$BIN/declare-role.sh" plane >/dev/null 2>&1; _rc=$?
+[ "$_rc" -ne 0 ] \
+  && grep -qx 'role=worker' ".history/_sessions/$regpid" \
+  && ok "38g declare-role.sh refuses a different role once one is registered (v6.6.1 §53/5)" \
+  || bad "38g declare-role.sh allowed a role change"
 reghook() { # reghook <pid> <file> <cwd> — hook exit code with HOOK_AGENT_PID, no role env vars
   printf '{"tool_name":"Edit","tool_input":{"file_path":"%s"},"cwd":"%s"}' "$2" "$3" \
     | env -u WORKFLOW_ROLE -u WORKFLOW_SLUG -u WF_ROLE -u WF_SLUG WORKFLOW_ROOT="$PROJ" HOOK_AGENT_PID="$1" bash .claude/hooks/domain-guard.sh >/dev/null 2>&1; echo $?
@@ -685,7 +722,7 @@ bash "$BIN/board.sh" >/dev/null 2>&1
 # parse (helper report 2026-11-29); init.ps1 hard-fails its floor check
 # on one and selftest.ps1 gates it. Static here — no PowerShell host.
 bom_bad=""
-for _f in .history/_bin/windows/*.ps1 .agent/hooks/domain-guard.ps1 run-server-matrix.ps1; do
+for _f in .history/_bin/windows/*.ps1  .workflow-agent/hooks/domain-guard.ps1 run-server-matrix.ps1; do
   [ -f "$_f" ] || continue
   _h=$(head -c 3 "$_f" | od -An -tx1 | tr -d ' \n')
   [ "$_h" = "efbbbf" ] || bom_bad="$bom_bad $_f"
@@ -699,12 +736,12 @@ done
 # with an S4U principal (no window, no stored password); -WindowStyle
 # Hidden alone does not prevent the console flash (helper report
 # 2026-11-29). Static here — no Task Scheduler on the build machine.
-grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' .history/_bin/windows/runner.ps1 \
-  && grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' .history/_bin/windows/plane-poll.ps1 \
-  && grep -q '\-Principal \$principal' .history/_bin/windows/runner.ps1 \
-  && grep -q '\-Principal \$principal' .history/_bin/windows/plane-poll.ps1 \
-  && ok "42 runner + poll installers register with an S4U principal" \
-  || bad "42 S4U principal missing from runner.ps1 or plane-poll.ps1 -Install"
+grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' .history/_bin/windows/clock.ps1 \
+  && grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' .history/_bin/windows/watcher.ps1 \
+  && grep -q '\-Principal \$principal' .history/_bin/windows/clock.ps1 \
+  && grep -q '\-Principal \$principal' .history/_bin/windows/watcher.ps1 \
+  && ok "42 clock + watcher installers register with an S4U principal" \
+  || bad "42 S4U principal missing from clock.ps1 or watcher.ps1 -Install"
 
 # 43: shutdown.ps1 (v6.6.2) — Windows mirror of shutdown.sh: role check,
 # stop marker, scheduled-job uninstall, lock release. Static here.
@@ -712,8 +749,8 @@ grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLe
   && grep -q 'declare-role.ps1.*-Discover' .history/_bin/windows/shutdown.ps1 \
   && grep -q '\._watcher_stop' .history/_bin/windows/shutdown.ps1 \
   && grep -q 'lock.ps1.*release' .history/_bin/windows/shutdown.ps1 \
-  && grep -q 'runner.ps1.*-Uninstall' .history/_bin/windows/shutdown.ps1 \
-  && grep -q 'plane-poll.ps1.*-Uninstall' .history/_bin/windows/shutdown.ps1 \
+  && grep -q 'clock.ps1.*-Uninstall' .history/_bin/windows/shutdown.ps1 \
+  && grep -q 'watcher.ps1.*-Uninstall' .history/_bin/windows/shutdown.ps1 \
   && ok "43 shutdown.ps1 exists with role check, stop marker, job uninstalls, lock release" \
   || bad "43 shutdown.ps1 missing or incomplete"
 
@@ -744,10 +781,10 @@ grep -q 'CODEX_THREAD_ID' .history/_bin/windows/declare-role.ps1 \
 # 46: session fallback — domain-guard.ps1 (v6.6.4). The guard parses
 # session_id from the stdin payload and reads the session file after the
 # pid file; the pid file wins when both exist. Static here.
-grep -q '\$payload.session_id' .agent/hooks/domain-guard.ps1 \
-  && grep -q 'session-\$SessionKey' .agent/hooks/domain-guard.ps1 \
-  && grep -q 'Read-RoleFile' .agent/hooks/domain-guard.ps1 \
-  && grep -q 'The pid file wins' .agent/hooks/domain-guard.ps1 \
+grep -q '\$payload.session_id'  .workflow-agent/hooks/domain-guard.ps1 \
+  && grep -q 'session-\$SessionKey'  .workflow-agent/hooks/domain-guard.ps1 \
+  && grep -q 'Read-RoleFile'  .workflow-agent/hooks/domain-guard.ps1 \
+  && grep -q 'The pid file wins'  .workflow-agent/hooks/domain-guard.ps1 \
   && ok "46 domain-guard.ps1 reads the session file after the pid file" \
   || bad "46 domain-guard.ps1 session fallback missing"
 
@@ -755,10 +792,10 @@ grep -q '\$payload.session_id' .agent/hooks/domain-guard.ps1 \
 # the session file; a session with no declaration still resolves as plane
 # (cwd derivation, last resort) and HOOK_AGENT_PID still overrides.
 # Static here.
-grep -q 'session-\$SessionKey' .agent/hooks/domain-guard.ps1 \
-  && grep -q 'registry files are per-session' .agent/hooks/domain-guard.ps1 \
-  && grep -q "else { \$Role = 'plane' }" .agent/hooks/domain-guard.ps1 \
-  && grep -q 'HOOK_AGENT_PID' .agent/hooks/domain-guard.ps1 \
+grep -q 'session-\$SessionKey'  .workflow-agent/hooks/domain-guard.ps1 \
+  && grep -q 'registry files are per-session'  .workflow-agent/hooks/domain-guard.ps1 \
+  && grep -q "else { \$Role = 'plane' }"  .workflow-agent/hooks/domain-guard.ps1 \
+  && grep -q 'HOOK_AGENT_PID'  .workflow-agent/hooks/domain-guard.ps1 \
   && ok "47 guard carve-out covers the session file; plane fallback + HOOK_AGENT_PID override intact" \
   || bad "47 guard session carve-out or plane fallback missing"
 

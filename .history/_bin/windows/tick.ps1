@@ -28,7 +28,7 @@ $LockStale = if ($env:LOCK_STALE) { [int]$env:LOCK_STALE } else { 3600 }
 #   otherwise -> IDLE_CAP (30 min)
 # Transitions only: the POLL-RATE line prints on rate CHANGE, so unchanged
 # cadence stays a silent no-op (empty output = nothing to do).
-$BackoffAfter = if ($env:BACKOFF_AFTER) { [int]$env:BACKOFF_AFTER } else { 10 }
+$BackoffAfter = if ($env:BACKOFF_AFTER) { [int]$env:BACKOFF_AFTER } else { 3 }
 $HotRate      = if ($env:HOT_RATE)       { [int]$env:HOT_RATE }       else { 3 }
 $WatchRate    = if ($env:WATCH_RATE)     { [int]$env:WATCH_RATE }     else { 10 }
 $IdleCap      = if ($env:IDLE_CAP)       { [int]$env:IDLE_CAP }       else { 30 }
@@ -58,7 +58,7 @@ if ($Plane) {
     exit 1
   }
   # v6.6.2: only a live plane session refreshes the lock. A scheduled
-  # cycle (runner/poll) runs with no plane session — if it refreshed,
+  # cycle (clock/poll) runs with no plane session — if it refreshed,
   # the lock would never age out and the next boot would be refused
   # with "lock age <= 3600s but pid dead — escalate to human" (helper
   # report 2026-11-29). The live plane refreshes explicitly via

@@ -6,8 +6,12 @@
 # Exit 0 = all gates demonstrated; nonzero = a gate could NOT be shown to
 # fail (or pass) — treat as a broken gate, not a broken fixture.
 # Usage: selftest.sh
-# agent config dir: .agent pre-adoption, .claude post-adoption (harness-dependent)
-AGENT_DIR="$([ -d .agent ] && printf .agent || printf .claude)"
+# agent config dir: .workflow-agent in the package, .agent/.claude on a live install (harness-dependent)
+if [ -d .workflow-agent ]; then AGENT_DIR=.workflow-agent; elif [ -d .agent ]; then AGENT_DIR=.agent; else AGENT_DIR=.claude; fi
+# Codex mirror dir: .workflow-agents in the package, .agents on a live install
+if [ -d .workflow-agents ]; then AGENTS_DIR=.workflow-agents; else AGENTS_DIR=.agents; fi
+# Codex registration dir: .workflow-codex in the package, .codex on a live install
+if [ -d .workflow-codex ]; then CODEX_DIR=.workflow-codex; else CODEX_DIR=.codex; fi
 
 set -u
 cd "$(dirname "$0")/../../.." || exit 1
@@ -270,7 +274,7 @@ wt="$hr/.worktree/demo"
 # out of the prose AND out of the hook. If either side drops or renames a
 # prefix, the two disagree and the gate fails.
 _domain_ok=1
-for _p in 'docs/workflow/' '.history/_bin/' '.history/_templates/' '.agent/' '.claude/' '.agents/' '.codex/' '0.scratch/' 'MEMORY.md' 'project_*.md' '*.local.json'; do
+for _p in 'docs/workflow/' '.history/_bin/' '.history/_templates/' '.workflow-agent/' '.agent/' '.claude/' '.workflow-agents/' '.agents/' '.workflow-codex/' '.codex/' '0.scratch/' 'MEMORY.md' 'project_*.md' '*.local.json'; do
   grep -qF "$_p" "$AGENT_DIR/commands/helper.md" \
     || { _domain_ok=0; echo "  (prose missing: $_p)"; }
   grep -qF "$_p" "$AGENT_DIR/hooks/domain-guard.sh" \
@@ -278,7 +282,7 @@ for _p in 'docs/workflow/' '.history/_bin/' '.history/_templates/' '.agent/' '.c
 done
 # The guard files + the project config must appear in the prose's
 # Never-edit list (they are denied, not allowed).
-for _d in '.agent/settings.json' '.claude/settings.json' '.codex/hooks.json' '.agent/hooks/' '.claude/hooks/' 'CLAUDE.md' 'api-config.env'; do
+for _d in '.workflow-agent/settings.json' '.agent/settings.json' '.claude/settings.json' '.workflow-codex/hooks.json' '.codex/hooks.json' '.workflow-agent/hooks/' '.agent/hooks/' '.claude/hooks/' 'api-config.env'; do
   grep -qF "$_d" "$AGENT_DIR/commands/helper.md" \
     || { _domain_ok=0; echo "  (prose never-edit missing: $_d)"; }
 done
@@ -288,10 +292,10 @@ done
 [ "$(hook helper "" "$(j_read "$hr/docs/workflow/control-plane-pm.md" "$hr")")" = 0 ] \
   && ok "hook allows a helper to READ the plan (reads are unrestricted)" \
   || bad "hook blocked a helper read — reads must stay open for debugging"
-[ "$(hook helper "" "$(j_bash "$hr/.history/_bin/mac/server.sh demo stop" "$hr")")" = 2 ] \
+[ "$(hook helper "" "$(j_bash "$hr/.history/_bin/linux/server.sh demo stop" "$hr")")" = 2 ] \
   && ok "hook denies a helper stopping a server (lifecycle is the plane's)" \
   || bad "hook allowed a helper to stop a server"
-[ "$(hook scoper "" "$(j_bash "$hr/.history/_bin/mac/server.sh demo stop" "$hr")")" = 2 ] \
+[ "$(hook scoper "" "$(j_bash "$hr/.history/_bin/linux/server.sh demo stop" "$hr")")" = 2 ] \
   && ok "hook denies a scoper stopping a server" \
   || bad "hook allowed a scoper to stop a server"
 
@@ -423,7 +427,7 @@ cp -r "$bin" "$broot/.history/_bin/linux"; cp -r .history/_templates/* "$broot/.
 printf '### demo\n' > "$broot/.history/TASK_LIST.md"; touch "$broot/.history/SHUTDOWN.md" "$broot/.history/._watcher_stop"
 printf '%s\n' '| # | Worker | Host:Pid | Launched-by | Phase | Method | Commitment | Write domain | Resource tokens | Claimed-at | Status | Granted-at | Notes |' '|---|---|---|---|---|---|---|---|---|---|---|---|---|' '| 1 | w1 | h:1 | human | impl | - | - | wt | - | t | EXECUTING | t | - |' > "$broot/.history/2026-11-11-demo/workers.md"
 printf 'state: BLOCKED qa\n' > "$broot/.history/2026-11-11-demo/worklog.md"
-bout=$("$fakebin/claude" env WORKFLOW_ROOT="$broot" RUNNER_DISABLE=1 bash "$broot/.history/_bin/linux/boot.sh" "$broot" 2>&1)
+bout=$("$fakebin/claude" env WORKFLOW_ROOT="$broot" CLOCK_DISABLE=1 bash "$broot/.history/_bin/linux/boot.sh" "$broot" 2>&1)
 printf '%s' "$bout" | grep -q "lock taken" && [ ! -e "$broot/.history/SHUTDOWN.md" ] && [ ! -e "$broot/.history/._watcher_stop" ] \
   && printf '%s' "$bout" | grep -q "EXECUTING" && printf '%s' "$bout" | grep -q "NEEDS-YOU" \
   && ok "boot.sh declares plane, takes the lock, clears spent markers and sweeps live claims in one call" \
@@ -451,7 +455,7 @@ echo "== workflow-init (v6): fresh init, re-run, non-git abort"
 iprobe="$work/init-probe"
 mkdir -p "$iprobe/.history/_templates" "$iprobe/.history/_bin"
 cp -r docs "$AGENT_DIR" "$iprobe/"
-[ "$AGENT_DIR" = ".agent" ] || mv "$iprobe/$AGENT_DIR" "$iprobe/.agent"
+[ "$AGENT_DIR" = ".workflow-agent" ] || mv "$iprobe/$AGENT_DIR" "$iprobe/.workflow-agent"
 cp -r .history/_templates/* "$iprobe/.history/_templates/"
 cp -r .history/_bin/linux "$iprobe/.history/_bin/linux"
 git init -q "$iprobe"
@@ -482,7 +486,7 @@ grep -qxF '.history/*' "$iprobe/.gitignore" && grep -qxF '!.history/_shared/' "$
   || bad "init is missing the intake template"
 [ -x "$iprobe/.history/_bin/linux/tick.sh" ] && [ -x "$iprobe/.history/_bin/linux/merge-index.sh" ] && [ -x "$iprobe/.claude/hooks/domain-guard.sh" ] \
   && ok "init makes platform scripts + hook executable (fresh extracts ship 644)" \
-  || bad "init left scripts non-executable — status.sh/runner.sh call siblings directly"
+  || bad "init left scripts non-executable — status.sh/clock.sh call siblings directly"
 grep -q 'workflow-pointer: v6' "$iprobe/CLAUDE.md" 2>/dev/null \
   && ok "init installs the spec-pointer block" \
   || bad "init installed no pointer block"
@@ -531,7 +535,7 @@ grep -qE 'Authorization:[[:space:]]*Bearer[[:space:]]+[A-Za-z0-9._-]{8,}|eyJ[A-Z
 mprobe="$work/mig-probe"
 mkdir -p "$mprobe/.history/_templates" "$mprobe/.history/_bin"
 cp -r docs "$AGENT_DIR" "$mprobe/"
-[ "$AGENT_DIR" = ".agent" ] || mv "$mprobe/$AGENT_DIR" "$mprobe/.agent"
+[ "$AGENT_DIR" = ".workflow-agent" ] || mv "$mprobe/$AGENT_DIR" "$mprobe/.workflow-agent"
 cp -r .history/_templates/* "$mprobe/.history/_templates/"
 cp -r .history/_bin/linux "$mprobe/.history/_bin/linux"
 git init -q "$mprobe"
@@ -802,7 +806,7 @@ rm -f "$stask/server.sh"
 ocprobe="$work/oldcfg-probe"
 mkdir -p "$ocprobe/.history/_templates" "$ocprobe/.history/_bin"
 cp -r docs "$AGENT_DIR" "$ocprobe/"
-[ "$AGENT_DIR" = ".agent" ] || mv "$ocprobe/$AGENT_DIR" "$ocprobe/.agent"
+[ "$AGENT_DIR" = ".workflow-agent" ] || mv "$ocprobe/$AGENT_DIR" "$ocprobe/.workflow-agent"
 cp -r .history/_templates/* "$ocprobe/.history/_templates/"
 cp -r .history/_bin/linux "$ocprobe/.history/_bin/linux"
 git init -q "$ocprobe"
@@ -813,9 +817,9 @@ bash "$ocprobe/.history/_bin/linux/init.sh" "$ocprobe" 2>&1 | grep -q 'has no MT
   || bad "init did not flag the missing server keys"
 srv_cleanup
 
-echo "== runner (v6.5): one cycle, diff-gated wake, overdue check"
+echo "== clock (v6.5): one cycle, diff-gated wake, overdue check"
 # fixture: a minimal project with a lock held and one task worklog.
-# The runner runs one cycle and exits — no inotifywait, no --test-mode.
+# The clock runs one cycle and exits — no inotifywait, no --test-mode.
 wroot="$work/watch-root"
 mkdir -p "$wroot/.history/2026-11-11-demo" "$wroot/.worktree/demo" "$wroot/.history/_bin"
 cp -r .history/_bin/linux "$wroot/.history/_bin/linux"
@@ -828,55 +832,55 @@ printf '%s\n' \
   > "$wroot/.history/2026-11-11-demo/workers.md"
 bash "$wroot/.history/_bin/linux/lock.sh" take >/dev/null 2>&1
 bash "$wroot/.history/_bin/linux/tick.sh" --plane --diff >/dev/null 2>&1 # baseline snapshot
-runner_run() { # runner_run — one cycle in the fixture
-  (cd "$wroot" && bash .history/_bin/linux/runner.sh >/dev/null 2>&1)
+clock_run() { # clock_run — one cycle in the fixture
+  (cd "$wroot" && bash .history/_bin/linux/clock.sh >/dev/null 2>&1)
 }
-runner_run
+clock_run
 grep -q 'empty diff — no wake' "$wroot/.history/_runner.log" \
-  && ok "runner stays silent on an empty diff" \
-  || bad "runner woke (or crashed) on an empty diff"
+  && ok "clock stays silent on an empty diff" \
+  || bad "clock woke (or crashed) on an empty diff"
 printf '2026-11-11 10:05 — progress note\n' >> "$wroot/.history/2026-11-11-demo/worklog.md"
-runner_run
+clock_run
 grep -q 'non-empty diff' "$wroot/.history/_runner.log" \
-  && ok "runner notices a non-empty diff" \
-  || bad "runner missed a non-empty diff"
+  && ok "clock notices a non-empty diff" \
+  || bad "clock missed a non-empty diff"
 grep -q 'no push wake for plane (harness=unknown) — notice stays in _runner-notices.md' "$wroot/.history/_runner.log" \
-  && ok "runner falls back to the notice file when no push wake is available" \
-  || bad "runner woke (or logged no fallback) without a push wake"
-# track G: runner regenerates the static board after a non-empty diff.
+  && ok "clock falls back to the notice file when no push wake is available" \
+  || bad "clock woke (or logged no fallback) without a push wake"
+# track G: clock regenerates the static board after a non-empty diff.
 printf 'SENTINEL-OLD-BOARD\n' > "$wroot/.history/board.html"
 printf '2026-11-11 10:12 — progress note\n' >> "$wroot/.history/2026-11-11-demo/worklog.md"
-runner_run
+clock_run
 grep -q 'board regenerated' "$wroot/.history/_runner.log" \
   && ! grep -q 'SENTINEL-OLD-BOARD' "$wroot/.history/board.html" \
-  && ok "runner regenerates board.html after a non-empty diff" \
-  || bad "runner did not regenerate board.html"
+  && ok "clock regenerates board.html after a non-empty diff" \
+  || bad "clock did not regenerate board.html"
 # ...and a board.html-only change must not start a new cycle (board.html is
 # outside tick's diff — a regen cannot self-trigger).
 printf '<!-- board-only touch -->\n' >> "$wroot/.history/board.html"
 cp "$wroot/.history/board.html" "$work/board-after-regen.html"
-runner_run
+clock_run
 tail -5 "$wroot/.history/_runner.log" | grep -q 'empty diff — no wake' \
   && cmp -s "$wroot/.history/board.html" "$work/board-after-regen.html" \
   && ok "board.html-only change: empty diff, no regen, no wake loop" \
-  || bad "board.html write re-triggered the runner"
+  || bad "board.html write re-triggered the clock"
 # overdue check (v6.5 §8.3): a WAITING row older than STALE_AFTER wakes the
 # plane with the oldest item first — this is what surfaces a dead
 # plan-review sub-agent (no verdict, row ages).
 past_epoch=$(( $(date +%s) - 120 ))
 past_hm="$(date -u -d "@$past_epoch" '+%H:%M' 2>/dev/null || date -u -r "$past_epoch" '+%H:%M')"
 printf -- '- state: WAITING kind:pre-test-review clearer:plane since:%s\n' "$past_hm" >> "$wroot/.history/2026-11-11-demo/worklog.md"
-STALE_AFTER=0 runner_run
+STALE_AFTER=0 clock_run
 # tail -15, not -5: the lines logged after the overdue check vary (harness
 # wake, stale/relay scans when due), and a tight window flakes when the
 # scan logs land after it. The cycle logs ~10 lines, so 15 still scopes
 # the check to this cycle (the stale row was only just appended).
 tail -15 "$wroot/.history/_runner.log" | grep -q 'overdue check: 1 overdue — oldest: 2026-11-11-demo WAITING kind:pre-test-review' \
-  && ok "runner overdue check flags a WAITING row older than STALE_AFTER" \
-  || bad "runner overdue check missed the stale WAITING row"
+  && ok "clock overdue check flags a WAITING row older than STALE_AFTER" \
+  || bad "clock overdue check missed the stale WAITING row"
 
 
-echo "== worker wake, Phase 2 (v6.5 runner): inbox change + waiting worker only"
+echo "== worker wake, Phase 2 (v6.5 clock): inbox change + waiting worker only"
 wwroot="$work/wwatch-root"
 mkdir -p "$wwroot/.history/_bin" "$wwroot/.worktree/alpha" "$wwroot/.worktree/beta"
 cp -r .history/_bin/linux "$wwroot/.history/_bin/linux"
@@ -896,8 +900,8 @@ mkww alpha WAITING
 mkww beta ACTIVE
 bash "$wwroot/.history/_bin/linux/lock.sh" take >/dev/null 2>&1
 bash "$wwroot/.history/_bin/linux/tick.sh" --plane --diff >/dev/null 2>&1 # baseline snapshot
-wwatch_run() { # wwatch_run — one runner cycle (inbox changes are found by the cycle's snapshot scan)
-  (cd "$wwroot" && bash .history/_bin/linux/runner.sh >/dev/null 2>&1)
+wwatch_run() { # wwatch_run — one clock cycle (inbox changes are found by the cycle's snapshot scan)
+  (cd "$wwroot" && bash .history/_bin/linux/clock.sh >/dev/null 2>&1)
 }
 wwatch_run
 grep -q 'woke worker' "$wwroot/.history/_runner.log" 2>/dev/null \
@@ -925,24 +929,34 @@ grep -q 'no push wake for worker 2026-11-11-gamma (harness=unknown) — notice s
   && ok "waiting worker with no push wake stays on polling, no crash" \
   || bad "waiting worker was woken or the watcher crashed"
 
-echo "== runner: one cycle and exits, install/uninstall (v6.5)"
-# no long-running process: the runner runs one cycle and exits; the
+echo "== clock: one cycle and exits, install/uninstall (v6.5)"
+# no long-running process: the clock runs one cycle and exits; the
 # scheduler (cron / Task Scheduler, every 3 min) is the loop.
-rroot="$work/runner-root"
+rroot="$work/clock-root"
 mkdir -p "$rroot/.history/_bin"
 cp -r .history/_bin/linux "$rroot/.history/_bin/linux"
 cp .history/_templates/TASK_LIST.template.md "$rroot/.history/TASK_LIST.md"
 chmod +x "$rroot/.history/_bin/linux/"*.sh # installed state (fresh extracts ship 644)
 (cd "$rroot" && bash .history/_bin/linux/lock.sh take >/dev/null 2>&1)
-(cd "$rroot" && bash .history/_bin/linux/runner.sh >/dev/null 2>&1)
+(cd "$rroot" && bash .history/_bin/linux/clock.sh >/dev/null 2>&1)
 [ $? -eq 0 ] \
-  && ok "runner runs one cycle and exits 0" \
-  || bad "runner did not exit cleanly"
+  && ok "clock runs one cycle and exits 0" \
+  || bad "clock did not exit cleanly"
 [ -d "$rroot/.history/._runner_state" ] \
-  && ok "runner wrote its state dir" \
-  || bad "runner wrote no state dir"
-# no /proc on mac: the leak check (pgrep + readlink /proc/<pid>/cwd) is
-# linux-only — the runner still runs one cycle and exits (asserted above).
+  && ok "clock wrote its state dir" \
+  || bad "clock wrote no state dir"
+# 11-18 fix: no clock (or its subshell) may outlive the fixture — the leak
+# was orphaned subshells on deleted fixture cwds.
+sleep 0.5 # let the cycle's processes finish
+leak=0
+rroot_abs="$(pwd -P)/$work/clock-root" # readlink returns absolute cwds; $rroot is relative
+for _p in $(pgrep -f 'clock\.sh' 2>/dev/null); do
+  _c=$(readlink "/proc/$_p/cwd" 2>/dev/null || true)
+  case "$_c" in "$rroot_abs"*) leak=1 ;; esac
+done
+[ "$leak" = 0 ] \
+  && ok "no clock processes leak from the fixture" \
+  || bad "clock processes leaked (cwd under $rroot)"
 # install/uninstall: marker-tagged crontab entry, idempotent (fake crontab).
 mkdir -p "$work/fakebin4"
 cat > "$work/fakebin4/crontab" <<'FAKECRON'
@@ -959,92 +973,93 @@ chmod +x "$work/fakebin4/crontab"
 fakebin4_abs="$PWD/$work/fakebin4"
 export FAKE_CRONTAB_FILE="$PWD/$work/fake-crontab"
 rm -f "$FAKE_CRONTAB_FILE"
-(cd "$rroot" && PATH="$fakebin4_abs:$PATH" bash .history/_bin/linux/runner.sh install >/dev/null 2>&1)
-grep -q "workflow-runner $rroot_abs" "$FAKE_CRONTAB_FILE" \
-  && ok "runner install registers the marker-tagged cron job" \
-  || bad "runner install did not register the cron job"
-(cd "$rroot" && PATH="$fakebin4_abs:$PATH" bash .history/_bin/linux/runner.sh install >/dev/null 2>&1)
-[ "$(grep -c 'workflow-runner' "$FAKE_CRONTAB_FILE")" -eq 1 ] \
-  && ok "runner install is idempotent" \
-  || bad "runner install duplicated the cron entry"
-(cd "$rroot" && PATH="$fakebin4_abs:$PATH" bash .history/_bin/linux/runner.sh uninstall >/dev/null 2>&1)
-! grep -q 'workflow-runner' "$FAKE_CRONTAB_FILE" \
-  && ok "runner uninstall removes the cron job" \
-  || bad "runner uninstall left the cron entry"
+(cd "$rroot" && PATH="$fakebin4_abs:$PATH" bash .history/_bin/linux/clock.sh install >/dev/null 2>&1)
+grep -q "workflow-clock $rroot_abs" "$FAKE_CRONTAB_FILE" \
+  && ok "clock install registers the marker-tagged cron job" \
+  || bad "clock install did not register the cron job"
+(cd "$rroot" && PATH="$fakebin4_abs:$PATH" bash .history/_bin/linux/clock.sh install >/dev/null 2>&1)
+[ "$(grep -c 'workflow-clock' "$FAKE_CRONTAB_FILE")" -eq 1 ] \
+  && ok "clock install is idempotent" \
+  || bad "clock install duplicated the cron entry"
+(cd "$rroot" && PATH="$fakebin4_abs:$PATH" bash .history/_bin/linux/clock.sh uninstall >/dev/null 2>&1)
+! grep -q 'workflow-clock' "$FAKE_CRONTAB_FILE" \
+  && ok "clock uninstall removes the cron job" \
+  || bad "clock uninstall left the cron entry"
 unset FAKE_CRONTAB_FILE
 
-echo "== plane-poll (v6.6): the GENERAL polling, notice file, harness wake"
-# Static: plane-poll.sh exists, checks the stop marker, writes notices,
-# uses the harness wake, installs at 30 min, never references the watcher.
-[ -f .history/_bin/mac/plane-poll.sh ] \
-  && ok "plane-poll.sh present (the general polling, restored in v6.6)" \
-  || bad "plane-poll.sh missing — the general polling is not installed"
-grep -q '_watcher_stop' .history/_bin/mac/plane-poll.sh \
-  && ok "plane-poll.sh checks the stop marker" \
-  || bad "plane-poll.sh does not check the stop marker"
-grep -q 'notice_add' .history/_bin/mac/plane-poll.sh \
-  && grep -q '_runner-notices.md' .history/_bin/mac/notices.sh \
-  && ok "plane-poll.sh writes notices to the durable notice file" \
-  || bad "plane-poll.sh does not write notices (or notices.sh is missing)"
-grep -q 'harness_wake' .history/_bin/mac/plane-poll.sh \
-  && grep -q 'codex queue' .history/_bin/mac/wake.sh \
-  && ok "plane-poll.sh wakes via the harness adapter (codex queue)" \
-  || bad "plane-poll.sh does not use the harness wake"
-grep -q '\*/30' .history/_bin/mac/plane-poll.sh \
-  && ok "plane-poll.sh installs at 30 min (the general cadence)" \
-  || bad "plane-poll.sh does not install at 30 min"
-! grep -q 'plane-watch' .history/_bin/mac/plane-poll.sh \
-  && ok "plane-poll.sh never references the deleted watcher" \
-  || bad "plane-poll.sh still references plane-watch.sh"
-[ -f .history/_bin/mac/notices.sh ] && grep -q 'notice_add' .history/_bin/mac/notices.sh \
+echo "== watcher (v6.6): the GENERAL polling, notice file, harness wake"
+# Static: watcher.sh exists, checks the stop marker, writes notices,
+# uses the harness wake, installs at 3 min, never references plane-watch.
+[ -f .history/_bin/linux/watcher.sh ] \
+  && ok "watcher.sh present (the general polling, restored in v6.6)" \
+  || bad "watcher.sh missing — the general polling is not installed"
+grep -q '_watcher_stop' .history/_bin/linux/watcher.sh \
+  && ok "watcher.sh checks the stop marker" \
+  || bad "watcher.sh does not check the stop marker"
+grep -q 'notice_add' .history/_bin/linux/watcher.sh \
+  && grep -q '_runner-notices.md' .history/_bin/linux/notices.sh \
+  && ok "watcher.sh writes notices to the durable notice file" \
+  || bad "watcher.sh does not write notices (or notices.sh is missing)"
+grep -q 'harness_wake' .history/_bin/linux/watcher.sh \
+  && grep -q 'codex queue' .history/_bin/linux/wake.sh \
+  && ok "watcher.sh wakes via the harness adapter (codex queue)" \
+  || bad "watcher.sh does not use the harness wake"
+grep -q '\*/3' .history/_bin/linux/watcher.sh \
+  && ok "watcher.sh installs at 3 min (the general cadence)" \
+  || bad "watcher.sh does not install at 3 min"
+! grep -q 'plane-watch' .history/_bin/linux/watcher.sh \
+  && ok "watcher.sh never references the deleted watcher" \
+  || bad "watcher.sh still references plane-watch.sh"
+[ -f .history/_bin/linux/notices.sh ] && grep -q 'notice_add' .history/_bin/linux/notices.sh \
   && ok "notices.sh present with the notice_add helper" \
   || bad "notices.sh missing or lost notice_add"
-grep -q 'harness_wake' .history/_bin/mac/wake.sh && grep -q 'no push wake' .history/_bin/mac/wake.sh \
+grep -q 'harness_wake' .history/_bin/linux/wake.sh && grep -q 'no push wake' .history/_bin/linux/wake.sh \
   && ok "wake.sh carries the harness adapter (codex queue only, notice fallback)" \
   || bad "wake.sh lost harness_wake or the no-push-wake fallback"
-grep -q 'plane-poll.sh.*install' .history/_bin/mac/boot.sh && grep -q '_plane_session' .history/_bin/mac/boot.sh \
-  && ok "boot.sh registers the poll and records the plane session" \
-  || bad "boot.sh does not register the poll / record the session"
-grep -q 'situational' .history/_bin/mac/runner.sh && grep -q 'plane-poll' .history/_bin/mac/runner.sh \
-  && ok "runner.sh is situational (the poll is general, the runner is not the default)" \
-  || bad "runner.sh still presents itself as the default"
-# Functional: run plane-poll.sh in a fixture root — empty diff exits 0 with
+grep -q 'watcher.sh.*install' .history/_bin/linux/boot.sh && grep -q '_plane_session' .history/_bin/linux/boot.sh \
+  && ok "boot.sh registers the watcher and records the plane session" \
+  || bad "boot.sh does not register the watcher / record the session"
+grep -q 'situational' .history/_bin/linux/clock.sh && grep -q 'watcher' .history/_bin/linux/clock.sh \
+  && ok "clock.sh is situational (the watcher is general, the clock is not the default)" \
+  || bad "clock.sh still presents itself as the default"
+# Functional: run watcher.sh in a fixture root — empty diff exits 0 with
 # no notice; a changed task file writes a diff notice to the notice file.
 proot="$work/poll-root"
 mkdir -p "$proot/.history/_bin" "$proot/.history/2026-11-27-poll-task"
 cp -r .history/_bin/linux "$proot/.history/_bin/linux"
 cp .history/_templates/TASK_LIST.template.md "$proot/.history/TASK_LIST.md"
-chmod +x "$proot/.history/_bin/mac/"*.sh
+chmod +x "$proot/.history/_bin/linux/"*.sh
 printf '| # | Worker | Host:Pid | Launched-by | Phase | Method | Commitment | Write domain | Resource tokens | Claimed-at | Status | Granted-at | Notes |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n| 1 | w1 | host:1 | plane | impl | md | c1 | src/** | manual-test | 2026-11-27 10:00 | EXECUTING | 2026-11-27 10:01 | |\n' > "$proot/.history/2026-11-27-poll-task/workers.md"
 printf '2026-11-27 10:00 — worker: executing\n- state: ACTIVE impl\n' > "$proot/.history/2026-11-27-poll-task/worklog.md"
 printf '# inbox\n' > "$proot/.history/2026-11-27-poll-task/inbox.md"
 printf 'brief\n' > "$proot/.history/2026-11-27-poll-task/brief.md"
+(cd "$proot" && bash .history/_bin/linux/lock.sh take >/dev/null 2>&1)
 # First run establishes the snapshots (a new task IS a change, so a notice
 # may be written); clear it, then the second run is the true empty-diff check.
-(cd "$proot" && bash .history/_bin/mac/plane-poll.sh >/dev/null 2>&1)
+(cd "$proot" && bash .history/_bin/linux/watcher.sh >/dev/null 2>&1)
 [ $? -eq 0 ] \
-  && ok "plane-poll.sh runs one cycle and exits 0" \
-  || bad "plane-poll.sh did not exit cleanly"
+  && ok "watcher.sh runs one cycle and exits 0" \
+  || bad "watcher.sh did not exit cleanly"
 rm -f "$proot/.history/_runner-notices.md"
-(cd "$proot" && bash .history/_bin/mac/plane-poll.sh >/dev/null 2>&1)
+(cd "$proot" && bash .history/_bin/linux/watcher.sh >/dev/null 2>&1)
 [ $? -eq 0 ] \
-  && ok "plane-poll.sh exits 0 on a settled fixture" \
-  || bad "plane-poll.sh did not exit cleanly on a settled fixture"
+  && ok "watcher.sh exits 0 on a settled fixture" \
+  || bad "watcher.sh did not exit cleanly on a settled fixture"
 [ ! -f "$proot/.history/_runner-notices.md" ] \
-  && ok "plane-poll.sh writes no notice on an empty diff" \
-  || bad "plane-poll.sh wrote a notice on an empty diff"
+  && ok "watcher.sh writes no notice on an empty diff" \
+  || bad "watcher.sh wrote a notice on an empty diff"
 printf '2026-11-27 10:05 — worker: changed a file\n' >> "$proot/.history/2026-11-27-poll-task/worklog.md"
-(cd "$proot" && bash .history/_bin/mac/plane-poll.sh >/dev/null 2>&1)
+(cd "$proot" && bash .history/_bin/linux/watcher.sh >/dev/null 2>&1)
 [ $? -eq 0 ] \
-  && ok "plane-poll.sh exits 0 on a non-empty diff" \
-  || bad "plane-poll.sh did not exit cleanly on a non-empty diff"
+  && ok "watcher.sh exits 0 on a non-empty diff" \
+  || bad "watcher.sh did not exit cleanly on a non-empty diff"
 grep -q 'kind=diff' "$proot/.history/_runner-notices.md" 2>/dev/null \
   && grep -q 'role=plane' "$proot/.history/_runner-notices.md" 2>/dev/null \
-  && ok "plane-poll.sh wrote a diff notice (role=plane, kind=diff) to the notice file" \
-  || bad "plane-poll.sh did not write the diff notice"
+  && ok "watcher.sh wrote a diff notice (role=plane, kind=diff) to the notice file" \
+  || bad "watcher.sh did not write the diff notice"
 [ -d "$proot/.history/._poll_state" ] \
-  && ok "plane-poll.sh wrote its state dir" \
-  || bad "plane-poll.sh wrote no state dir"
+  && ok "watcher.sh wrote its state dir" \
+  || bad "watcher.sh wrote no state dir"
 
 echo "== phase-done Stop hook (v6 track A): signals only at phase end"
 sroot2="$work/stop-root"
@@ -1279,7 +1294,7 @@ grep -q "filterMsgs('all'" "$bhtml" \
 echo "== board v2: overview, task page, gate forms (v6.4)"
 vroot="$work/board2-root"
 mkdir -p "$vroot/.history/2026-11-21-demo" "$vroot/.history/_bin"
-cp -r .history/_bin/mac "$vroot/.history/_bin/linux"
+cp -r .history/_bin/linux "$vroot/.history/_bin/linux"
 printf '%s\n' '# TASK_LIST' '### 2026-11-21-demo — IN_PROGRESS' \
   '- **Base branch**: `main` (tip abc) · **Agent branch**: `claude/main/demo`' \
   '- **Worktree**: `.worktree/demo` · **Started**: 2026-11-21 09:00 · **Completed**: —' \
@@ -1392,7 +1407,7 @@ grep -v '^[[:space:]]*#' .history/_bin/windows/lock.ps1 | grep -q 'host:pid \$en
 # PowerShell 5.1 reads BOM-less UTF-8 as ANSI and the file fails to parse
 # (helper report 2026-11-29: api.ps1 6 errors, boot.ps1 18, 0 with BOM).
 bom_bad=""
-for _f in .history/_bin/windows/*.ps1 .agent/hooks/domain-guard.ps1 run-server-matrix.ps1; do
+for _f in .history/_bin/windows/*.ps1 $AGENT_DIR/hooks/domain-guard.ps1 run-server-matrix.ps1; do
   [ -f "$_f" ] || continue
   _h=$(head -c 3 "$_f" | od -An -tx1 | tr -d ' \n')
   [ "$_h" = "efbbbf" ] || bom_bad="$bom_bad $_f"
@@ -1413,18 +1428,18 @@ rm -f "$work/bom-fixture.ps1"
 # gating, declare-role -Discover. No PowerShell host here, so these are
 # static greps on the package copy (the Windows eval runs the same
 # checks as scenarios 42-44; the BOM gate is (e) above).
-grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' .history/_bin/windows/runner.ps1 \
-  && grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' .history/_bin/windows/plane-poll.ps1 \
-  && grep -q '\-Principal \$principal' .history/_bin/windows/runner.ps1 \
-  && grep -q '\-Principal \$principal' .history/_bin/windows/plane-poll.ps1 \
-  && ok "runner + poll installers register with an S4U principal (v6.6.2)" \
-  || bad "S4U principal missing from runner.ps1 or plane-poll.ps1 -Install"
+grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' .history/_bin/windows/clock.ps1 \
+  && grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' .history/_bin/windows/watcher.ps1 \
+  && grep -q '\-Principal \$principal' .history/_bin/windows/clock.ps1 \
+  && grep -q '\-Principal \$principal' .history/_bin/windows/watcher.ps1 \
+  && ok "clock + watcher installers register with an S4U principal (v6.6.2)" \
+  || bad "S4U principal missing from clock.ps1 or watcher.ps1 -Install"
 [ -f .history/_bin/windows/shutdown.ps1 ] \
   && grep -q 'declare-role.ps1.*-Discover' .history/_bin/windows/shutdown.ps1 \
   && grep -q '\._watcher_stop' .history/_bin/windows/shutdown.ps1 \
   && grep -q 'lock.ps1.*release' .history/_bin/windows/shutdown.ps1 \
-  && grep -q 'runner.ps1.*-Uninstall' .history/_bin/windows/shutdown.ps1 \
-  && grep -q 'plane-poll.ps1.*-Uninstall' .history/_bin/windows/shutdown.ps1 \
+  && grep -q 'clock.ps1.*-Uninstall' .history/_bin/windows/shutdown.ps1 \
+  && grep -q 'watcher.ps1.*-Uninstall' .history/_bin/windows/shutdown.ps1 \
   && ok "shutdown.ps1 exists with role check, stop marker, job uninstalls, lock release (v6.6.2)" \
   || bad "shutdown.ps1 missing or incomplete"
 grep -q '_plane_session' .history/_bin/windows/tick.ps1 \
@@ -1450,16 +1465,16 @@ grep -q 'CODEX_THREAD_ID' .history/_bin/windows/declare-role.ps1 \
   && grep -q 'DECLARE_ROLE_SESSION' .history/_bin/windows/declare-role.ps1 \
   && ok "declare-role.ps1 falls back to a session-<id> registry key when the pid walk fails (v6.6.4)" \
   || bad "declare-role.ps1 session fallback missing"
-grep -q '\$payload.session_id' .agent/hooks/domain-guard.ps1 \
-  && grep -q 'session-\$SessionKey' .agent/hooks/domain-guard.ps1 \
-  && grep -q 'Read-RoleFile' .agent/hooks/domain-guard.ps1 \
-  && grep -q 'The pid file wins' .agent/hooks/domain-guard.ps1 \
+grep -q '\$payload.session_id' $AGENT_DIR/hooks/domain-guard.ps1 \
+  && grep -q 'session-\$SessionKey' $AGENT_DIR/hooks/domain-guard.ps1 \
+  && grep -q 'Read-RoleFile' $AGENT_DIR/hooks/domain-guard.ps1 \
+  && grep -q 'The pid file wins' $AGENT_DIR/hooks/domain-guard.ps1 \
   && ok "domain-guard.ps1 reads the session file after the pid file (v6.6.4)" \
   || bad "domain-guard.ps1 session fallback missing"
-grep -q 'session-\$SessionKey' .agent/hooks/domain-guard.ps1 \
-  && grep -q 'registry files are per-session' .agent/hooks/domain-guard.ps1 \
-  && grep -q "else { \$Role = 'plane' }" .agent/hooks/domain-guard.ps1 \
-  && grep -q 'HOOK_AGENT_PID' .agent/hooks/domain-guard.ps1 \
+grep -q 'session-\$SessionKey' $AGENT_DIR/hooks/domain-guard.ps1 \
+  && grep -q 'registry files are per-session' $AGENT_DIR/hooks/domain-guard.ps1 \
+  && grep -q "else { \$Role = 'plane' }" $AGENT_DIR/hooks/domain-guard.ps1 \
+  && grep -q 'HOOK_AGENT_PID' $AGENT_DIR/hooks/domain-guard.ps1 \
   && ok "guard carve-out covers the session file; plane fallback + HOOK_AGENT_PID override intact (v6.6.4)" \
   || bad "guard session carve-out or plane fallback missing"
 grep -q "grep '\^host:pid '" .history/_bin/linux/lock.sh \
@@ -1532,7 +1547,7 @@ echo "== v6.5 gates: plan template, keys map, slug resolution, tick hard-fail, b
 [ -f docs/workflow/delivery.md ] && grep -q "Delivery checklist" docs/workflow/delivery.md \
   && ok "plane-side delivery checklist present" \
   || bad "delivery.md missing"
-[ -f docs/workflow/core-spec.md ] && [ "$(grep -cE '^[0-9]+\. \*\*' docs/workflow/core-spec.md)" -eq 45 ] \
+[ -f docs/workflow/dev/core-spec.md ] && [ "$(grep -cE '^[0-9]+\. \*\*' docs/workflow/dev/core-spec.md)" -eq 45 ] \
   && ok "core spec carries the 45 items" \
   || bad "core-spec.md missing or does not carry 45 items"
 grep -q "docs/workflow/" "$AGENT_DIR/commands/helper.md" \
@@ -1629,7 +1644,7 @@ grep -q "never dispatch" "$AGENT_DIR/commands/worker.md" \
   && ok "forbid rule stated in worker.md + all three review skills (v6.4.3)" \
   || bad "forbid rule missing from a review skill or worker.md"
 
-echo "== /shutdown (v6.1): plane-only command, marker denied to workers, runner stop"
+echo "== /shutdown (v6.1): plane-only command, marker denied to workers, clock stop"
 [ -f "$AGENT_DIR/commands/shutdown.md" ] \
   && ok "shutdown command present under $AGENT_DIR/commands/" \
   || bad "shutdown command missing from $AGENT_DIR/commands/"
@@ -1649,36 +1664,36 @@ grep -q "shutdown.sh" "$AGENT_DIR/commands/shutdown.md" \
 [ "$(hook plane "" "$(j_edit "$hr/.history/SHUTDOWN.md" "$hr")")" = 0 ] \
   && ok "hook allows the plane to write the shutdown marker" \
   || bad "hook blocked the plane's shutdown marker write"
-# runner exits on the stop marker: the startup check fires before any
-# state write — a stillborn runner leaves no state dir (there is no
-# loop-top check to test: a single-cycle runner has no mid-run).
-swroot="$work/shutdown-runner-root"
+# clock exits on the stop marker: the startup check fires before any
+# state write — a stillborn clock leaves no state dir (there is no
+# loop-top check to test: a single-cycle clock has no mid-run).
+swroot="$work/shutdown-clock-root"
 mkdir -p "$swroot/.history/_bin"
 cp -r .history/_bin/linux "$swroot/.history/_bin/linux"
 touch "$swroot/.history/._watcher_stop"
-(cd "$swroot" && bash .history/_bin/linux/runner.sh >/dev/null 2>&1)
+(cd "$swroot" && bash .history/_bin/linux/clock.sh >/dev/null 2>&1)
 [ $? -eq 0 ] \
-  && ok "runner exits 0 on the stop marker without running tick" \
-  || bad "runner did not exit cleanly on the stop marker"
+  && ok "clock exits 0 on the stop marker without running tick" \
+  || bad "clock did not exit cleanly on the stop marker"
 [ ! -d "$swroot/.history/._runner_state" ] \
-  && ok "runner with the marker runs no scans (no state dir)" \
-  || bad "runner with the marker still ran scans"
-grep -q 'stop marker present — runner not starting' "$swroot/.history/_runner.log" \
-  && ok "runner logs the stop marker at startup" \
-  || bad "runner did not log the stop marker"
-# without the marker, the runner runs tick and fails with no lock.
-sproot="$work/shutdown-runner-root2"
+  && ok "clock with the marker runs no scans (no state dir)" \
+  || bad "clock with the marker still ran scans"
+grep -q 'stop marker present — clock not starting' "$swroot/.history/_runner.log" \
+  && ok "clock logs the stop marker at startup" \
+  || bad "clock did not log the stop marker"
+# without the marker, the clock runs tick and fails with no lock.
+sproot="$work/shutdown-clock-root2"
 mkdir -p "$sproot/.history/_bin"
 cp -r .history/_bin/linux "$sproot/.history/_bin/linux"
-(cd "$sproot" && bash .history/_bin/linux/runner.sh >/dev/null 2>&1)
+(cd "$sproot" && bash .history/_bin/linux/clock.sh >/dev/null 2>&1)
 [ $? -ne 0 ] \
-  && ok "without the marker, runner runs tick and fails with no lock" \
-  || bad "runner passed with no lock — the no-marker baseline is broken"
+  && ok "without the marker, clock runs tick and fails with no lock" \
+  || bad "clock passed with no lock — the no-marker baseline is broken"
 # init re-run delivers a new command file (and never overwrites adopted ones).
 iprobe2="$work/init-probe2"
 mkdir -p "$iprobe2/.history/_templates" "$iprobe2/.history/_bin"
 cp -r docs "$AGENT_DIR" "$iprobe2/"
-[ "$AGENT_DIR" = ".agent" ] || mv "$iprobe2/$AGENT_DIR" "$iprobe2/.agent"
+[ "$AGENT_DIR" = ".workflow-agent" ] || mv "$iprobe2/$AGENT_DIR" "$iprobe2/.workflow-agent"
 cp -r .history/_templates/* "$iprobe2/.history/_templates/"
 cp -r .history/_bin/linux "$iprobe2/.history/_bin/linux"
 git init -q "$iprobe2"
@@ -1770,7 +1785,7 @@ bash "$iprobe2/.history/_bin/linux/init.sh" "$iprobe2" >/dev/null 2>&1
 tpkg="$work/tpl-pkg"
 mkdir -p "$tpkg/.history/_templates" "$tpkg/.history/_bin"
 cp -r docs "$AGENT_DIR" "$tpkg/"
-[ "$AGENT_DIR" = ".agent" ] || mv "$tpkg/$AGENT_DIR" "$tpkg/.agent"
+[ "$AGENT_DIR" = ".workflow-agent" ] || mv "$tpkg/$AGENT_DIR" "$tpkg/.workflow-agent"
 cp -r .history/_templates/* "$tpkg/.history/_templates/"
 cp -r .history/_bin/linux "$tpkg/.history/_bin/linux"
 tlive="$work/tpl-live"
@@ -1788,55 +1803,61 @@ bash "$tpkg/.history/_bin/linux/init.sh" "$tlive" 2>&1 | grep -q 'INIT-ABORTED' 
   || bad "init installed without the intake template — partial copy not caught"
 rm -rf "$work" ".history/relay-gate-selftest"
 
-echo "== Codex .agents/ drift gate (v6.6): .agents/ matches the generation from .agent/"
-# .agents/ is a generated derivative of .agent/ (ADOPT.md §3 step 6), never
-# hand-edited. The gate proves the shipped .agents/ matches the generation:
-# 5 review/init skills byte-identical; 6 trigger skills from .agent/commands/
-# with disable-model-invocation: true; the plane skill has no command source
+echo "== Codex mirror drift gate: the Codex mirror matches the generation from the agent dir"
+# The Codex mirror ($AGENTS_DIR) is a generated derivative of the agent dir
+# ($AGENT_DIR) (ADOPT.md §3 step 6), never hand-edited. The gate proves the
+# shipped mirror matches the generation: 5 review/init skills
+# byte-identical; 6 trigger skills from $AGENT_DIR/commands/ with
+# disable-model-invocation: true; the plane skill has no command source
 # (package-authored trigger) so it is checked for presence + flag only.
-# The .codex/ registration is checked too: commandWindows points at the repo
-# guard (never bash), timeout present, and the guard carries the JSON-deny
-# marker (permissionDecision). NOTE: the field is `timeout`, not `timeoutSec`
-# (B5 schema drift — the staging expectation was wrong; the working
-# hooks.json uses `timeout`).
-for _s in plan-review pre-test-review requirements-grill test-result-review workflow-init; do
-  cmp -s "$AGENT_DIR/skills/$_s/SKILL.md" ".agents/skills/$_s/SKILL.md" \
-    && ok "agents skill $_s is a byte-identical mirror of .agent/skills/$_s" \
-    || bad "agents skill $_s drifted from .agent/skills/$_s (re-run the ADOPT.md §3 step 6 generation)"
-done
+# The Codex registration ($CODEX_DIR) is checked too: commandWindows points
+# at the repo guard (never bash), timeout present, and the guard carries the
+# JSON-deny marker (permissionDecision). The field is `timeout`, not
+# `timeoutSec` (the working hooks.json uses `timeout`).
+# Conditional gate: on a Claude-only install the Codex mirror is not
+# installed, so the gate skips instead of failing.
 # body_after_frontmatter <file> -> the file minus its --- frontmatter block
 body_after_frontmatter() {
   awk 'NR==1 && /^---$/ {n++; next} n==1 && /^---$/ {n++; next} n>=2' "$1"
 }
+if [ -d "$AGENTS_DIR" ]; then
+for _s in plan-review pre-test-review requirements-grill test-result-review workflow-init; do
+  cmp -s "$AGENT_DIR/skills/$_s/SKILL.md" "$AGENTS_DIR/skills/$_s/SKILL.md" \
+    && ok "agents skill $_s is a byte-identical mirror of $AGENT_DIR/skills/$_s" \
+    || bad "agents skill $_s drifted from $AGENT_DIR/skills/$_s (re-run the ADOPT.md §3 step 6 generation)"
+done
 for _t in control-plane helper worker grill shutdown; do
-  _gen=".agents/skills/$_t/SKILL.md"
+  _gen="$AGENTS_DIR/skills/$_t/SKILL.md"
   _src="$AGENT_DIR/commands/$_t.md"
   if [ ! -f "$_gen" ]; then bad "agents skill $_t missing (re-run the ADOPT.md §3 step 6 generation)"; continue; fi
   grep -q '^disable-model-invocation: true' "$_gen" \
     && cmp -s <(body_after_frontmatter "$_gen") <(body_after_frontmatter "$_src") \
-    && ok "agents skill $_t matches .agent/commands/$_t.md with disable-model-invocation: true" \
-    || bad "agents skill $_t drifted from .agent/commands/$_t.md or lost the flag"
+    && ok "agents skill $_t matches $AGENT_DIR/commands/$_t.md with disable-model-invocation: true" \
+    || bad "agents skill $_t drifted from $AGENT_DIR/commands/$_t.md or lost the flag"
 done
-# plane: no .agent/commands/plane.md source — presence + flag only.
-if [ -f ".agents/skills/plane/SKILL.md" ] && grep -q '^disable-model-invocation: true' ".agents/skills/plane/SKILL.md"; then
+# plane: no $AGENT_DIR/commands/plane.md source — presence + flag only.
+if [ -f "$AGENTS_DIR/skills/plane/SKILL.md" ] && grep -q '^disable-model-invocation: true' "$AGENTS_DIR/skills/plane/SKILL.md"; then
   ok "agents skill plane present with disable-model-invocation: true"
 else
   bad "agents skill plane missing or lost the flag"
 fi
-# .codex/ registration + guard return form.
-if [ -f ".codex/hooks.json" ] \
-  && grep -q 'commandWindows' ".codex/hooks.json" \
-  && grep -q 'domain-guard.ps1' ".codex/hooks.json" \
-  && grep -q '"timeout"' ".codex/hooks.json" \
-  && ! grep -q 'bash' ".codex/hooks.json"; then
-  ok ".codex/hooks.json wires PreToolUse to the repo PowerShell guard (commandWindows, timeout, never bash)"
+# $CODEX_DIR registration + guard return form.
+if [ -f "$CODEX_DIR/hooks.json" ] \
+  && grep -q 'commandWindows' "$CODEX_DIR/hooks.json" \
+  && grep -q 'domain-guard.ps1' "$CODEX_DIR/hooks.json" \
+  && grep -q '"timeout"' "$CODEX_DIR/hooks.json" \
+  && ! grep -q 'bash' "$CODEX_DIR/hooks.json"; then
+  ok "$CODEX_DIR/hooks.json wires PreToolUse to the repo PowerShell guard (commandWindows, timeout, never bash)"
 else
-  bad ".codex/hooks.json missing or does not wire PreToolUse to the repo PowerShell guard"
+  bad "$CODEX_DIR/hooks.json missing or does not wire PreToolUse to the repo PowerShell guard"
 fi
 if [ -f "$AGENT_DIR/hooks/domain-guard.ps1" ] && grep -q 'permissionDecision' "$AGENT_DIR/hooks/domain-guard.ps1"; then
   ok "domain-guard.ps1 carries the Codex JSON-deny marker (permissionDecision)"
 else
   bad "domain-guard.ps1 missing or lost the JSON-deny marker (permissionDecision)"
+fi
+else
+  echo "  skip: $AGENTS_DIR absent (Claude-only install — Codex mirror not installed)"
 fi
 # §49 helper applies the guards at the end of adoption: ADOPT.md §3 and
 # the workflow-init skill must carry an explicit "Apply the guards" step,
@@ -1848,11 +1869,15 @@ _guard_ok() { # _guard_ok <file> — "Apply the guards (§49)" precedes "Hook li
   _p=$(grep -n 'Hook live-probe' "$1" | head -1 | cut -d: -f1)
   [ -n "$_g" ] && [ -n "$_p" ] && [ "$_g" -lt "$_p" ]
 }
-_guard_ok "ADOPT.md" \
-  && grep -q 'If the live-probe fails' "ADOPT.md" \
-  && grep -q 'the helper reports this' "ADOPT.md" \
-  && ok "ADOPT.md carries the §49 guard step before the live-probe (failed probe is reported, trust is a human action)" \
-  || bad "ADOPT.md lost the §49 guard step or its ordering (guards last, then probe)"
+if [ -f "ADOPT.md" ]; then
+  _guard_ok "ADOPT.md" \
+    && grep -q 'If the live-probe fails' "ADOPT.md" \
+    && grep -q 'the helper reports this' "ADOPT.md" \
+    && ok "ADOPT.md carries the §49 guard step before the live-probe (failed probe is reported, trust is a human action)" \
+    || bad "ADOPT.md lost the §49 guard step or its ordering (guards last, then probe)"
+else
+  echo "  skip: ADOPT.md absent (live install — the adoption guide lives in .workflow/)"
+fi
 _guard_ok "$AGENT_DIR/skills/workflow-init/SKILL.md" \
   && grep -q 'If the live-probe fails' "$AGENT_DIR/skills/workflow-init/SKILL.md" \
   && grep -q 'report this as a human action' "$AGENT_DIR/skills/workflow-init/SKILL.md" \
@@ -1860,7 +1885,7 @@ _guard_ok "$AGENT_DIR/skills/workflow-init/SKILL.md" \
   || bad "workflow-init lost the §49 guard step or its ordering"
 # §50 Claude-side wake gate (UserPromptSubmit hook blocks a noop tick):
 # the hook lets through user prompts, scheduled wakeups with a pending
-# notice for the session's role, and scheduled wakeups when the poll is
+# notice for the session's role, and scheduled wakeups when the watcher is
 # stale (backstop); it blocks a scheduled wakeup with no pending notice
 # for the role and a fresh poll. settings.json must register it.
 echo "== wake gate (§50): UserPromptSubmit blocks a noop tick"
@@ -1887,8 +1912,8 @@ wgate() { # wgate <json> — prints wake-gate.sh's exit code
   || bad "wake gate let a loop noop through"
 rm -rf "$wgroot/.history/._tick_snapshots" "$wgroot/.history/._poll_state"
 [ "$(wgate '{"source":"schedule_wakeup","session_id":"worker-uuid-1","prompt":"tick","cwd":"'"$wgroot"'"}')" = 0 ] \
-  && ok "wake gate lets a scheduled wakeup through when the poll is stale (backstop)" \
-  || bad "wake gate blocked a wakeup on a stale poll — the backstop is broken"
+  && ok "wake gate lets a scheduled wakeup through when the watcher is stale (backstop)" \
+  || bad "wake gate blocked a wakeup on a stale watcher — the backstop is broken"
 if grep -q 'UserPromptSubmit' "$AGENT_DIR/settings.json" && grep -q 'wake-gate.sh' "$AGENT_DIR/settings.json" && [ -x "$AGENT_DIR/hooks/wake-gate.sh" ]; then
   ok "settings.json registers the UserPromptSubmit wake gate (wake-gate.sh, executable)"
 else

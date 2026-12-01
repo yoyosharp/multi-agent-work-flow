@@ -30,7 +30,7 @@ Every shared mutable resource — service port, backing store, build lock — ha
 
 Base case: holder heartbeat fresh + challenger → auto-DENY (reason names holder, last heartbeat, phase). Sanctioned exceptions:
 
-- **Challenge/forfeit (dead or zombie holder) — contention-triggered (lazy revoke)**: STALE is informational, not destructive. All artifact liveness signals cold for STALE_AFTER → plane marks the row **STALE** and surfaces it to the human on its next poll — **no challenge, no revocation while nobody contends**; a cold row just sits marked (commonest cause: worker blocked on an unattended permission prompt — it cannot heartbeat while blocked). The ladder fires only when a **plane-admissible claimant actually wants the domain**: valid new claim vs fresh EXECUTING row → plain auto-DENY (occupied); valid claim vs STALE row → plane records the CHALLENGE — holder heartbeat within CHALLENGE_WINDOW recovers to EXECUTING + claimant DENIED, silence = REVOKED + successor grant. A STALE row whose session revives (heartbeat) recovers to EXECUTING with no ceremony — no claimant was harmed. Human preemption stays the immediate-takeover path for a genuinely dead holder. Upon granting the successor, the plane first attempts the zombie kill: re-verify pid identity (process cwd/cmdline must match the claim — pid-reuse trap) **when the recorded pid is verifiable; an informational/unverifiable pid skips straight to the terminal/process check the harness offers, or to human escalation** — never treat "recorded pid dead" alone as proof of death when artifacts are warm, nor "some agent process lives" as proof of life when artifacts are cold. Log attempt + outcome. **Kill failure** (no permission, unverifiable, cross-host): NO successor grant — escalate to the human; the domain stays locked until resolved; the invariant outranks progress. The zombie's dirty in-worktree diff is preserved untouched and is the successor's first read. Two live writers on one domain must never coexist.
+- **Challenge/forfeit (dead or zombie holder) — contention-triggered (lazy revoke)**: STALE is informational, not destructive. All artifact liveness signals cold for STALE_AFTER → plane marks the row **STALE** and surfaces it to the human on its next watcher cycle — **no challenge, no revocation while nobody contends**; a cold row just sits marked (commonest cause: worker blocked on an unattended permission prompt — it cannot heartbeat while blocked). The ladder fires only when a **plane-admissible claimant actually wants the domain**: valid new claim vs fresh EXECUTING row → plain auto-DENY (occupied); valid claim vs STALE row → plane records the CHALLENGE — holder heartbeat within CHALLENGE_WINDOW recovers to EXECUTING + claimant DENIED, silence = REVOKED + successor grant. A STALE row whose session revives (heartbeat) recovers to EXECUTING with no ceremony — no claimant was harmed. Human preemption stays the immediate-takeover path for a genuinely dead holder. Upon granting the successor, the plane first attempts the zombie kill: re-verify pid identity (process cwd/cmdline must match the claim — pid-reuse trap) **when the recorded pid is verifiable; an informational/unverifiable pid skips straight to the terminal/process check the harness offers, or to human escalation** — never treat "recorded pid dead" alone as proof of death when artifacts are warm, nor "some agent process lives" as proof of life when artifacts are cold. Log attempt + outcome. **Kill failure** (no permission, unverifiable, cross-host): NO successor grant — escalate to the human; the domain stays locked until resolved; the invariant outranks progress. The zombie's dirty in-worktree diff is preserved untouched and is the successor's first read. Two live writers on one domain must never coexist.
 - **Scope-split grant** — holder healthy, challenger's write domain and resource tokens provably disjoint → plane MAY grant a second scoped claim on the same task; the §2 canonical split is exactly this.
 - **Human preemption** — the human revokes any holder at will, heartbeat irrelevant; plane records REVOKED-by-user + worklog backlink, grants the successor (zombie-kill applies if it lives).
 
@@ -44,14 +44,14 @@ Executors are bound only through on-disk artifacts and process behavior (§3 led
 
 ## 7. Poll-driven recovery
 
-At boot/resume and on every poll cycle (the general `plane-poll`, every 30 min;
-plus the runner's 3-min cycle where a push wake is supported), the plane runs
+At boot/resume and on every watcher cycle (the general `watcher`, every 30 min;
+plus the clock's 3-min cycle where a push wake is supported), the plane runs
 one fixed cycle: the diff probe runs every time; stale and relay
 scans run when due. Their last run times are cached under
-`.history/._poll_state` (plane-poll) / `.history/._runner_state` (runner). A
+`.history/._poll_state` (watcher) / `.history/._runner_state` (clock). A
 no-change diff skips artifact rereads but cannot
 prove a claim is live. Before a conflicting grant, force a stale scan
-(`plane-poll.sh --stale-now` / `plane-poll.ps1 -StaleNow`); verify scan candidates
+(`watcher.sh --stale-now` / `watcher.ps1 -StaleNow`); verify scan candidates
 against all artifact signals before marking STALE.
 
 A fresh GRANTED claim is adopted as-is; a newly observed DECLARED claim is
@@ -64,7 +64,7 @@ Ledger write ownership: workers.md rows are exempt from declared write domains �
 
 ## 8. Control-plane singleton
 
-At most one live plane (two ratifiers can race grants). `.history/plane.lock` records host:pid + timestamp. The plane variant of the poll refreshes the lock; worker polls never touch it. A lock older than LOCK_STALE is eligible for takeover only after recorded-pid re-verification; unverifiable → escalate. A fresh lock held by another live session is occupied: alert the human and stop. Artifact-based and portable across harnesses.
+At most one live plane (two ratifiers can race grants). `.history/plane.lock` records host:pid + timestamp. The plane's watcher refreshes the lock; a worker's own tick never touches it. A lock older than LOCK_STALE is eligible for takeover only after recorded-pid re-verification; unverifiable → escalate. A fresh lock held by another live session is occupied: alert the human and stop. Artifact-based and portable across harnesses.
 
 ## Constants (tune per adoption)
 

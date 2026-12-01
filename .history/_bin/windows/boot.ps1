@@ -1,11 +1,11 @@
 ﻿# boot.ps1 — one-call control-plane boot (v6.6.2, Windows).
 #
 # Boot used to be ~10 separate agent steps (declare, lock, clear markers,
-# install the poll, install the runner, write the session record, sweep
+# install the watcher, install the clock, write the session record, sweep
 # every task ledger by hand), and each step is a full model turn that
 # re-reads the whole context — so boot was slow and expensive for no
 # reason. The mechanics are here; the plane keeps only the judgement:
-# ratifying claims, answering BLOCKED rows, verifying the runner's
+# ratifying claims, answering BLOCKED rows, verifying the clock's
 # scheduled job (an agent action, not a shell one) and reporting.
 #
 # Usage: powershell -File .history\_bin\windows\boot.ps1 [project-root]
@@ -14,16 +14,16 @@
 #      SHUTDOWN.md / ._watcher_stop would stop workers that just booted.
 #   3. Takes plane.lock via lock.ps1. A live or unverifiable lock REFUSES —
 #      boot.ps1 never takes a lock over; the plane escalates to the human.
-#   4. Registers the polling's scheduled job (plane-poll.ps1 -Install,
+#   4. Registers the watcher's scheduled job (watcher.ps1 -Install,
 #      idempotent — the general mechanism, always installed) and, only
 #      when the situation supports a push wake (a working Codex CLI is
-#      present — Codex is the only push wake here), the runner's scheduled job (runner.ps1 -Install,
+#      present — Codex is the only push wake here), the clock's scheduled job (clock.ps1 -Install,
 #      idempotent — the situational fast cycle). Records the plane
 #      session (.history/._plane_session: harness + session ID, for the
 #      harness wake).
 #   5. Reads the durable notice file (.history/_runner-notices.md) and
 #      prints the pending plane notices, so the plane acts on them.
-#   6. Prints ONE summary: lock, poll/runner state, and a sweep of the
+#   6. Prints ONE summary: lock, watcher/clock state, and a sweep of the
 #      LIVE tasks only (status.ps1, one call — it already loops every
 #      task). DONE / DELIVERED tasks are listed as counts, never
 #      expanded: they hold nothing to ratify.
@@ -55,23 +55,23 @@ $lout = & powershell -File (Join-Path $Bin 'lock.ps1') take 2>&1 | Out-String
 "lock: $($lout.Trim())"
 if ($LASTEXITCODE -ne 0) { "BOOT-REFUSED: plane.lock not taken (see above) — escalate to the human, do not retry"; exit 2 }
 
-# 4. poll (general, always) + runner (situational, only when a push wake
+# 4. watcher (general, always) + clock (situational, only when a push wake
 # is supported) + session record.
-# The poll is the general mechanism — it is always installed. The runner
+# The watcher is the general mechanism — it is always installed. The clock
 # is situational: install it only when a push wake is supported (a
 # working Codex CLI is present; a Claude session has no push wake here
 # and the notice file carries it).
-$pout = & powershell -File (Join-Path $Bin 'plane-poll.ps1') -Install 2>&1 | Out-String
-"poll: $($pout.Trim())"
-if ($LASTEXITCODE -ne 0) { "poll: scheduling failed — run plane-poll.ps1 -Install by hand on a timer (the workflow still works, checks need manual resumes)" }
-if ($env:RUNNER_DISABLE -eq '1') {
-  "runner: disabled by RUNNER_DISABLE=1 — polling only"
+$pout = & powershell -File (Join-Path $Bin 'watcher.ps1') -Install 2>&1 | Out-String
+"watcher: $($pout.Trim())"
+if ($LASTEXITCODE -ne 0) { "watcher: scheduling failed — run watcher.ps1 -Install by hand on a timer (the workflow still works, checks need manual resumes)" }
+if ($env:CLOCK_DISABLE -eq '1' -or $env:RUNNER_DISABLE -eq '1') {
+  "clock: disabled by CLOCK_DISABLE=1 — polling only"
 } elseif (Get-Command codex -ErrorAction SilentlyContinue) {
-  $rout = & powershell -File (Join-Path $Bin 'runner.ps1') -Install 2>&1 | Out-String
-  "runner: $($rout.Trim())"
-  if ($LASTEXITCODE -ne 0) { "runner: scheduling failed — the poll still runs (every 30 min); run runner.ps1 -Install by hand on a timer for the fast cycle" }
+  $rout = & powershell -File (Join-Path $Bin 'clock.ps1') -Install 2>&1 | Out-String
+  "clock: $($rout.Trim())"
+  if ($LASTEXITCODE -ne 0) { "clock: scheduling failed — the watcher still runs (every 3 min); run clock.ps1 -Install by hand on a timer for the push wake" }
 } else {
-  "runner: not installed — no push wake supported here (no codex CLI); the polling carries the workflow"
+  "clock: not installed — no push wake supported here (no codex CLI); the watcher carries the workflow"
 }
 # Session record (.history/._plane_session): harness + session ID, for the
 # harness wake (wake.ps1 Send-HarnessWake), plus pid= (v6.6.2) for the
@@ -85,7 +85,7 @@ if ($env:RUNNER_DISABLE -eq '1') {
 # (CODEX_THREAD_ID / CODEX_SESSION_ID, equal in Codex 0.172), like
 # declare-role.ps1 reads it (v6.6.6 — without it the push wake is
 # unavailable even though the session id is available to the shell).
-# If no session ID is recorded, the poll still writes the notice; only the
+# If no session ID is recorded, the watcher still writes the notice; only the
 # push wake is unavailable (the agent reads the notice file on its next
 # activation). The agent can record its session ID by hand:
 #   Set-Content .history\._plane_session "harness=codex`nsession=<uuid>"
@@ -116,7 +116,7 @@ if ($sessionId) {
 }
 
 # 5. notices — read the durable notice file and print the pending plane
-# notices (the poll/runner append here; they never remove a notice).
+# notices (the watcher/clock append here; they never remove a notice).
 $noticeFile = '.history\_runner-notices.md'
 if (Test-Path $noticeFile) {
   $pending = Select-String -Path $noticeFile -Pattern '^- \[ \] .*role=plane' | ForEach-Object { $_.Line }
@@ -145,4 +145,4 @@ $blocked = $sweep | Where-Object { $_ -match 'BLOCKED|WAITING' }
 if ($blocked) { "NEEDS-YOU (blocked / waiting):"; foreach ($b in $blocked) { "  $b" } }
 $term = ($sweep | Where-Object { $_ -match 'RELEASED' }).Count
 "released/terminal claim rows: $term (not expanded — nothing to ratify)"
-"== boot done: ratify DECLARED claims, answer BLOCKED rows, verify the poll's scheduled job (and the runner's, if installed), then report"
+"== boot done: ratify DECLARED claims, answer BLOCKED rows, verify the watcher's scheduled job (and the clock's, if installed), then report"

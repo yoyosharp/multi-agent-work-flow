@@ -4,11 +4,11 @@
 # or machine, instead of asserting it: it copies the package to a temp
 # project, installs it fresh (init.ps1 -Harness claude), and runs 49 scripted
 # scenarios against the INSTALLED copy — init, selftest, scaffold, tick,
-# anchors, ratify, risk, chain, runner, line cap, metrics row, API index
+# anchors, ratify, risk, chain, clock, line cap, metrics row, API index
 # (miss/hit/stale/merge-conflict/cross-machine/migration), server lifecycle
 # (start/stop, forged pidfile, server left running at CLOSE), lock holder
 # parsing (malformed lock, stale takeover), shutdown (command, marker,
-# runner stop, release flow), scoper (skill, commands, template, §0
+# clock stop, release flow), scoper (skill, commands, template, §0
 # pointers), helper (allowlist/denylist — hook only, skipped here),
 # registry (declare + registry entry), BOM (every .ps1 UTF-8 with BOM),
 # S4U principal, shutdown.ps1, lock-refresh gating. No live agent sessions are involved:
@@ -164,7 +164,7 @@ $wl = '.history\_selftest\eval-chain\worklog.md'
 $r = Run-PS1 "$BIN\chain.ps1" @('-Mode', 'verify', '-Slug', '_selftest/eval-chain')
 if (Has-Out $r.Out 'CHAIN-FAIL') { Ok "13b chain catches a tampered CLOSE entry" } else { Bad "13b chain did not catch the tamper" }
 
-# 14: runner one cycle (empty diff silent, non-empty noticed)
+# 14: clock one cycle (empty diff silent, non-empty noticed)
 New-Item -ItemType Directory -Path '.history\2026-11-11-evalwatch' -Force | Out-Null
 Set-Content -Path '.history\2026-11-11-evalwatch\worklog.md' -Value "2026-11-11 10:00 — worker: executing`n" -Encoding UTF8 -NoNewline
 Set-Content -Path '.history\2026-11-11-evalwatch\workers.md' -Value @"
@@ -174,18 +174,18 @@ Set-Content -Path '.history\2026-11-11-evalwatch\workers.md' -Value @"
 "@ -Encoding UTF8 -NoNewline
 $r = Run-PS1 "$BIN\tick.ps1" @('-Plane', '-Diff')
 Add-Content -Path '.history\2026-11-11-evalwatch\worklog.md' -Value "2026-11-11 10:05 — probe change" -Encoding UTF8
-$r = Run-PS1 "$BIN\runner.ps1" @()
-if (Has-Str '.history\_runner.log' 'non-empty diff') { Ok "14 runner notices a non-empty diff in one cycle" } else { Bad "14 runner missed the non-empty diff" }
+$r = Run-PS1 "$BIN\clock.ps1" @()
+if (Has-Str '.history\_runner.log' 'non-empty diff') { Ok "14 clock notices a non-empty diff in one cycle" } else { Bad "14 clock missed the non-empty diff" }
 
 # 15: Stop hook signals only at phase end — SKIP: no phase-done.ps1 on Windows.
 Skip "15 Stop hook stays silent mid-phase (no phase-done.ps1)"
 Skip "15b Stop hook signals at phase end (no phase-done.ps1)"
 
-# 16: runner runs one cycle and exits — no long-running process to restart
-$r = Run-PS1 "$BIN\runner.ps1" @()
-if ($r.Code -eq 0) { Ok "16 runner runs one cycle and exits 0" } else { Bad "16 runner did not exit cleanly" }
+# 16: clock runs one cycle and exits — no long-running process to restart
+$r = Run-PS1 "$BIN\clock.ps1" @()
+if ($r.Code -eq 0) { Ok "16 clock runs one cycle and exits 0" } else { Bad "16 clock did not exit cleanly" }
 # 16b leak check: no /proc on Windows (same as the mac eval).
-Skip "16b no runner processes leak from scenario 16 (no /proc on Windows)"
+Skip "16b no clock processes leak from scenario 16 (no /proc on Windows)"
 
 # 17: governance templates
 if ((Has-Str '.history\_templates\brief.template.md' '^\- \*\*Risk\*\*') -and (Has-Str '.history\_templates\workers.template.md' '^\- Risk =')) { Ok "17 brief + workers templates carry the risk fields" } else { Bad "17 governance templates are missing a risk field" }
@@ -196,7 +196,7 @@ Skip "18b domain guard blocks an out-of-domain write (bash hook only)"
 
 # 19: line cap (same glob as the selftest cap check)
 $over = @()
-foreach ($f in (Get-ChildItem 'docs\workflow\*.md' -File) + (Get-ChildItem '.agent\commands\*.md' -File) + (Get-ChildItem '.agent\skills\*\SKILL.md' -File)) {
+foreach ($f in (Get-ChildItem 'docs\workflow\*.md' -File) + (Get-ChildItem '.workflow-agent\commands\*.md' -File) + (Get-ChildItem '.workflow-agent\skills\*\SKILL.md' -File)) {
   if (@(Get-Content $f.FullName).Count -gt 100) { $over += $f.FullName }
 }
 if ($over.Count -eq 0) { Ok "19 all instruction files stay under the 100-line cap" } else { Bad "19 over-cap files: $($over -join ', ')" }
@@ -286,7 +286,7 @@ $migproj = Join-Path $EVAL_ROOT 'migproj'
 New-Item -ItemType Directory -Path $migproj -Force | Out-Null
 Copy-Item -Recurse "$Pkg\.history" $migproj
 Copy-Item -Recurse "$Pkg\docs" $migproj
-Copy-Item -Recurse "$Pkg\.agent" $migproj
+Copy-Item -Recurse "$Pkg\.workflow-agent" $migproj
 & git init -q $migproj 2>$null
 $r = Run-PS1 (Join-Path $migproj '.history\_bin\windows\init.ps1') @('-Root', $migproj, '-Harness', 'claude')
 Set-Content -Path "$migproj\.gitignore" -Value "node_modules/`n.history/`n*.log`n" -Encoding UTF8 -NoNewline
@@ -413,16 +413,16 @@ if (Has-Str '.history\board.html' 'http-equiv="refresh"') { Bad "31c BOARD_REFRE
 Remove-Item Env:\BOARD_REFRESH_SECS -ErrorAction SilentlyContinue
 if (Has-Str '.history\board.html' 'boardScroll') { Ok "31d scroll-restore snippet present" } else { Bad "31d scroll-restore snippet missing" }
 
-# 32: runner regenerates the static board.html after a non-empty diff (v6 track G)
+# 32: clock regenerates the static board.html after a non-empty diff (v6 track G)
 Set-Content -Path '.history\board.html' -Value "SENTINEL-OLD-BOARD`n" -Encoding UTF8 -NoNewline
 Add-Content -Path '.history\2026-11-11-evalwatch\worklog.md' -Value "2026-11-11 10:10 — probe change for board regen" -Encoding UTF8
-$r = Run-PS1 "$BIN\runner.ps1" @()
-if ((Has-Str '.history\_runner.log' 'board regenerated') -and (-not (Has-Str '.history\board.html' 'SENTINEL-OLD-BOARD')) -and (Has-Str '.history\board.html' 'data-cat="decision"')) { Ok "32 runner regenerates board.html after a non-empty diff" } else { Bad "32 runner did not regenerate board.html" }
+$r = Run-PS1 "$BIN\clock.ps1" @()
+if ((Has-Str '.history\_runner.log' 'board regenerated') -and (-not (Has-Str '.history\board.html' 'SENTINEL-OLD-BOARD')) -and (Has-Str '.history\board.html' 'data-cat="decision"')) { Ok "32 clock regenerates board.html after a non-empty diff" } else { Bad "32 clock did not regenerate board.html" }
 Add-Content -Path '.history\board.html' -Value '<!-- board-only touch -->' -Encoding UTF8
 Copy-Item '.history\board.html' (Join-Path $EVAL_ROOT 'board-after-regen.html')
-$r = Run-PS1 "$BIN\runner.ps1" @()
+$r = Run-PS1 "$BIN\clock.ps1" @()
 $tail32 = (Get-Content '.history\_runner.log' | Select-Object -Last 5) -join "`n"
-if (($tail32 -match 'empty diff — no wake') -and ((Get-FileHash '.history\board.html').Hash -eq (Get-FileHash (Join-Path $EVAL_ROOT 'board-after-regen.html')).Hash)) { Ok "32b board.html-only change: empty diff, no regen, no wake loop" } else { Bad "32b board.html write re-triggered the runner" }
+if (($tail32 -match 'empty diff — no wake') -and ((Get-FileHash '.history\board.html').Hash -eq (Get-FileHash (Join-Path $EVAL_ROOT 'board-after-regen.html')).Hash)) { Ok "32b board.html-only change: empty diff, no regen, no wake loop" } else { Bad "32b board.html write re-triggered the clock" }
 
 # 33: plane lock holder parsing (v6 track H) — malformed lock must not read
 # a timestamp as holder; stale takeover still works, new line well-formed
@@ -439,17 +439,17 @@ $firstLine = (Get-Content '.history\plane.lock' | Select-Object -First 1)
 if ($firstLine -match "^host:pid $([regex]::Escape($env:COMPUTERNAME)):\d+$") { Ok "33d take writes a well-formed host:pid line" } else { Bad "33d take wrote a malformed host:pid line" }
 Remove-Item '.history\plane.lock' -Force -ErrorAction SilentlyContinue
 
-# 34: agent-config mapping (v6.0) — fresh init copies .agent/ -> .claude/;
+# 34: agent-config mapping (v6.0) — fresh init copies .workflow-agent/ -> .claude/;
 # re-run over an adopted .claude/ copies only missing skill dirs
-if ((Test-Path '.claude\skills\plan-review\SKILL.md') -and (Test-Path '.claude\skills\test-result-review\SKILL.md')) { Ok "34 fresh init maps .agent/ to .claude/ incl. the new review skills" } else { Bad "34 fresh init did not map the new review skills to .claude/" }
+if ((Test-Path '.claude\skills\plan-review\SKILL.md') -and (Test-Path '.claude\skills\test-result-review\SKILL.md')) { Ok "34 fresh init maps .workflow-agent/ to .claude/ incl. the new review skills" } else { Bad "34 fresh init did not map the new review skills to .claude/" }
 Remove-Item -Recurse -Force '.claude\skills\test-result-review' -ErrorAction SilentlyContinue
 Add-Content -Path '.claude\skills\pre-test-review\SKILL.md' -Value "`n<!-- adopted-marker -->" -Encoding UTF8
 $r = Run-PS1 "$BIN\init.ps1" @('-Harness', 'claude')
 if ((Test-Path '.claude\skills\test-result-review') -and (Has-Str '.claude\skills\pre-test-review\SKILL.md' 'adopted-marker')) { Ok "34b init re-run restores a missing skill dir and leaves adopted files alone" } else { Bad "34b init re-run did not restore the skill dir or overwrote an adopted file" }
 
 # 35: /shutdown (v6.1) — plane-only command, marker denied to workers,
-# runner stop on the marker, release flow
-if ((Test-Path '.agent\commands\shutdown.md') -and (Test-Path '.claude\commands\shutdown.md') -and (Has-Str '.agent\commands\shutdown.md' 'shutdown.sh')) { Ok "35 shutdown command present in the package and mapped to .claude/" } else { Bad "35 shutdown command missing from the package or the install" }
+# clock stop on the marker, release flow
+if ((Test-Path '.workflow-agent\commands\shutdown.md') -and (Test-Path '.claude\commands\shutdown.md') -and (Has-Str '.workflow-agent\commands\shutdown.md' 'shutdown.sh')) { Ok "35 shutdown command present in the package and mapped to .claude/" } else { Bad "35 shutdown command missing from the package or the install" }
 Remove-Item -Force '.claude\commands\shutdown.md' -ErrorAction SilentlyContinue
 $r = Run-PS1 "$BIN\init.ps1" @('-Harness', 'claude')
 if (Test-Path '.claude\commands\shutdown.md') { Ok "35b init re-run restores a missing command file" } else { Bad "35b init re-run did not restore shutdown.md" }
@@ -457,14 +457,14 @@ if (Test-Path '.claude\commands\shutdown.md') { Ok "35b init re-run restores a m
 # plane — SKIP: the hook is bash-only, no Windows port.
 Skip "35c hook denies a worker write to the shutdown marker (bash hook only)"
 Skip "35d hook allows the plane to write the shutdown marker (bash hook only)"
-# runner exits on the stop marker (reuses the evalwatch task dir)
+# clock exits on the stop marker (reuses the evalwatch task dir)
 New-Item -ItemType File -Path '.history\._watcher_stop' -Force | Out-Null
-$r = Run-PS1 "$BIN\runner.ps1" @()
-if (($r.Code -eq 0) -and (Has-Str '.history\_runner.log' 'stop marker present')) { Ok "35e runner exits on the stop marker" } else { Bad "35e runner did not exit on the stop marker" }
-# runner exits on the stop marker (no tick, no scans, no state dir)
+$r = Run-PS1 "$BIN\clock.ps1" @()
+if (($r.Code -eq 0) -and (Has-Str '.history\_runner.log' 'stop marker present')) { Ok "35e clock exits on the stop marker" } else { Bad "35e clock did not exit on the stop marker" }
+# clock exits on the stop marker (no tick, no scans, no state dir)
 Remove-Item -Recurse -Force '.history\._runner_state' -ErrorAction SilentlyContinue
-$r = Run-PS1 "$BIN\runner.ps1" @('-StaleNow', '-RelaysNow')
-if (($r.Code -eq 0) -and (-not (Test-Path '.history\._runner_state'))) { Ok "35f runner exits on the stop marker (no scans, no state dir)" } else { Bad "35f runner did not exit cleanly on the stop marker" }
+$r = Run-PS1 "$BIN\clock.ps1" @('-StaleNow', '-RelaysNow')
+if (($r.Code -eq 0) -and (-not (Test-Path '.history\._runner_state'))) { Ok "35f clock exits on the stop marker (no scans, no state dir)" } else { Bad "35f clock did not exit cleanly on the stop marker" }
 Remove-Item -Force '.history\._watcher_stop' -ErrorAction SilentlyContinue
 # worker release flow on the shutdown signal (fixture task dir)
 New-Item -ItemType Directory -Path '.history\2026-11-11-evalshutdown' -Force | Out-Null
@@ -483,8 +483,8 @@ if (-not (Has-Str '.history\2026-11-11-evalshutdown\workers.md' '\| (EXECUTING|G
 if ((Has-Str '.history\2026-11-11-evalshutdown\worklog.md' 'session end — shutdown') -and (Has-Str '.history\2026-11-11-evalshutdown\worklog.md' 'B3 checkpoint') -and (Has-Str '.history\2026-11-11-evalshutdown\inbox.md' '^SHUTDOWN — ')) { Ok "35h shutdown release leaves the B3 checkpoint + session-end log + inbox row" } else { Bad "35h shutdown release is missing checkpoint, session-end log, or inbox row" }
 
 # 36: scoper (v6.2) — skill, commands, template, §0 pointers, hook domain
-if ((Test-Path '.agent\skills\requirements-grill\SKILL.md') -and (Test-Path '.claude\skills\requirements-grill\SKILL.md') -and (Has-Str '.agent\skills\requirements-grill\SKILL.md' 'grill-me') -and (Has-Str '.agent\skills\requirements-grill\SKILL.md' 'Phase 0')) { Ok "36 scoper skill present in the package and mapped to .claude/" } else { Bad "36 scoper skill missing from the package or the install" }
-if ((Test-Path '.agent\commands\grill.md') -and (Test-Path '.claude\commands\grill.md') -and (Test-Path '.agent\commands\helper.md') -and (Test-Path '.claude\commands\helper.md') -and (Has-Str '.agent\commands\grill.md' 'declare-role.sh scoper') -and (Has-Str '.agent\commands\helper.md' 'declare-role.sh helper')) { Ok "36b grill + helper commands present in the package and mapped to .claude/" } else { Bad "36b grill/helper commands missing from the package or the install" }
+if ((Test-Path '.workflow-agent\skills\requirements-grill\SKILL.md') -and (Test-Path '.claude\skills\requirements-grill\SKILL.md') -and (Has-Str '.workflow-agent\skills\requirements-grill\SKILL.md' 'grill-me') -and (Has-Str '.workflow-agent\skills\requirements-grill\SKILL.md' 'Phase 0')) { Ok "36 scoper skill present in the package and mapped to .claude/" } else { Bad "36 scoper skill missing from the package or the install" }
+if ((Test-Path '.workflow-agent\commands\grill.md') -and (Test-Path '.claude\commands\grill.md') -and (Test-Path '.workflow-agent\commands\helper.md') -and (Test-Path '.claude\commands\helper.md') -and (Has-Str '.workflow-agent\commands\grill.md' 'declare-role.sh scoper') -and (Has-Str '.workflow-agent\commands\helper.md' 'declare-role.sh helper')) { Ok "36b grill + helper commands present in the package and mapped to .claude/" } else { Bad "36b grill/helper commands missing from the package or the install" }
 if ((Test-Path '.history\_templates\intake.template.md') -and (Test-Path '.history\_pending') -and (Has-Str '.history\_templates\intake.template.md' 'Checkable acceptance scope')) { Ok "36c intake template present and init created .history/_pending/" } else { Bad "36c intake template missing or _pending/ not created" }
 if ((Has-Str 'docs\workflow\control-plane-pm.md' '§0 pre-intake') -and (Has-Str 'docs\workflow\control-plane-instructions.md' 'Pre-intake \(scoper\)')) { Ok "36d pm.md + instructions.md carry the §0 pointers" } else { Bad "36d §0 pointers missing" }
 # 36e/36f: hook allows a scoper write to _pending/ / denies outside it — SKIP.
@@ -568,7 +568,7 @@ if ((Test-Path '.history\board\evalboard2.html') -and (Has-Str '.history\board.h
 
 # 41: UTF-8 BOM (v6.6.2) — every package .ps1 starts with EF BB BF.
 $bomBad = @()
-foreach ($f in @(Get-ChildItem .history\_bin\windows -Filter *.ps1) + @(Get-Item .agent\hooks\domain-guard.ps1 -ErrorAction SilentlyContinue) + @(Get-Item run-server-matrix.ps1 -ErrorAction SilentlyContinue)) {
+foreach ($f in @(Get-ChildItem .history\_bin\windows -Filter *.ps1) + @(Get-Item .workflow-agent\hooks\domain-guard.ps1 -ErrorAction SilentlyContinue) + @(Get-Item run-server-matrix.ps1 -ErrorAction SilentlyContinue)) {
   if (-not $f) { continue }
   $b = [System.IO.File]::ReadAllBytes($f.FullName)
   if (($b.Count -lt 3) -or ($b[0] -ne 0xEF) -or ($b[1] -ne 0xBB) -or ($b[2] -ne 0xBF)) { $bomBad += $f.FullName }
@@ -580,12 +580,12 @@ else { Bad "41 BOM-less .ps1 files: $($bomBad -join ', ') (or init.ps1 has no BO
 # principal (no window, no stored password); -WindowStyle Hidden alone
 # does not prevent the console flash. Static here — no Task Scheduler
 # proof is claimed on the eval machine.
-if ((Has-Str .history\_bin\windows\runner.ps1 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited') -and (Has-Str .history\_bin\windows\plane-poll.ps1 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited') -and (Has-Str .history\_bin\windows\runner.ps1 '-Principal \$principal') -and (Has-Str .history\_bin\windows\plane-poll.ps1 '-Principal \$principal')) { Ok "42 runner + poll installers register with an S4U principal" }
-else { Bad "42 S4U principal missing from runner.ps1 or plane-poll.ps1 -Install" }
+if ((Has-Str .history\_bin\windows\clock.ps1 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited') -and (Has-Str .history\_bin\windows\watcher.ps1 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited') -and (Has-Str .history\_bin\windows\clock.ps1 '-Principal \$principal') -and (Has-Str .history\_bin\windows\watcher.ps1 '-Principal \$principal')) { Ok "42 clock + watcher installers register with an S4U principal" }
+else { Bad "42 S4U principal missing from clock.ps1 or watcher.ps1 -Install" }
 
 # 43: shutdown.ps1 (v6.6.2) — Windows mirror of shutdown.sh: role check,
 # stop marker, scheduled-job uninstalls, lock release. Static here.
-if ((Test-Path .history\_bin\windows\shutdown.ps1) -and (Has-Str .history\_bin\windows\shutdown.ps1 'declare-role.ps1.*-Discover') -and (Has-Str .history\_bin\windows\shutdown.ps1 '\._watcher_stop') -and (Has-Str .history\_bin\windows\shutdown.ps1 'lock.ps1.*release') -and (Has-Str .history\_bin\windows\shutdown.ps1 'runner.ps1.*-Uninstall') -and (Has-Str .history\_bin\windows\shutdown.ps1 'plane-poll.ps1.*-Uninstall')) { Ok "43 shutdown.ps1 exists with role check, stop marker, job uninstalls, lock release" }
+if ((Test-Path .history\_bin\windows\shutdown.ps1) -and (Has-Str .history\_bin\windows\shutdown.ps1 'declare-role.ps1.*-Discover') -and (Has-Str .history\_bin\windows\shutdown.ps1 '\._watcher_stop') -and (Has-Str .history\_bin\windows\shutdown.ps1 'lock.ps1.*release') -and (Has-Str .history\_bin\windows\shutdown.ps1 'clock.ps1.*-Uninstall') -and (Has-Str .history\_bin\windows\shutdown.ps1 'watcher.ps1.*-Uninstall')) { Ok "43 shutdown.ps1 exists with role check, stop marker, job uninstalls, lock release" }
 else { Bad "43 shutdown.ps1 missing or incomplete" }
 
 # 44: lock-refresh gating (v6.6.2) — tick.ps1 -Plane refreshes only
@@ -605,14 +605,14 @@ else { Bad "45 declare-role.ps1 session fallback missing" }
 # 46: session fallback — domain-guard.ps1 (v6.6.4). The guard parses
 # session_id from the stdin payload and reads the session file after the
 # pid file; the pid file wins when both exist. Static here.
-if ((Has-Str .agent\hooks\domain-guard.ps1 'payload\.session_id') -and (Has-Str .agent\hooks\domain-guard.ps1 'session-\$SessionKey') -and (Has-Str .agent\hooks\domain-guard.ps1 'Read-RoleFile') -and (Has-Str .agent\hooks\domain-guard.ps1 'The pid file wins')) { Ok "46 domain-guard.ps1 reads the session file after the pid file" }
+if ((Has-Str '.workflow-agent\hooks\domain-guard.ps1 'payload\.session_id') -and (Has-Str '.workflow-agent\hooks\domain-guard.ps1 'session-\$SessionKey') -and (Has-Str '.workflow-agent\hooks\domain-guard.ps1 'Read-RoleFile') -and (Has-Str '.workflow-agent\hooks\domain-guard.ps1 'The pid file wins')) { Ok "46 domain-guard.ps1 reads the session file after the pid file" }
 else { Bad "46 domain-guard.ps1 session fallback missing" }
 
 # 47: session carve-out + fallbacks (v6.6.4). The rule 3 carve-out covers
 # the session file; a session with no declaration still resolves as plane
 # (cwd derivation, last resort) and HOOK_AGENT_PID still overrides.
 # Static here.
-if ((Has-Str .agent\hooks\domain-guard.ps1 'session-\$SessionKey') -and (Has-Str .agent\hooks\domain-guard.ps1 'registry files are per-session') -and (Has-Str .agent\hooks\domain-guard.ps1 'else \{ \$Role = ''plane'' \}') -and (Has-Str .agent\hooks\domain-guard.ps1 'HOOK_AGENT_PID')) { Ok "47 guard carve-out covers the session file; plane fallback + HOOK_AGENT_PID override intact" }
+if ((Has-Str '.workflow-agent\hooks\domain-guard.ps1 'session-\$SessionKey') -and (Has-Str '.workflow-agent\hooks\domain-guard.ps1 'registry files are per-session') -and (Has-Str '.workflow-agent\hooks\domain-guard.ps1 'else \{ \$Role = ''plane'' \}') -and (Has-Str '.workflow-agent\hooks\domain-guard.ps1 'HOOK_AGENT_PID')) { Ok "47 guard carve-out covers the session file; plane fallback + HOOK_AGENT_PID override intact" }
 else { Bad "47 guard session carve-out or plane fallback missing" }
 
 # 48: board.ps1 PS 5.1 (v6.6.6) — no PS7 ternary in PowerShell code.

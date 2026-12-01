@@ -4,19 +4,19 @@ Shared by the [worker](worker-instructions.md) and [control plane](control-plane
 The [core spec](control-plane-pm.md) defines Q&A/review gates; the
 [parallel spec](parallel-agents.md) defines claims and timing constants.
 
-## 1. Wake on change (general polling + durable notice file; runner situational)
+## 1. Wake on change (general polling + durable notice file; clock situational)
 
 **When:** The polling fires, or a worker's own poll fires. **Why:**
 Detect durable state changes without re-reading context on a timer.
-**How:** The polling (`plane-poll`, every 30 min) is the general
+**How:** The polling (`watcher`, every 30 min) is the general
 mechanism — always installed, on every platform and harness. On a
 non-empty diff it appends a notice to `.history/_runner-notices.md`
 and attempts the harness wake (`codex queue`). The
-runner (every 3 min) is situational — only where a push wake is supported.
+clock (every 3 min) is situational — only where a push wake is supported.
 
 | Role | Linux/macOS | Windows |
 |---|---|---|
-| Plane | `plane-poll.sh` via cron, every 30 min (+ `runner.sh` via cron, every 3 min, situational) | `plane-poll.ps1` via Task Scheduler, every 30 min (+ `runner.ps1`, situational) |
+| Plane | `watcher.sh` via cron, every 30 min (+ `clock.sh` via cron, every 3 min, situational) | `watcher.ps1` via Task Scheduler, every 30 min (+ `clock.ps1`, situational) |
 | Worker | `.history/_bin/<platform>/tick.sh --diff <slug>` | `powershell -File .history\_bin\windows\tick.ps1 -Diff -Slugs <slug>` |
 
 **The notice file is the durable record.** On activation (boot, resume, or
@@ -27,14 +27,14 @@ summary, AND content (the diff) — read it, do not re-run `tick --diff`.
 Marking handled matters: the wake gate (§50) reads this file — an unmarked notice keeps waking you. A wake is only a nudge; if it cannot be sent, the notice stays in the file.
 
 Workers: no output means no change, so do not reread files or emit a summary.
-On change, read only named artifacts. The poll runs the diff probe once per cycle, writes a notice on a non-empty diff, refreshes `plane.lock` only while a live plane session holds it (a scheduled cycle never refreshes), runs stale/relay scans when due, and runs the overdue check (oldest WAITING first); scan times live in `.history/._poll_state` (plane-poll) / `.history/._runner_state` (runner), worker polls never refresh the lock. A `POLL-RATE x → y` line governs the worker's own wake cadence (re-register at y minutes). Any changed diff snaps the rate back to `HOT_RATE`. See [toolkit notes](../../.history/_bin/README.md). On a poll/runner wake the plane's visible reply is ONE summary line; the detail goes to the worklog and the board.
+On change, read only named artifacts. The poll runs the diff probe once per cycle, writes a notice on a non-empty diff, refreshes `plane.lock` only while a live plane session holds it (a scheduled cycle never refreshes), runs stale/relay scans when due, and runs the overdue check (oldest WAITING first); scan times live in `.history/._poll_state` (watcher) / `.history/._runner_state` (clock), worker polls never refresh the lock. A `POLL-RATE x → y` line governs the worker's own wake cadence (re-register at y minutes). Any changed diff snaps the rate back to `HOT_RATE`. See [toolkit notes](../../.history/_bin/README.md). On a poll/clock wake the plane's visible reply is ONE summary line; the detail goes to the worklog and the board.
 
 ## 2. Consume inbox and human input
 
 **When:** A changed inbox, QA, or review artifact is reported. **Why:** Files
 carry durable context; only human input authorizes human-gated actions. **How:**
 
-- Inbox: read rows addressed to you; decide your own response; append `Ack:` when consumed; send info by appending a row (the next poll delivers it).
+- Inbox: read rows addressed to you; decide your own response; append `Ack:` when consumed; send info by appending a row (the next watcher cycle delivers it).
   **Timestamps are clock-read, never inferred**: stamp rows/Acks with `date '+%F %H:%M %z'` inside
   the append command, never derived from another row; fix drift in prose only.
   Fixed plane-authored row vocabulary: `TASK-COMPLETE <slug> — … end session` (task DONE, end your session cleanly) and `CLEANUP <slug> — <items>`
@@ -57,7 +57,7 @@ Keep polling while waiting for a grant or phase assignment.
 
 **When:** Plane boot, every `RELAY_STALE`, and after
 relevant changes. **Why:** Surface unanswered or unconsumed relays. **How:**
-The poll runs `relays.sh` / `relays.ps1` when due. Review its
+The watcher runs `relays.sh` / `relays.ps1` when due. Review its
 output; surface overdue items as ONE batched list per sweep (A-slot fills, board submits included — never one report per edit). The sweep lists held items (ANSWERED / ADJUDICATED,
 awaiting the human's release) separately from released-unacked ones (awaiting a
 worker). Relay review adjudications only after the pass completes and the human
@@ -69,10 +69,10 @@ releases them; queue earlier ones.
 conflicting grant. **Why:** The diff probe cannot detect elapsed time. **How:**
 The worker can mark operations longer than `STALE_AFTER` with a future
 `[LONG-RUN] START` checkpoint in the worklog; the plane defers stale marking
-until then. The poll runs `stale.sh` / `stale.ps1` when due. Before a
-conflicting grant, use `plane-poll.sh --stale-now` or `plane-poll.ps1 -StaleNow`.
+until then. The watcher runs `stale.sh` / `stale.ps1` when due. Before a
+conflicting grant, use `watcher.sh --stale-now` or `watcher.ps1 -StaleNow`.
 Treat scan output as candidates: verify worklog, commits, and write-domain
-activity before changing a claim. Follow [conflict rules](parallel-agents.md#5-occupied-task-conflicts). BLOCKED rows are answered within one poll cycle (B-5) — the poll's overdue check enforces it.
+activity before changing a claim. Follow [conflict rules](parallel-agents.md#5-occupied-task-conflicts). BLOCKED rows are answered within one watcher cycle (B-5) — the watcher's overdue check enforces it.
 
 ## 5. Re-ground after context loss
 

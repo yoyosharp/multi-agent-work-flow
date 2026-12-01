@@ -13,8 +13,9 @@
 #     in this one home. DECLARE_ROLE_PID overrides the walk-up here too
 #     (selftest only).
 #
-# Writes .history\_sessions\<agent-pid> (two lines: `role=<role>` and, for
-# worker, `slug=<slug>` and, when given, `label=<label>`). The hook reads
+# Writes .history\_sessions\<agent-pid> (`role=<role>` and, for worker,
+# `slug=<slug>` and, when given, `label=<label>`, plus `harness=<harness>`,
+# `pid=<agent-pid>` and, when known, `session=<session-id>`). The hook reads
 # that file first - registry beats the WORKFLOW_ROLE env var and the cwd
 # derivation - so no launch-time env var or cd is needed: run the command
 # (/worker, /control-plane, /grill, /helper) from anywhere and it declares
@@ -48,7 +49,7 @@
 # the session file.
 #
 # Agent images are matched by EXACT name, never a substring: the Codex CLI
-# spawns `codex-command-runner-*.exe` between the shell and itself, and a
+# spawns `codex-command-clock-*.exe` between the shell and itself, and a
 # wrapper whose name merely contains `codex`/`claude` must not be
 # registered (v6.3 live finding, 2026-11-19).
 #   claude(.exe) - Claude Code
@@ -175,8 +176,13 @@ function Find-AgentPid([int]$StartPid, $ProcessTable) {
 # DECLARE_ROLE_SESSION (selftest only) forces the session path: the pid
 # walk is skipped and the value is used as the session key.
 $AgentPid = 0
+$AgentImage = ''
 if ($env:DECLARE_ROLE_PID) { $AgentPid = [int]$env:DECLARE_ROLE_PID }
-elseif (-not $env:DECLARE_ROLE_SESSION) { $AgentPid = Find-AgentPid -StartPid $PID -ProcessTable (Get-ProcessTable) }
+elseif (-not $env:DECLARE_ROLE_SESSION) {
+  $pt = Get-ProcessTable
+  $AgentPid = Find-AgentPid -StartPid $PID -ProcessTable $pt
+  if (($AgentPid -gt 0) -and $pt.ContainsKey($AgentPid)) { $AgentImage = $pt[$AgentPid].ImageName }
+}
 # Session-id fallback (v6.6.4): when the pid walk fails (Codex sandbox),
 # use the session id as the registry key. Sanitize to [A-Za-z0-9._-];
 # reject empty. Only error out when BOTH are unavailable.
@@ -209,10 +215,20 @@ if (Test-Path $regFile) {
     exit 1
   }
 }
+# Harness contract: (pid, harness) is the composite session key. Codex is
+# detected by its session env vars or a codex agent image; otherwise Claude.
+# For Codex the 'pid' is the thread id (CODEX_THREAD_ID); for Claude it is
+# the process id from the pid walk.
+$SessionId = if ($env:CODEX_THREAD_ID) { $env:CODEX_THREAD_ID } elseif ($env:CODEX_SESSION_ID) { $env:CODEX_SESSION_ID } else { '' }
+$Harness = if ($SessionId -or ($AgentImage -match '^codex(\.exe)?$')) { 'codex' } else { 'claude' }
+$PidField = if ($AgentPid -gt 0) { "$AgentPid" } else { $SessionKey }
 $content = "role=$Role"
 if ($Role -eq 'worker') { $content += "`nslug=$Slug" }
 if (($Role -eq 'worker') -and ($Label -ne "")) { $content += "`nlabel=$Label" }
+$content += "`nharness=$Harness"
+$content += "`npid=$PidField"
+if ($SessionId) { $content += "`nsession=$SessionId" }
 $tmp = Join-Path $sessionsDir ".tmp.$PID"
 Set-Content -Path $tmp -Value $content -Encoding Ascii -NoNewline
 Move-Item -Path $tmp -Destination $regFile -Force
-"declare-role: role=$Role$(if ($Slug) { " slug=$Slug" })$(if ($Label) { " label=$Label" }) ($keyDesc)"
+"declare-role: role=$Role$(if ($Slug) { " slug=$Slug" })$(if ($Label) { " label=$Label" }) harness=$Harness ($keyDesc)"

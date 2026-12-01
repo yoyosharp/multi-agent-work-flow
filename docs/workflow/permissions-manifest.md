@@ -28,7 +28,7 @@ not a routine workflow operation. The one scoped exception is the blessed server
 | C1 | List/read files under the repo and `.history/` (ls, cat, head, tail, wc, grep, diff, find, stat, `jq`, `python -m json.tool`) | plane + worker | Boot/resume: index TASK_LIST, sweep task dirs, inspect saved API response evidence |
 | C2 | Read wall-clock time (date) and file mtimes (stat) | plane | Staleness and lock age checks at boot, resume, or contention |
 | C3 | Read git state (status, log, diff, branch — no history-rewriting ops) | plane + worker | Verify SHAs vs report at CLOSE; heartbeat = new commits; resume = in-tree diff |
-| C4 | Write scaffold files and private probe snapshots under `.history/` | plane + worker | Seed task artifacts; plane poll refreshes plane.lock only while a live plane session holds it (v6.6.2), worker probe updates only its snapshot |
+| C4 | Write scaffold files and private probe snapshots under `.history/` | plane + worker | Seed task artifacts; plane watcher refreshes plane.lock only while a live plane session holds it, worker probe updates only its snapshot |
 | C5 | Append/edit `.history/**` artifacts (workers.md rows, worklog, qa.md, review.md findings) | plane + worker | DECLARE claim row; status flips GRANTED/EXECUTING/RELEASED; append-only ledgers |
 | C6 | Process liveness inspection, read-only (ps, pgrep, pwdx, /proc reads) | plane + worker | Auxiliary heartbeat signal only — artifacts (worklog/commit/mtime) are authoritative liveness; pid re-verification before takeover/kill (cwd/cmdline match) when the recorded pid is verifiable |
 | C7 | Local hostname/pid discovery (hostname, $$ / getpid) | plane + worker | Best-effort host:pid identity into plane.lock and workers.md claim rows — informational; an agent session may not see its own agent-process pid |
@@ -40,11 +40,11 @@ allowlisting. These are recommendations, not active grants:
 
 | Role | Linux/macOS | Windows |
 |---|---|---|
-| Control plane | `.history/_bin/<platform>/runner.sh` (scheduled, every 3 min) | `powershell -File .history\_bin\windows\runner.ps1` (Task Scheduler, every 3 min) |
+| Control plane | `.history/_bin/<platform>/clock.sh` (scheduled, every 3 min) | `powershell -File .history\_bin\windows\clock.ps1` (Task Scheduler, every 3 min) |
 | Worker | `.history/_bin/<platform>/tick.sh --diff <slug>` | `powershell -File .history\_bin\windows\tick.ps1 -Diff -Slugs <slug>` |
 | Worker | `.history/_bin/<platform>/server.sh <start\|stop\|status> <slug>` — tasks holding the manual-test token only | `powershell -File .history\_bin\windows\server.ps1 <slug> <start\|stop\|status>` |
 
-The runner invokes `tick`, `stale`, and `relays`; pre-grant those bundled
+The clock invokes `tick`, `stale`, and `relays`; pre-grant those bundled
 script paths too if the harness checks nested invocations. Also pre-grant the
 verification and evidence helpers the plane and closing workers run —
 `closecheck.sh` (both modes), `delivery.sh`, and, for tasks holding the
@@ -68,7 +68,7 @@ through `evidence.sh` with the raw response on stdin, keeping the same
 evidence format without composed shell appends. Do not pre-grant arbitrary
 `curl` or unrestricted egress.
 
-**Loopback is not egress (v6.6.1 §54/9)**: the manual-test driver
+**Loopback is not egress**: the manual-test driver
 talks to a LOCAL server (localhost-only bases, guarded in-script) —
 loopback, not internet egress; the "no unrestricted egress" invariant still holds. The loopback grant is separate and minimal: allow the
 driver (`api.sh` / `api.ps1`) to reach `http://localhost:<task-port>`
