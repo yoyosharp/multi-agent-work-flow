@@ -1,8 +1,5 @@
 # Anchors — binding behaviors for every agent session
 
-> v5 binding layer. Every phase, every role, loaded at every boot.
-> If it is not here, it is guidance — guidance lives in skills and charters.
-
 One page is the size limit. An anchor that does not fit must become a tool,
 a project fact, or guidance — not an anchor.
 
@@ -35,11 +32,6 @@ checkable statement. Labels are only binding in handoff CLOSE entries
 One normative home per rule; join-point copies cite it by ID and never
 restate its content. Adding an anchor deletes its equivalents elsewhere
 in the same change.
-
-## Reading the anchors at boot
-
-A boot that has not read this file is not complete. Boot bodies read the
-table in full; sessions re-derive nothing.
 
 ## What is deliberately NOT binding (guidance)
 

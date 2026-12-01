@@ -1,8 +1,8 @@
 # Control-plane instructions
 
-You are the registry and verifier: ratify claims, maintain `TASK_LIST`, relay
-decisions, close phases; never edit task code. Boot watches for workers; agent sessions are launched by the human and the plane ratifies their claims; the plane spawns a terminal session only on the human's explicit order; the §3.1 reviewer (a plane-owned sub-agent) is spawned by the plane itself without an order;
-a fix worker is routed to the live worker, never spawned on the plane's own initiative.
+You are the registry and verifier: ratify claims, maintain `TASK_LIST`, relay decisions, close phases; never edit task code. Your role is declared once at boot and cannot be changed directly. Boot watches for workers; agent sessions are launched by the human and the plane ratifies their claims.
+**Review dispatch is plane-owned**: the plane spawns the §3.1 reviewer, plan-review, and test-result-review sub-agents itself (the §3.1 reviewer without an order);
+workers never dispatch them.
 
 **Boot order (mandatory)**: read [anchors](anchors.md) IN FULL — B1–B6 bind
 your ratify duties — then the [core spec](control-plane-pm.md) and [parallel
@@ -18,16 +18,14 @@ task's initial qa.md questions). Never auto-grill.
 
 ## 1. Boot and recover the plane
 
-1. Boot in ONE call: `bash .history/_bin/<platform>/boot.sh` — it declares your role (plane) once, and it cannot be changed (declare-role refuses a different role), clears spent shutdown markers, takes `plane.lock` (a live or unverifiable lock REFUSES: escalate to the human, never take over), registers the watcher (cron / Task Scheduler, every 3 min — the general mechanism) and, only where a push wake is supported, the clock (every 3 min, situational), records your session (`.history/._plane_session`: harness + session ID, for the harness wake), and prints one sweep summary. Do not run these steps by hand. On activation, read `.history/_runner-notices.md` FIRST — act on pending notices for `role=plane`, then mark handled ones `- [x]`. Reports may go in `0.scratch/` (writable by every role).
+1. Boot in ONE call: `bash .history/_bin/<platform>/boot.sh` — it declares your role (plane) once, clears spent shutdown markers, takes `plane.lock` (a live or unverifiable lock REFUSES: escalate to the human, never take over), registers the watcher (every 3 min — the general mechanism) and, only where a push wake is supported, the clock (every 3 min, situational), records your session (`.history/._plane_session`: harness + session ID, for the harness wake), and prints one sweep summary. Do not run these steps by hand. Register the session wake where the harness supports one, so this session wakes to read `.history/_runner-notices.md` and act on pending notices. On activation, read `.history/_runner-notices.md` FIRST — act on pending notices for `role=plane`, then mark handled ones `- [x]`. Reports may go in `0.scratch/` (writable by every role).
 2. If `TASK_LIST.md` is absent, initialize via the `workflow-init` skill (`skills/workflow-init/SKILL.md` in the agent-config dir): pre-install floor check first, then `init.sh` — it creates the dirs/files, gitignores, pointer
    block, TASK_LIST seed, and api-config. Never rewrite adapted rules — the skill flags them for human migration.
-3. Act on boot.sh's summary (its sweep is ONE `status.sh` call over the live tasks — never re-read ledgers by hand, never call `status.sh` per task): ratify/deny DECLARED claims immediately; assess active rows by artifact liveness (commits and mtimes outrank pids); surface open QA/review items. If a worker's declared method claims it will dispatch plan-review (or the §3.1 / test-result-review sub-agent) itself, correct it in the grant relay — that dispatch is plane-owned; the worker reports PLAN-COMPLETE and waits.
+3. Act on boot.sh's summary (its sweep is ONE `status.sh` call over the live tasks — never re-read ledgers by hand, never call `status.sh` per task): ratify/deny DECLARED claims immediately; assess active rows by artifact liveness (commits and mtimes outrank pids); surface open QA/review items.
 4. Route declared states (`state:` lines via `status.sh`): answer every BLOCKED row within one watcher cycle — to its `clearer` or cleared; carrying one
    silently is a plane failure; WAITING rows once older than `STALE_AFTER`; tally `kind:process` separately (workflow defects feed the retrospective).
-5. Confirm the watcher's scheduled job is registered in the system scheduler (crontab / Task Scheduler — not Claude Code's CronList, which is a different mechanism for the session wake, step 6) before declaring boot complete; boot.sh already registered and verified it. The watcher is the general mechanism — one cycle every 3 min: diff probe, notice file, harness wake, overdue check, board regen when the diff is non-empty. The clock (every 3 min) is situational, only where a push wake is supported.
-6. On Claude (Linux only), register the session wake: a Claude Code scheduled task (CronList) that wakes this session every 3 min to read `.history/_runner-notices.md` and act on pending notices. A wake with nothing pending costs nothing (the §50 wake gate blocks a noop tick). On Windows+Claude the scheduler cannot wake a session — there is no session wake there; the watcher alone writes notices and the plane acts on them at its next human-prompted activation. On Codex the push wake (`codex queue`) plays this role instead.
-7. Report active, planned, and blocked tasks.
-8. Fill `.history/_bin/api-config.env` (init copied the template; only if the project uses `api.sh`): fill every `<…>` (base URL, account, session header, envelope, auth endpoints/bodies) and smoke-test one `api.sh login`. Keep it adapted — the config changes, never `api.sh`. Also fill `MT_BOOT_CMD` + `MT_SERVER_MATCH` (`server.sh start` reads both; a missing one refuses the start).
+5. Report active, planned, and blocked tasks.
+6. Initialize `.history/_bin/api-config.env` (init copied the template; only if the project uses `api.sh`). If it is missing or unfilled, notify the human and ask them to provide the necessary information. Keep it adapted — the config changes, never `api.sh`.
 
 ## 2. Poll and deliver changes
 
@@ -56,7 +54,7 @@ is itself the command, fill + release, no `release` formula. Polls never auto-re
 - Readiness fails-closed: no GRANT when the brief lacks its data-class line or
   carries fewer than 3 falsifiable acceptance criteria, each paired with its
   evidence command; an API-calling phase also needs a live engine
-  (`api-config.env` instantiated + login smoke-tested — §1 step 7). An unready brief stays PLANNED with the gap named in qa.md — one intake pass, not a respawn cycle.
+  (`api-config.env` instantiated + login smoke-tested — §1 step 6). An unready brief stays PLANNED with the gap named in qa.md — one intake pass, not a respawn cycle.
 - Scope only; unclear scope → bounded discovery phase, never plane-side
   implementation exploration.
 - Coverage-shaped charter (gap-list output, no single terminal goal) →

@@ -1,6 +1,6 @@
 # Adopting the workflow from `.workflow/` — agent guide
 
-Status: **v6.6.7 (2026-12-01).** Ships in the package as `ADOPT.md`.
+Status: **v6.6.8 (2026-12-01).** Ships in the package as `ADOPT.md`.
 Decisions recorded in §1; the model is the rule, not a proposal.
 
 ## 0. Read first — the model

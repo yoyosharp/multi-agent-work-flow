@@ -1514,14 +1514,14 @@ grep -q "kind:plan-approval clearer:human" docs/workflow/worker-instructions.md 
 grep -q "Test-result review gate" docs/workflow/verify-duties.md \
   && ok "verify-duties carries the test-result-review gate" \
   || bad "verify-duties lost the test-result-review gate"
-grep -q "Agent sessions are launched by the human" docs/workflow/control-plane-pm.md \
-  && grep -q "the plane spawns a terminal session for a phase agent only on the human's explicit order" docs/workflow/control-plane-pm.md \
+grep -q "agent sessions are launched by the human" docs/workflow/control-plane-instructions.md \
+  && grep -q "ONLY on the human's explicit order" "$AGENT_DIR/skills/spawn-worker/SKILL.md" \
   && grep -q "the plane spawns the reviewer itself — a plane-owned sub-agent, not a terminal session" docs/workflow/control-plane-pm.md \
-  && ok "spawn model corrected in pm.md: human launches, plane spawns a terminal session only on explicit order, reviewer sub-agent still auto-spawned" \
-  || bad "spawn model lost from pm.md (v6.3 correction)"
-grep -q "Workers never dispatch plan-review" docs/workflow/control-plane-pm.md \
-  && ok "pm.md forbids worker plan-review dispatch (v6.4.3)" \
-  || bad "pm.md lost the worker plan-review dispatch forbid"
+  && ok "spawn model corrected: human launches (instructions intro), plane spawns a terminal session only on explicit order (spawn-worker skill), reviewer sub-agent still auto-spawned (pm.md)" \
+  || bad "spawn model lost (v6.3 correction)"
+grep -q "workers never dispatch them" docs/workflow/control-plane-instructions.md \
+  && ok "instructions intro forbids worker review dispatch (v6.4.3; moved from pm.md in v6.6.8)" \
+  || bad "worker review dispatch forbid lost"
 ! grep -q "launches nothing" docs/workflow/control-plane-pm.md docs/workflow/control-plane-instructions.md docs/workflow/verify-duties.md \
   && ok "no stale 'launches nothing' wording in plane docs" \
   || bad "stale 'launches nothing' wording present in plane docs"
@@ -1529,9 +1529,9 @@ grep -q "Workers never dispatch plan-review" docs/workflow/control-plane-pm.md \
   && [ "$(wc -l < "$AGENT_DIR/skills/test-result-review/SKILL.md" | tr -d ' ')" -le 100 ] \
   && ok "new review skills are within the 100-line cap" \
   || bad "a new review skill exceeds 100 lines"
-grep -q "never stops to ask" docs/workflow/control-plane-pm.md \
+grep -q "never stop to ask" docs/workflow/control-plane-instructions.md \
   && grep -q "WAIVE <slug>" docs/workflow/async-inputs.md \
-  && ok "§6 defaults to campaign: no blocking ask, waive by charter or WAIVE relay" \
+  && ok "§6 defaults to campaign: no blocking ask (instructions §2), waive by charter or WAIVE relay" \
   || bad "§6 lost the default-campaign rule"
 ! grep -q "pending decision, not an answer" docs/workflow/control-plane-pm.md \
   && ok "no stale §6 blocking-wait wording in pm.md" \
@@ -1762,10 +1762,10 @@ grep -q "disable-model-invocation: true" "$AGENT_DIR/commands/helper.md" \
   && grep -q "Proposed slug" .history/_templates/intake.template.md \
   && ok "intake template carries the draft's contents" \
   || bad "intake template is missing or lost a required section"
-grep -q "§0 pre-intake" docs/workflow/control-plane-pm.md \
-  && grep -q "## 0. Pre-intake (scoper)" docs/workflow/control-plane-instructions.md \
+grep -q "## 0. Pre-intake (scoper)" docs/workflow/control-plane-instructions.md \
   && grep -q "Never auto-grill" docs/workflow/control-plane-instructions.md \
-  && ok "pm.md + instructions.md carry the §0 pointers" \
+  && ! grep -q "§0 pre-intake" docs/workflow/control-plane-pm.md \
+  && ok "instructions.md carries §0 (the home); pm.md no longer restates it (v6.6.8 dedup)" \
   || bad "§0 pointers missing from the plane docs"
 [ "$(wc -l < "$AGENT_DIR/skills/requirements-grill/SKILL.md" | tr -d ' ')" -le 100 ] \
   && [ "$(wc -l < "$AGENT_DIR/commands/grill.md" | tr -d ' ')" -le 100 ] \

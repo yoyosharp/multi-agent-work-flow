@@ -212,13 +212,13 @@ if ((Select-String -Path 'docs\workflow\worker-instructions.md' -Pattern 'kind:p
 else { "  SELFTEST-FAIL: worker-instructions lost kind:plan-approval"; $fail = 1 }
 if (Select-String -Path 'docs\workflow\verify-duties.md' -Pattern 'Test-result review gate' -Quiet) { "  ok: verify-duties carries the test-result-review gate" }
 else { "  SELFTEST-FAIL: verify-duties lost the test-result-review gate"; $fail = 1 }
-if ((Select-String -Path 'docs\workflow\control-plane-pm.md' -Pattern 'Agent sessions are launched by the human' -Quiet) -and (Select-String -Path 'docs\workflow\control-plane-pm.md' -Pattern "the plane spawns a terminal session for a phase agent only on the human's explicit order" -Quiet) -and (Select-String -Path 'docs\workflow\control-plane-pm.md' -Pattern 'the plane spawns the reviewer itself — a plane-owned sub-agent, not a terminal session' -Quiet)) { "  ok: spawn model corrected in pm.md (v6.3): human launches, plane spawns a terminal session only on explicit order, reviewer sub-agent auto-spawned" }
-else { "  SELFTEST-FAIL: spawn model lost from pm.md (v6.3 correction)"; $fail = 1 }
-if (Select-String -Path 'docs\\workflow\\control-plane-pm.md' -Pattern 'Workers never dispatch plan-review' -Quiet) { "  ok: pm.md forbids worker plan-review dispatch (v6.4.3)" }
-else { "  SELFTEST-FAIL: pm.md lost the worker plan-review dispatch forbid"; $fail = 1 }
+if ((Select-String -Path 'docs\workflow\control-plane-instructions.md' -Pattern 'agent sessions are launched by the human' -Quiet) -and (Select-String -Path (Join-Path $AgentDir 'skills\spawn-worker\SKILL.md') -Pattern "ONLY on the human's explicit order" -Quiet) -and (Select-String -Path 'docs\workflow\control-plane-pm.md' -Pattern 'the plane spawns the reviewer itself — a plane-owned sub-agent, not a terminal session' -Quiet)) { "  ok: spawn model corrected (v6.3): human launches (instructions intro), plane spawns a terminal session only on explicit order (spawn-worker skill), reviewer sub-agent auto-spawned (pm.md)" }
+else { "  SELFTEST-FAIL: spawn model lost (v6.3 correction)"; $fail = 1 }
+if (Select-String -Path 'docs\workflow\control-plane-instructions.md' -Pattern 'workers never dispatch them' -Quiet) { "  ok: instructions intro forbids worker review dispatch (v6.4.3; moved from pm.md in v6.6.8)" }
+else { "  SELFTEST-FAIL: worker review dispatch forbid lost"; $fail = 1 }
 if (Select-String -Path 'docs\workflow\control-plane-pm.md','docs\workflow\control-plane-instructions.md','docs\workflow\verify-duties.md' -Pattern 'launches nothing' -Quiet) { "  SELFTEST-FAIL: stale 'launches nothing' wording present in plane docs"; $fail = 1 }
 else { "  ok: no stale 'launches nothing' wording in plane docs" }
-if ((Select-String -Path 'docs\workflow\control-plane-pm.md' -Pattern 'never stops to ask' -Quiet) -and (Select-String -Path 'docs\workflow\async-inputs.md' -Pattern 'WAIVE <slug>' -Quiet)) { "  ok: §6 defaults to campaign: no blocking ask, waive by charter or WAIVE relay" }
+if ((Select-String -Path 'docs\workflow\control-plane-instructions.md' -Pattern 'never stop to ask' -Quiet) -and (Select-String -Path 'docs\workflow\async-inputs.md' -Pattern 'WAIVE <slug>' -Quiet)) { "  ok: §6 defaults to campaign: no blocking ask (instructions §2), waive by charter or WAIVE relay" }
 else { "  SELFTEST-FAIL: §6 lost the default-campaign rule"; $fail = 1 }
 if (Select-String -Path 'docs\workflow\control-plane-pm.md' -Pattern 'pending decision, not an answer' -Quiet) { "  SELFTEST-FAIL: stale §6 blocking-wait wording present in pm.md"; $fail = 1 }
 else { "  ok: no stale §6 blocking-wait wording in pm.md" }
@@ -453,7 +453,7 @@ if ((Test-Path (Join-Path $AgentDir 'commands\helper.md')) -and (Select-String -
 else { "  SELFTEST-FAIL: helper command missing or lost the declare-role step/brief"; $fail = 1 }
 if ((Test-Path '.history\_templates\intake.template.md') -and (Select-String -Path '.history\_templates\intake.template.md' -Pattern 'Checkable acceptance scope' -Quiet) -and (Select-String -Path '.history\_templates\intake.template.md' -Pattern 'Proposed slug' -Quiet)) { "  ok: intake template present with the required sections" }
 else { "  SELFTEST-FAIL: intake template missing or incomplete"; $fail = 1 }
-if ((Select-String -Path 'docs\workflow\control-plane-pm.md' -Pattern '§0 pre-intake' -Quiet) -and (Select-String -Path 'docs\workflow\control-plane-instructions.md' -Pattern 'Pre-intake \(scoper\)' -Quiet)) { "  ok: pm.md + instructions.md carry the §0 pointers" }
+if ((Select-String -Path 'docs\workflow\control-plane-instructions.md' -Pattern 'Pre-intake \(scoper\)' -Quiet) -and (-not (Select-String -Path 'docs\workflow\control-plane-pm.md' -Pattern '§0 pre-intake' -Quiet))) { "  ok: instructions.md carries §0 (the home); pm.md no longer restates it (v6.6.8 dedup)" }
 else { "  SELFTEST-FAIL: §0 pointers missing from the plane docs"; $fail = 1 }
 if ((Select-String -Path (Join-Path $AgentDir 'hooks\domain-guard.sh') -Pattern 'helper may edit only scripts under .history/_bin/' -Quiet) -and (Select-String -Path (Join-Path $AgentDir 'hooks\domain-guard.sh') -Pattern 'helper/scoper may not stop servers' -Quiet)) { "  ok: helper _bin scripts-only + helper/scoper server-stop deny present in hook" }
 else { "  SELFTEST-FAIL: hook missing the helper _bin scripts-only or server-stop deny"; $fail = 1 }

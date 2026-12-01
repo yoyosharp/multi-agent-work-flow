@@ -575,9 +575,10 @@ grep -q 'session end — shutdown' .history/2026-11-11-evalshutdown/worklog.md \
   && grep -q 'Checkable acceptance scope' .history/_templates/intake.template.md \
   && ok "36c intake template present and init created .history/_pending/" \
   || bad "36c intake template missing or _pending/ not created"
-grep -q '§0 pre-intake' docs/workflow/control-plane-pm.md \
-  && grep -q 'Pre-intake (scoper)' docs/workflow/control-plane-instructions.md \
-  && ok "36d pm.md + instructions.md carry the §0 pointers" \
+grep -q 'Pre-intake (scoper)' docs/workflow/control-plane-instructions.md \
+  && grep -q 'Never auto-grill' docs/workflow/control-plane-instructions.md \
+  && ! grep -q '§0 pre-intake' docs/workflow/control-plane-pm.md \
+  && ok "36d instructions.md carries §0 (the home); pm.md no longer restates it (v6.6.8 dedup)" \
   || bad "36d §0 pointers missing"
 printf '{"tool_name":"Edit","tool_input":{"file_path":"%s/.history/_pending/2026-11-16-x-intake.md"},"cwd":"%s"}' "$PROJ" "$PROJ" \
   | WORKFLOW_ROLE=scoper bash .claude/hooks/domain-guard.sh >/dev/null 2>&1 \
