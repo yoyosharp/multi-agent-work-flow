@@ -3,3 +3,4 @@
 # .workflow-agent/, .workflow-agents/, .workflow-codex/, .history/ and docs/workflow/ keep the
 # installed workflow files machine-local.
 /.workflow/
+.idea
