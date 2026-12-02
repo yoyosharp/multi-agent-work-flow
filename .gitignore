@@ -2,5 +2,4 @@
 # the project repo (ADOPT.md §0). The per-directory .gitignore files under
 # .workflow-agent/, .workflow-agents/, .workflow-codex/, .history/ and docs/workflow/ keep the
 # installed workflow files machine-local.
-/.workflow/
 .idea
