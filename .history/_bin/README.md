@@ -8,7 +8,7 @@ which can drift into permission prompts. Same inventory per platform:
 |---|---|---|
 | `tick` | Change probe: task artifacts, claim rows, worklog tail, worktree state. `--diff` emits changed sections only; unchanged = no output. Emits `POLL-RATE x → y` on cadence transitions. | private snapshots |
 | `clock` | Situational push-wake protocol (v6.5): a faster 3-min cycle, installed only where a push wake is supported (a working harness CLI resume — `codex queue`). Same cycle as `watcher` (diff probe + worker wakes + overdue check + board regen); the general mechanism is `watcher` (see `async-inputs.md` §1), which this does NOT replace. Linux/macOS + Windows (`clock.ps1` via Task Scheduler). | `.history/._runner_state`, `.history/_runner.log` |
-| `watcher` | General polling (v6.6): one cycle every 30 min — the always-installed clock on every platform and harness. Runs `tick --plane --diff`; on a non-empty diff appends a notice to `.history/_runner-notices.md`, attempts the harness wake (`codex queue`), and regenerates the board. Also worker inbox-change wakes, the overdue check, and time-gated stale/relay scans. See `async-inputs.md` §1. | `.history/._poll_state`, `.history/_poll.log`, `.history/_runner-notices.md` |
+| `watcher` | General polling (v6.6): one cycle every 3 min — the always-installed clock on every platform and harness. Runs `tick --plane --diff`; on a non-empty diff appends a notice to `.history/_runner-notices.md`, attempts the harness wake (`codex queue`), and regenerates the board. Also worker inbox-change wakes, the overdue check, and time-gated stale/relay scans. See `async-inputs.md` §1. | `.history/._poll_state`, `.history/_poll.log`, `.history/_runner-notices.md` |
 | `claim-rows` | Shared claim-row parser (v6.5): `claim_rows <workers.md>` → TSV `num<TAB>worker<TAB>phase<TAB>status<TAB>risk` (both header shapes, old shape included); `close_text <worklog.md>` → the last CLOSE block. Sourced by board, tick, status, stale, chain, closecheck, shutdown, selftest. Windows: `claim-rows.ps1`. | no |
 | `wake` | Shared harness wake helper (v6.6.5, Linux/macOS): `harness_wake <role> <slug> <message>` — `codex queue` on Codex, notice fallback otherwise (no other push wake). Sourced by clock.sh, watcher.sh and shutdown.sh. | no |
 | `chain` | Hash-chained evidence log (v6): `chain.sh append <slug>` chains a CLOSE entry, `chain.sh verify <slug>` checks the chain; `closecheck.sh anchors` verifies it at CLOSE. Windows: `chain.ps1` (untested). | task worklog `chain: <hash>` lines |
@@ -40,7 +40,7 @@ lives in one gitignored file.
 
 Register a durable wake for the plane's watcher (`watcher`, every 3 min — the
 general mechanism) and each worker's `tick`. Where a push wake is supported,
-also register the `clock` (every 3 min, situational). One fixed invocation
+also register the `clock` (same cycle, situational). One fixed invocation
 handles each role. Inbox rows and claim changes arrive on the next poll; no
 live-session message channel is required. `tick -Plane` refreshes `plane.lock`
 only while a live plane session holds it (a scheduled cycle never

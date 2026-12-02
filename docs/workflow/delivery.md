@@ -5,7 +5,7 @@ mechanical half (pre-flight presence check + cherry-pick list); this file
 is the plane-side checklist that executes the gate. Run it before any
 DELIVERED flip; record the verdict in the worklog closing entry
 (`- Status: DELIVERED` + the cherry-picked commits + the human approval
-line) — the delivery verdict record (J-M3).
+line) — the delivery verdict record.
 
 ## Pre-flight
 

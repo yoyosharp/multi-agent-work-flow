@@ -158,7 +158,7 @@ check_and_wake() { # check_and_wake — diff-gated wake (the clock's only diff w
 overdue_since_age() { # overdue_since_age <HH:MM> → seconds since that time (today, or yesterday if in the future)
   local hh mm now_sod then_sod
   hh="${1%%:*}"; mm="${1##*:}"
-  now_sod=$(( $(date +%H) * 3600 + $(date +%M) * 60 + $(date +%S) ))
+  now_sod=$(( 10#$(date +%H) * 3600 + 10#$(date +%M) * 60 + 10#$(date +%S) ))
   then_sod=$(( 10#$hh * 3600 + 10#$mm * 60 ))
   if [ "$then_sod" -gt "$now_sod" ]; then echo $(( now_sod - then_sod + 86400 )); else echo $(( now_sod - then_sod )); fi
 }

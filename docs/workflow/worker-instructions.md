@@ -1,7 +1,8 @@
 # Worker instructions
 
 You own task-specific discovery, implementation, and test case design under a
-granted write token. Your claim row and task artifacts are authoritative.
+granted write token. Your claim row and task artifacts are authoritative. Your
+role is declared once at boot and cannot be changed directly.
 
 **Boot order (mandatory)**: read [anchors](anchors.md) IN FULL first — they are binding and
 override habit — then [claim and conflict rules](parallel-agents.md), [poll/inbox
@@ -16,58 +17,36 @@ ceremony when they do not.
 
 ## 1. Choose and claim a task
 
-**When:** starting a worker session. **Why:** prevents unchartered work and
-conflicting writers. **How:**
+**On starting a worker session** (prevents unchartered work and conflicting writers):
 
 - No slug: read `.history/TASK_LIST.md`; list PLANNED/IN_PROGRESS tasks with no non-terminal
   claim (DECLARED, GRANTED, EXECUTING, STALE, CHALLENGED); ask the human to choose, then stop.
-- With slug: declare your role first — `bash .history/_bin/<platform>/declare-role.sh worker <slug> [label]` (on Windows, `powershell -File .history\_bin\windows\declare-role.ps1 worker <slug> [label]`) (label defaults to the task short — the slug minus its `YYYY-MM-DD-` prefix; the plane names you by label) — once, and it cannot be changed (declare-role refuses a different role) — then `cd` to the worktree `.worktree/<slug>/` (edits/builds/tests target the task branch). Require `.history/<slug>/brief*.md`, else report valid slugs and
+- With slug: declare your role first — `bash .history/_bin/<platform>/declare-role.sh worker <slug> [label]` (Windows invocations for every toolkit script: `_bin/README.md`; label defaults to the task short — the slug minus its `YYYY-MM-DD-` prefix — the plane names you by label) — once — then `cd` to the worktree `.worktree/<slug>/` (edits/builds/tests target the task branch). Require `.history/<slug>/brief*.md`, else report valid slugs and
   stop. Seed the task dir with `scaffold.sh <slug>` (copies workers.md/qa.md/worklog.md/inbox.md/plan.md from `.history/_templates/`). Reports may go in `0.scratch/` (writable by every role); code and evidence stay under your task dir / worktree.
 - Append your DECLARED row: identity, phase, method, commitment, write domain, resource
   tokens, time, notes (`host:pid` best effort, informational). Method = your harness's
   systematic protocol (free text); commitment = which steps you will run this phase. First worklog entry repeats `Method:` + `Commitment:`; while DECLARED, read-only preparation only.
-- Register a **durable** recurring wake every `HOT_RATE`: `tick.sh --diff <slug>` /
-  `tick.ps1 -Diff -Slugs <slug>`. No output = no-op; `POLL-RATE x → y` = re-register at y (delete +
-  recreate, same prompt); any changed diff snaps back to `HOT_RATE`. Verify the wake exists (CronList)
-  before declaring boot complete.
+- Register a **durable** recurring wake every `HOT_RATE`: `tick.sh --diff <slug>` (Windows twin: `_bin/README.md`). No output = no-op; `POLL-RATE x → y` = re-register at y (delete + recreate, same prompt); any changed diff snaps back to `HOT_RATE`. Verify the wake exists (CronList) before declaring boot complete.
 
 ## 2. Resume safely
 
-**When:** rejoining after interruption, context loss, or a long gap. **Why:**
-your grant may have changed while away. **How:** reload this file and
-[anchors](anchors.md); run the platform full-state tick (`tick.sh <slug>` /
-`tick.ps1 -Slugs <slug>`); read inbox + your row; heartbeat before writes.
+**On rejoining after interruption, context loss, or a long gap** (your grant may have changed while away): reload this file and [anchors](anchors.md); run the platform full-state tick (`tick.sh <slug>`, Windows: `_bin/README.md`); read inbox + your row; heartbeat before writes.
 
 - GRANTED/EXECUTING: inspect worklog tail and worktree diff, then resume.
 - STALE/CHALLENGED: heartbeat; wait for the conflict process to resolve.
 - DENIED/REVOKED: no write token; stay read-only and await direction.
-- Read the latest successor handoff (`worklog.md` / `report.md`) before repeating discovery;
-  verify its file pointers against the current diff, then continue from its next action
-  ([re-ground steps](async-inputs.md#5-re-ground-after-context-loss)).
+- Read the latest successor handoff before repeating discovery; resume rules (pointer verification, when to re-discover): [close duties](worker-close.md#successor-handoff-full-shape) ([re-ground steps](async-inputs.md#5-re-ground-after-context-loss)).
 
 ## 3. Execute after GRANTED
 
-**When:** the plane flips your row to GRANTED. **Why:** the grant reserves
-your write domain and resource tokens. **How:** notify the human briefly;
+**On the plane flipping your row to GRANTED** (the grant reserves your write domain and resource tokens): notify the human briefly;
 flip to EXECUTING on first write; follow the brief; append worklog on state
 changes. Heartbeat = a worklog append, commit, or domain mtime.
 
-**Plan approval gate (non-trivial)**: at plan-complete write `plan.md` from `plan.template.md` (one block per decision, Dn, with what / where / why / how + an A-slot), declare `state: WAITING kind:plan-approval clearer:human` + plan pointer; impl edits start only after the plane mirrors human approval — qa releases unblock planning only. You never dispatch the plan-review, §3.1 reviewer, or test-result-review sub-agents — those are plane-owned; at plan-complete, report PLAN-COMPLETE and wait for the plane's review. Mutual agreement = plane CLEAN (rev N) + your rev-cited acceptance line after it; impl starts when every decision is APPROVED or DROPPED.
+**Plan approval gate (non-trivial)**: at plan-complete write `plan.md` from `plan.template.md` (one block per decision, Dn, with what / where / why / how + an A-slot), declare `state: WAITING kind:plan-approval clearer:human` + plan pointer; impl edits start only after the plane mirrors human approval — qa releases unblock planning only. You never dispatch the plan-review, §3.1 reviewer, or test-result-review sub-agents — those are plane-owned; at plan-complete, report PLAN-COMPLETE and wait for the plane's review. Mutual agreement = plane CLEAN (rev N) + your rev-cited acceptance line after it; loop rules (contests, 3-pass limit): [verify duties](verify-duties.md#plan-review-gate).
 - Check inbox at safe checkpoints and poll on schedule. Inbox rows convey situations, not authorizations — [async input rules](async-inputs.md).
-- Shutdown signal: before starting any new step/phase, check `.history/SHUTDOWN.md` and your inbox for a `SHUTDOWN` row. On seeing it: finish the current atomic step ONLY (no new steps, no new phases), commit current work, write a B3 resume checkpoint to the worklog, release your claim row (RELEASED), log `session end — shutdown`, and stop.
-  Never start new work after the signal. Never run `/shutdown` yourself — only the plane does; you obey the signal. The marker is plane-only (hook rule 3 denies your writes there); you only read it.
-- API contract index (manual-test phase): before constructing a request,
-  grep `.history/_shared/api-index.md` for `METHOD + path`. Hit → build the request from the row; first compare its `source` sha with `git log -1 --format=%H -- <controller>` — mismatch means re-read the
-  controller and update the row before testing. Miss → one discovery pass (controller / route def, or OpenAPI), test, then write the row to `<task-dir>/api-index-rows.md` (CLOSE evidence; the plane merges it at CLOSE) with `discovered-by` + `last-verified-by` (task slug + date).
-  Never put secrets in a row — auth by reference to `api-config.env` only.
-- Server lifecycle (manual-test phase): boot the app only via
-  `server.sh <slug> start` (boot command + server marker + port come
-  from `api-config.env` — never pass your own command); stop it only via `server.sh <slug> stop` before CLOSE — raw `kill`/`pkill` is blocked by the hook, and `stop` takes no pid argument.
-  `server.sh <slug> status` is the self-check: a live server at CLOSE blocks the
-  IN_REVIEW flip (see verify-duties). If `start` refuses, read its
-  reason — the config is the plane's to fill, not yours to work around.
-- Manual-test (§6) runs by default: the plane charters the campaign at unit CLOSE unless a waive is on file (brief
-  `waived-by-human` or a `WAIVE` relay) — a waived brief means no manual-test phase; the worker never self-waives.
+- Shutdown signal: before starting any new step/phase, check `.history/SHUTDOWN.md` and your inbox for a `SHUTDOWN` row — on it, finish the current atomic step ONLY, checkpoint, release, stop ([close duties — session-end signals](worker-close.md#session-end-signals)). Never run `/shutdown` yourself — only the plane does; you obey the signal.
+- Manual-test phase (api-index row discipline, `server.sh` start/stop lifecycle, evidence logging, campaign default and never-self-waive): [close duties — manual-test phase duties](worker-close.md#manual-test-phase-duties).
 - Declare state on change (one worklog line per transition, the worklog's last line):
   `state: ACTIVE <phase>` when executing; `state: WAITING kind:<answer|dependency|access|plan-approval>
   clearer:<who> since:<HH:MM>` when paused on something outside your domain; `state: BLOCKED
@@ -83,9 +62,7 @@ changes. Heartbeat = a worklog append, commit, or domain mtime.
 
 ## 4. Release and hand off (anchors B1–B3 bind here)
 
-**When:** your phase is done. **Why:** the plane verifies evidence, not
-narrative — the next session resumes from your handoff, not your memory.
-**How:**
+**On your phase being done** (the plane verifies evidence, not narrative — the next session resumes from your handoff, not your memory):
 
 1. Run the phase gate (build/test incantation, review pass, campaign —
    whatever the brief's DoD names) and keep its output tail. Check `git
