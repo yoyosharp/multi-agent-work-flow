@@ -115,8 +115,9 @@ echo "watcher: $pout"
 # parent process chain (claude/codex) or $WORKFLOW_HARNESS; the session ID
 # comes from $WORKFLOW_SESSION_ID (the agent sets it when it knows its own
 # ID — e.g. the Codex thread UUID). If no session ID is recorded, the watcher
-# still writes the notice; only the push wake is unavailable (the agent
-# reads the notice file on its next activation). The agent can record its
+# still writes the notice; the agent reads the notice file on its next
+# activation (a push wake needs a session ID, and only codex supports one).
+# The agent can record its
 # session ID by hand: printf 'harness=codex\nsession=<uuid>\n' >
 # .history/._plane_session
 harness="${WORKFLOW_HARNESS:-}"
@@ -143,9 +144,13 @@ fi
   if [ -n "${WORKFLOW_SESSION_ID:-}" ]; then printf 'session=%s\n' "$WORKFLOW_SESSION_ID"; fi
 } > .history/._plane_session
 if [ -n "${WORKFLOW_SESSION_ID:-}" ]; then
-  echo "plane session recorded: harness=$harness (push wake available)"
+  case "$harness" in
+    codex) echo "plane session recorded: harness=codex session ID recorded (push wake available: codex queue)" ;;
+    claude) echo "plane session recorded: harness=claude session ID recorded; NO push wake on this harness — register your scheduler wake (durable recurring, 3 min; the wake-gate hook makes noops free) and verify it before declaring boot complete" ;;
+    *) echo "plane session recorded: harness=$harness session ID recorded; NO push wake assumed — register your scheduler wake (durable recurring, 3 min) and verify it before declaring boot complete" ;;
+  esac
 else
-  echo "plane session recorded: harness=$harness, no session ID — push wake unavailable until the agent records its session ID in .history/._plane_session (the notice file still carries every wake)"
+  echo "plane session recorded: harness=$harness, no session ID — record your session ID in .history/._plane_session first (the notice file still carries every wake until then)"
 fi
 
 # 5. sweep — one status.sh call; live tasks only, terminal tasks as counts

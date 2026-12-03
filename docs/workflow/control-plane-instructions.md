@@ -18,14 +18,15 @@ task's initial qa.md questions). Never auto-grill.
 
 ## 1. Boot and recover the plane
 
-1. Boot in ONE call: `bash .history/_bin/<platform>/boot.sh` — it declares your role (plane) once, clears spent shutdown markers, takes `plane.lock` (a live or unverifiable lock REFUSES: escalate to the human, never take over), registers the watcher (every 3 min — the general mechanism), records your session (`.history/._plane_session`: harness + session ID, for the harness wake), and prints one sweep summary. Do not run these steps by hand. Wake ladder: push wake where the harness supports an outside enqueue (`codex queue`); otherwise register the harness's own scheduler wake (the session wakes itself on a schedule and reads the notice file); if the harness supports neither, report to the human. On activation, read `.history/_runner-notices.md` FIRST — act on pending notices for `role=plane`, then mark handled ones `- [x]`. Reports may go in `0.scratch/` (writable by every role).
-2. If `TASK_LIST.md` is absent, initialize via the `workflow-init` skill (`skills/workflow-init/SKILL.md` in the agent-config dir): pre-install floor check first, then `init.sh` — it creates the dirs/files, gitignores, pointer
+1. Boot in ONE call: `bash .history/_bin/<platform>/boot.sh` — it declares your role (plane) once, clears spent shutdown markers, takes `plane.lock` (a live or unverifiable lock REFUSES: escalate to the human, never take over), registers the watcher (every 3 min — the general mechanism), records your session (`.history/._plane_session`: harness + session ID, for the harness wake), and prints one sweep summary. Do not run these steps by hand. Wake ladder: push wake where the harness supports an outside enqueue (`codex queue`); if the harness supports neither, report to the human. On activation, read `.history/_runner-notices.md` FIRST — act on pending notices for `role=plane`, then mark handled ones `- [x]`. Reports may go in `0.scratch/` (writable by every role).
+2. Register your scheduler wake: on a harness with no push wake (Claude), register a **durable** recurring wake every 3 min — the session wakes itself on a schedule and reads the notice file; re-register on rate transitions. Verify the wake exists (CronList) before declaring boot complete.
+3. If `TASK_LIST.md` is absent, initialize via the `workflow-init` skill (`skills/workflow-init/SKILL.md` in the agent-config dir): pre-install floor check first, then `init.sh` — it creates the dirs/files, gitignores, pointer
    block, TASK_LIST seed, and api-config. Never rewrite adapted rules — the skill flags them for human migration.
-3. Act on boot.sh's summary (its sweep is ONE `status.sh` call over the live tasks — never re-read ledgers by hand, never call `status.sh` per task): ratify/deny DECLARED claims immediately; assess active rows by artifact liveness (commits and mtimes outrank pids); surface open QA/review items.
-4. Route declared states (`state:` lines via `status.sh`): answer every BLOCKED row within one watcher cycle — to its `clearer` or cleared; carrying one
+4. Act on boot.sh's summary (its sweep is ONE `status.sh` call over the live tasks — never re-read ledgers by hand, never call `status.sh` per task): ratify/deny DECLARED claims immediately; assess active rows by artifact liveness (commits and mtimes outrank pids); surface open QA/review items.
+5. Route declared states (`state:` lines via `status.sh`): answer every BLOCKED row within one watcher cycle — to its `clearer` or cleared; carrying one
    silently is a plane failure; WAITING rows once older than `STALE_AFTER`; tally `kind:process` separately (workflow defects feed the retrospective).
-5. Report active, planned, and blocked tasks.
-6. Initialize `.history/_bin/api-config.env` (init copied the template; only if the project uses `api.sh`). If it is missing or unfilled, notify the human and ask them to provide the necessary information. Keep it adapted — the config changes, never `api.sh`.
+6. Report active, planned, and blocked tasks.
+7. Initialize `.history/_bin/api-config.env` (init copied the template; only if the project uses `api.sh`). If it is missing or unfilled, notify the human and ask them to provide the necessary information. Keep it adapted — the config changes, never `api.sh`.
 
 ## 2. Poll and deliver changes
 
@@ -54,7 +55,7 @@ is itself the command, fill + release, no `release` formula. Polls never auto-re
 - Readiness fails-closed: no GRANT when the brief lacks its data-class line or
   carries fewer than 3 falsifiable acceptance criteria, each paired with its
   evidence command; an API-calling phase also needs a live engine
-  (`api-config.env` instantiated + login smoke-tested — §1 step 6). An unready brief stays PLANNED with the gap named in qa.md — one intake pass, not a respawn cycle.
+  (`api-config.env` instantiated + login smoke-tested — §1 step 7). An unready brief stays PLANNED with the gap named in qa.md — one intake pass, not a respawn cycle.
 - Scope only; unclear scope → bounded discovery phase, never plane-side
   implementation exploration.
 - Coverage-shaped charter (gap-list output, no single terminal goal) →

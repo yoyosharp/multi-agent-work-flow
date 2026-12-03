@@ -16,8 +16,10 @@
 #      (codex queue on Codex; a Claude session has no push wake here —
 #      the notice is the mechanism, read on the agent's next activation),
 #      and regenerate the board. On an empty diff, nothing happens — no
-#      notice, no wake. A failed wake is NOT an error: the notice stays
-#      in the file.
+#      notice, no wake. When the plane is dark (plane.lock absent or
+#      released) the plane-wake is skipped and the cycle continues —
+#      worker wakes, overdue check, and scans still run. A failed wake
+#      is NOT an error: the notice stays in the file.
 #   2. Worker wakes: per-task inbox.md changes against snapshots wake a
 #      WAITING worker — inbox changes only, one wake per slug per cycle,
 #      never on the wake text alone. Each worker wake is a notice
@@ -166,16 +168,22 @@ function Test-WorkerWaiting([string]$taskDir) {
 #    session holds it (pid-gated, v6.6.2); a scheduled cycle never refreshes
 $tickOut = & (Join-Path $PSScriptRoot 'tick.ps1') -Plane -Diff 2>&1 | Out-String
 if ($LASTEXITCODE -ne 0) {
-  Write-PollLog "tick -Plane -Diff failed (rc=$LASTEXITCODE): $tickOut"
-  exit 1
-}
-$diffLines = ($tickOut -split "`n") | Where-Object { $_ -notmatch '^POLL-RATE' -and $_.Trim() -ne '' }
-if ($diffLines.Count -eq 0) { Write-PollLog "empty diff — no wake" }
-else {
-  Write-PollLog "non-empty diff: $($diffLines[0])"
-  Add-Notice 'plane' 'diff' 'plane-wake: .history changed' $tickOut
-  Send-HarnessWake 'plane' '' 'plane-wake: .history changed' | Out-Null
-  Invoke-RegenBoard
+  if ($tickOut -match 'plane\.lock is absent or released') {
+    Write-PollLog "plane dark — plane-wake skipped (plane.lock absent or released); cycle continues"
+    Invoke-RegenBoard
+  } else {
+    Write-PollLog "tick -Plane -Diff failed (rc=$LASTEXITCODE): $tickOut"
+    exit 1
+  }
+} else {
+  $diffLines = ($tickOut -split "`n") | Where-Object { $_ -notmatch '^POLL-RATE' -and $_.Trim() -ne '' }
+  if ($diffLines.Count -eq 0) { Write-PollLog "empty diff — no wake" }
+  else {
+    Write-PollLog "non-empty diff: $($diffLines[0])"
+    Add-Notice 'plane' 'diff' 'plane-wake: .history changed' $tickOut
+    Send-HarnessWake 'plane' '' 'plane-wake: .history changed' | Out-Null
+    Invoke-RegenBoard
+  }
 }
 
 # 2. worker wakes — inbox change + waiting worker

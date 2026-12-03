@@ -16,8 +16,11 @@
 #      to .history/_runner-notices.md, attempt the harness wake
 #      (`codex queue` on Codex), and regenerate
 #      the board. On an empty diff, nothing happens — no notice, no wake.
-#      A failed wake is NOT an error: the notice stays in the file and
-#      the agent reads it on its next activation.
+#      When the plane is dark (plane.lock absent or released) the
+#      plane-wake is skipped and the cycle continues — worker wakes,
+#      overdue check, and scans still run. A failed wake is NOT an
+#      error: the notice stays in the file and the agent reads it on
+#      its next activation.
 #   2. Worker wakes: per-task inbox.md changes against snapshots wake a
 #      WAITING worker — inbox changes only, one wake per slug per cycle,
 #      never on the wake text alone (the worker still runs tick --diff
@@ -117,7 +120,16 @@ check_and_wake() { # check_and_wake — diff-gated notice + wake (the watcher's 
   local tick_out out rc
   tick_out="$(bash "$BIN/tick.sh" --plane --diff 2>&1)"; rc=$?
   out="$(printf '%s' "$tick_out" | grep -v '^POLL-RATE' || true)"
-  if [ "$rc" -ne 0 ]; then log "tick --plane --diff failed (rc=$rc): $tick_out"; return 1; fi
+  if [ "$rc" -ne 0 ]; then
+    case "$tick_out" in
+      *'plane.lock is absent or released'*)
+        log "plane dark — plane-wake skipped (plane.lock absent or released); cycle continues"
+        regen_board
+        return 0 ;;
+      *)
+        log "tick --plane --diff failed (rc=$rc): $tick_out"; return 1 ;;
+    esac
+  fi
   if [ -z "$out" ]; then log "empty diff — no wake"; return 0; fi
   log "non-empty diff — notice + wake: $(printf '%s' "$out" | head -1)"
   notice_add "plane" "diff" "plane-wake: .history changed" "$out"

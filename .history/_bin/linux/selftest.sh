@@ -427,11 +427,14 @@ cp -r "$bin" "$broot/.history/_bin/linux"; cp -r .history/_templates/* "$broot/.
 printf '### demo\n' > "$broot/.history/TASK_LIST.md"; touch "$broot/.history/SHUTDOWN.md" "$broot/.history/._watcher_stop"
 printf '%s\n' '| # | Worker | Host:Pid | Launched-by | Phase | Method | Commitment | Write domain | Resource tokens | Claimed-at | Status | Granted-at | Notes |' '|---|---|---|---|---|---|---|---|---|---|---|---|---|' '| 1 | w1 | h:1 | human | impl | - | - | wt | - | t | EXECUTING | t | - |' > "$broot/.history/2026-11-11-demo/workers.md"
 printf 'state: BLOCKED qa\n' > "$broot/.history/2026-11-11-demo/worklog.md"
-bout=$("$fakebin/claude" env WORKFLOW_ROOT="$broot" bash "$broot/.history/_bin/linux/boot.sh" "$broot" 2>&1)
+bout=$("$fakebin/claude" env WORKFLOW_ROOT="$broot" WORKFLOW_HARNESS=claude WORKFLOW_SESSION_ID=selftest-claude-session bash "$broot/.history/_bin/linux/boot.sh" "$broot" 2>&1)
 printf '%s' "$bout" | grep -q "lock taken" && [ ! -e "$broot/.history/SHUTDOWN.md" ] && [ ! -e "$broot/.history/._watcher_stop" ] \
   && printf '%s' "$bout" | grep -q "EXECUTING" && printf '%s' "$bout" | grep -q "NEEDS-YOU" \
   && ok "boot.sh declares plane, takes the lock, clears spent markers and sweeps live claims in one call" \
   || bad "boot.sh fixture failed: $(printf '%s' "$bout" | tail -2)"
+printf '%s' "$bout" | grep -q "NO push wake on this harness" && printf '%s' "$bout" | grep -q "register your scheduler wake" \
+  && ok "boot.sh message harness-branches: claude + session ID names NO push wake and the scheduler-wake duty" \
+  || bad "boot.sh message still claims a push wake on claude: $(printf '%s' "$bout" | grep 'plane session recorded' | tail -1)"
 # fixture: shutdown is fire-and-forget — signal + teardown, no waiting
 printf '# inbox\n' > "$broot/.history/2026-11-11-demo/inbox.md"
 sout=$("$fakebin/claude" env WORKFLOW_ROOT="$broot" bash -c 'bash "$1/declare-role.sh" plane >/dev/null; bash "$1/shutdown.sh" "$2" selftest' _ "$broot/.history/_bin/linux" "$broot" 2>&1)
@@ -440,6 +443,13 @@ sout=$("$fakebin/claude" env WORKFLOW_ROOT="$broot" bash -c 'bash "$1/declare-ro
   && printf '%s' "$sout" | grep -q "still live" \
   && ok "shutdown.sh broadcasts, stops the watcher, releases the lock and lists still-live claims (no wait)" \
   || bad "shutdown.sh fixture failed: $(printf '%s' "$sout" | tail -2)"
+# fixture: boot message harness-branches — codex + session ID names the push wake
+# (same broot after the shutdown released the lock; the watcher row is already
+# scheduled, so the reinstall is a no-op and no new crontab row leaks)
+cbout=$("$fakebin/claude" env WORKFLOW_ROOT="$broot" WORKFLOW_HARNESS=codex WORKFLOW_SESSION_ID=selftest-codex-session bash "$broot/.history/_bin/linux/boot.sh" "$broot" 2>&1)
+printf '%s' "$cbout" | grep -q "push wake available: codex queue" && ! printf '%s' "$cbout" | grep -q "NO push wake" \
+  && ok "boot.sh message harness-branches: codex + session ID names the push wake (codex queue)" \
+  || bad "boot.sh message wrong on codex: $(printf '%s' "$cbout" | grep 'plane session recorded' | tail -1)"
 # shutdown refuses from a declared worker session
 wout=$("$fakebin/claude" env WORKFLOW_ROOT="$broot" bash -c 'bash "$1/declare-role.sh" worker demo >/dev/null; bash "$1/shutdown.sh" "$2" x' _ "$broot/.history/_bin/linux" "$broot" 2>&1)
 printf '%s' "$wout" | grep -q "SHUTDOWN-REFUSED" \
@@ -884,6 +894,16 @@ STALE_AFTER=0 watcher_run
 tail -15 "$wroot/.history/_poll.log" | grep -q 'overdue check: 1 overdue — oldest: 2026-11-11-demo WAITING kind:pre-test-review' \
   && ok "watcher overdue check flags a WAITING row older than STALE_AFTER" \
   || bad "watcher overdue check missed the stale WAITING row"
+# plane-dark cycle: when the plane lock is released, the watcher skips
+# the plane-wake but the cycle CONTINUES — worker wakes, overdue check,
+# scans still run. A dark plane must not starve the cycle.
+bash "$wroot/.history/_bin/linux/lock.sh" release >/dev/null 2>&1
+STALE_AFTER=0 watcher_run; watcher_rc=$?
+[ "$watcher_rc" -eq 0 ] \
+  && tail -15 "$wroot/.history/_poll.log" | grep -q 'plane dark — plane-wake skipped' \
+  && tail -15 "$wroot/.history/_poll.log" | grep -q 'overdue check: 1 overdue' \
+  && ok "watcher continues the cycle when the plane is dark (plane-wake skipped, overdue check still runs)" \
+  || bad "watcher aborted the cycle when the plane lock was released"
 
 
 echo "== worker wake, Phase 2: inbox change + waiting worker only"
@@ -1681,14 +1701,19 @@ touch "$swroot/.history/._watcher_stop"
 grep -q 'stop marker present — watcher not starting' "$swroot/.history/_poll.log" \
   && ok "watcher logs the stop marker at startup" \
   || bad "watcher did not log the stop marker"
-# without the marker, the watcher runs tick and fails with no lock.
+# without the marker, the watcher runs the cycle; with no lock the plane
+# is dark, so the plane-wake is skipped but the cycle continues (exit 0).
+# The baseline is that the watcher RUNS — the stop marker is what makes
+# it exit early without running tick.
 sproot="$work/shutdown-watcher-root2"
 mkdir -p "$sproot/.history/_bin"
 cp -r .history/_bin/linux "$sproot/.history/_bin/linux"
 (cd "$sproot" && bash .history/_bin/linux/watcher.sh >/dev/null 2>&1)
-[ $? -ne 0 ] \
-  && ok "without the marker, watcher runs tick and fails with no lock" \
-  || bad "watcher passed with no lock — the no-marker baseline is broken"
+[ $? -eq 0 ] \
+  && grep -q 'plane dark — plane-wake skipped' "$sproot/.history/_poll.log" \
+  && [ -d "$sproot/.history/._poll_state" ] \
+  && ok "without the marker, watcher runs the cycle and degrades gracefully with no lock (plane dark, exit 0)" \
+  || bad "watcher failed with no lock, or exited early without running the cycle"
 # init re-run delivers a new command file (and never overwrites adopted ones).
 iprobe2="$work/init-probe2"
 mkdir -p "$iprobe2/.history/_templates" "$iprobe2/.history/_bin"
@@ -1910,6 +1935,17 @@ wgate() { # wgate <json> — prints wake-gate.sh's exit code
 [ "$(wgate '{"source":"loop_wakeup","session_id":"worker-uuid-1","prompt":"tick","cwd":"'"$wgroot"'"}')" = 2 ] \
   && ok "wake gate blocks a loop_wakeup with no pending notice" \
   || bad "wake gate let a loop noop through"
+# Rule 1 reads wakeupSource first (Claude Code ≥2.1 fires carry it and no
+# source field); source is the fallback for older fires.
+[ "$(wgate '{"wakeupSource":"schedule_wakeup","session_id":"worker-uuid-1","prompt":"tick","cwd":"'"$wgroot"'"}')" = 2 ] \
+  && ok "wake gate blocks a wakeupSource schedule_wakeup with no source field" \
+  || bad "wake gate let a wakeupSource noop through"
+[ "$(wgate '{"source":"schedule_wakeup","session_id":"worker-uuid-1","prompt":"tick","cwd":"'"$wgroot"'"}')" = 2 ] \
+  && ok "wake gate still blocks the old source schedule_wakeup" \
+  || bad "wake gate let an old-source noop through"
+[ "$(wgate '{"session_id":"worker-uuid-1","prompt":"hi","cwd":"'"$wgroot"'"}')" = 0 ] \
+  && ok "wake gate lets a prompt with neither wakeupSource nor source through" \
+  || bad "wake gate blocked a prompt with no wakeup field"
 rm -rf "$wgroot/.history/._tick_snapshots" "$wgroot/.history/._poll_state"
 [ "$(wgate '{"source":"schedule_wakeup","session_id":"worker-uuid-1","prompt":"tick","cwd":"'"$wgroot"'"}')" = 0 ] \
   && ok "wake gate lets a scheduled wakeup through when the watcher is stale (backstop)" \

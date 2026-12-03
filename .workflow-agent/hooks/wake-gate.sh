@@ -3,7 +3,7 @@
 #
 # Contract: Claude Code runs this before a prompt reaches the model
 # (matcher: UserPromptSubmit, wired in .claude/settings.json). Input:
-# UserPromptSubmit JSON on stdin (source, session_id, prompt, cwd).
+# UserPromptSubmit JSON on stdin (wakeupSource, source, session_id, prompt, cwd).
 # Output: exit 0 = let the prompt through; exit 2 = block it (reason on
 # stderr — the user sees it, not the model; keep it minimal).
 #
@@ -66,7 +66,7 @@ jfield() { # jfield <name> — the field's string value, or empty
   printf '%s' "$INPUT" | sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" | head -1
 }
 
-SOURCE="$(jfield source)"
+SOURCE="$(jfield wakeupSource)"; [ -n "$SOURCE" ] || SOURCE="$(jfield source)"
 SESSION_ID="$(jfield session_id)"
 CWD="$(jfield cwd)"
 [ -n "$CWD" ] || CWD="$PWD"

@@ -274,11 +274,14 @@ if ((Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern 'Send-HarnessWa
 else { "  SELFTEST-FAIL: watcher.ps1 does not use the harness wake"; $fail = 1 }
 if (Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern 'Minutes 3' -Quiet) { "  ok: watcher.ps1 installs at 3 min (the general cadence)" }
 else { "  SELFTEST-FAIL: watcher.ps1 does not install at 3 min"; $fail = 1 }
+if (Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern 'plane\.lock is absent or released' -Quiet) { "  ok: watcher.ps1 degrades gracefully when the plane is dark (plane-lock check)" }
+else { "  SELFTEST-FAIL: watcher.ps1 has no plane-dark check — a dark plane aborts the cycle"; $fail = 1 }
 if (-not (Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern 'plane-watch' -Quiet)) { "  ok: watcher.ps1 never references the deleted watcher" }
 else { "  SELFTEST-FAIL: watcher.ps1 still references plane-watch"; $fail = 1 }
 # watcher exits at once on the stop marker (fixture: scratch tree
-# carrying the script; tick.ps1 fails with no lock, so the baseline is
-# nonzero and the marker run must be 0 with no state dir).
+# carrying the script; with no lock the plane is dark, so the baseline
+# run exits 0 and logs the plane-dark line — the marker run must be 0
+# with no state dir).
 $pp = Join-Path $work 'shutdown-watcher-root'
 New-Item -ItemType Directory -Path "$pp\.history\_bin\windows" -Force | Out-Null
 Copy-Item (Join-Path $bin 'watcher.ps1') "$pp\.history\_bin\windows\watcher.ps1"
@@ -292,8 +295,8 @@ Copy-Item (Join-Path $bin 'relays.ps1') "$pp\.history\_bin\windows\relays.ps1"
 Copy-Item (Join-Path $bin 'notices.ps1') "$pp\.history\_bin\windows\notices.ps1"
 Copy-Item (Join-Path $bin 'wake.ps1') "$pp\.history\_bin\windows\wake.ps1"
 $null = & powershell -File "$pp\.history\_bin\windows\watcher.ps1" 2>$null; $ppCode = $LASTEXITCODE
-if ($ppCode -ne 0) { "  ok: without the marker, watcher runs tick and fails with no lock" }
-else { "  SELFTEST-FAIL: watcher passed with no lock — the no-marker baseline is broken"; $fail = 1 }
+if (($ppCode -eq 0) -and (Select-String -Path "$pp\.history\_poll.log" -Pattern 'plane dark — plane-wake skipped' -Quiet) -and (Test-Path "$pp\.history\._poll_state")) { "  ok: without the marker, watcher runs the cycle and degrades gracefully with no lock (plane dark, exit 0)" }
+else { "  SELFTEST-FAIL: watcher failed with no lock, or exited early without running the cycle"; $fail = 1 }
 $pp2 = Join-Path $work 'shutdown-watcher-root2'
 New-Item -ItemType Directory -Path "$pp2\.history\_bin\windows" -Force | Out-Null
 Copy-Item (Join-Path $bin 'watcher.ps1') "$pp2\.history\_bin\windows\watcher.ps1"
@@ -373,6 +376,12 @@ else { "  SELFTEST-FAIL: boot.ps1 missing or lost a boot step (declare/lock/poll
 # WORKFLOW_SESSION_ID still wins when set (precedence is in the code).
 if ((Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'CODEX_THREAD_ID' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'CODEX_SESSION_ID' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'WORKFLOW_SESSION_ID' -Quiet)) { "  ok: boot.ps1 reads CODEX_THREAD_ID / CODEX_SESSION_ID for the session record (WORKFLOW_SESSION_ID still wins)" }
 else { "  SELFTEST-FAIL: boot.ps1 does not read the Codex session id for the session record"; $fail = 1 }
+# boot.ps1 session-recorded message harness-branches: claude names NO push
+# wake + the scheduler-wake duty, codex names the push wake (codex queue),
+# unknown assumes no push wake — never "(push wake available)" on a
+# harness that has none. Static (PowerShell does not run on the verifier).
+if ((Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'NO push wake on this harness' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'register your scheduler wake' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'push wake available: codex queue' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern "switch \(\$harness\)" -Quiet)) { "  ok: boot.ps1 message harness-branches (claude: NO push wake + scheduler-wake duty; codex: codex queue)" }
+else { "  SELFTEST-FAIL: boot.ps1 session message does not harness-branch (claude must name NO push wake, codex must name codex queue)"; $fail = 1 }
 
 "== UTF-8 BOM gate (v6.6.2): every package .ps1 starts with EF BB BF"
 # PowerShell 5.1 decodes a BOM-less .ps1 as ANSI — an em dash becomes a
@@ -649,6 +658,8 @@ if ((Test-Path $wg) -and (Select-String -Path $wg -Pattern 'schedule_wakeup' -Qu
 else { "  SELFTEST-FAIL: wake-gate.sh missing, or it does not gate on source / read the notice file / avoids tick --diff"; $fail = 1 }
 if ((Test-Path $wg) -and (Select-String -Path $wg -Pattern 'STALE_AFTER' -Quiet) -and (Select-String -Path $wg -Pattern '_poll_state' -Quiet)) { "  ok: wake-gate.sh carries the stale-poll backstop (lets a wakeup through when the watcher is stale)" }
 else { "  SELFTEST-FAIL: wake-gate.sh missing the stale-poll backstop"; $fail = 1 }
+if ((Test-Path $wg) -and (Select-String -Path $wg -Pattern 'wakeupSource' -Quiet) -and (Select-String -Path $wg -Pattern 'jfield source' -Quiet)) { "  ok: wake-gate.sh reads wakeupSource first, falling back to source (Claude Code >=2.1 fires)" }
+else { "  SELFTEST-FAIL: wake-gate.sh does not read wakeupSource with a source fallback"; $fail = 1 }
 # v6.6 §51 - ladder as backup + polling test matrix (static): tick.ps1
 # must state the ladder is a backup/failsafe, and the test-matrix doc
 # must exist and cover the three activation options.

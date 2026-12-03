@@ -69,9 +69,9 @@ if ($LASTEXITCODE -ne 0) { "watcher: scheduling failed — run watcher.ps1 -Inst
 # (CODEX_THREAD_ID / CODEX_SESSION_ID, equal in Codex 0.172), like
 # declare-role.ps1 reads it (v6.6.6 — without it the push wake is
 # unavailable even though the session id is available to the shell).
-# If no session ID is recorded, the watcher still writes the notice; only the
-# push wake is unavailable (the agent reads the notice file on its next
-# activation). The agent can record its session ID by hand:
+# If no session ID is recorded, the watcher still writes the notice; the agent
+# reads the notice file on its next activation (a push wake needs a session ID,
+# and only codex supports one). The agent can record its session ID by hand:
 #   Set-Content .history\._plane_session "harness=codex`nsession=<uuid>"
 $harness = $env:WORKFLOW_HARNESS
 if (-not $harness) {
@@ -94,9 +94,13 @@ $disc = & powershell -File (Join-Path $Bin 'declare-role.ps1') -Discover 2>$null
 if ($disc -match 'agent-pid=(\d+)') { $sessionLines += "pid=$($Matches[1])" }
 Set-Content -Path '.history\._plane_session' -Value ($sessionLines -join "`n") -Encoding Ascii -NoNewline
 if ($sessionId) {
-  "plane session recorded: harness=$harness (push wake available)"
+  switch ($harness) {
+    'codex' { "plane session recorded: harness=codex session ID recorded (push wake available: codex queue)" }
+    'claude' { "plane session recorded: harness=claude session ID recorded; NO push wake on this harness — register your scheduler wake (durable recurring, 3 min; the wake-gate hook makes noops free) and verify it before declaring boot complete" }
+    default { "plane session recorded: harness=$harness session ID recorded; NO push wake assumed — register your scheduler wake (durable recurring, 3 min) and verify it before declaring boot complete" }
+  }
 } else {
-  "plane session recorded: harness=$harness, no session ID — push wake unavailable until the agent records its session ID in .history\._plane_session (the notice file still carries every wake)"
+  "plane session recorded: harness=$harness, no session ID — record your session ID in .history\._plane_session first (the notice file still carries every wake until then)"
 }
 
 # 5. notices — read the durable notice file and print the pending plane
