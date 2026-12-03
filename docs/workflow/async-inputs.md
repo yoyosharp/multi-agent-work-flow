@@ -4,19 +4,18 @@ Shared by the [worker](worker-instructions.md) and [control plane](control-plane
 The [core spec](control-plane-pm.md) defines Q&A/review gates; the
 [parallel spec](parallel-agents.md) defines claims and timing constants.
 
-## 1. Wake on change (general polling + durable notice file; clock situational)
+## 1. Wake on change (general polling + durable notice file)
 
-**When:** The polling fires, or a worker's own poll fires. **Why:**
-Detect durable state changes without re-reading context on a timer.
-**How:** The polling (`watcher`, every 30 min) is the general
-mechanism — always installed, on every platform and harness. On a
-non-empty diff it appends a notice to `.history/_runner-notices.md`
-and attempts the harness wake (`codex queue`). The
-clock (every 3 min) is situational — only where a push wake is supported.
+**When:** The polling fires, or a worker's own poll fires. **Why:** Detect durable state changes without re-reading context on a timer.
+**How:** The polling (`watcher`, every 3 min) is the general mechanism — always installed, on every
+platform and harness. On a non-empty diff it appends a notice to `.history/_runner-notices.md` and
+attempts the harness wake: push wake (`codex queue`) where the harness supports an outside enqueue;
+else the plane registers the harness's own scheduler wake at boot (the session wakes itself on a
+schedule and reads the notice file); else report to the human.
 
 | Role | Linux/macOS | Windows |
 |---|---|---|
-| Plane | `watcher.sh` via cron, every 30 min (+ `clock.sh` via cron, every 3 min, situational) | `watcher.ps1` via Task Scheduler, every 30 min (+ `clock.ps1`, situational) |
+| Plane | `watcher.sh` via cron, every 3 min | `watcher.ps1` via Task Scheduler, every 3 min |
 | Worker | `.history/_bin/<platform>/tick.sh --diff <slug>` | `powershell -File .history\_bin\windows\tick.ps1 -Diff -Slugs <slug>` |
 
 **The notice file is the durable record.** On activation (boot, resume, or
@@ -27,7 +26,7 @@ summary, AND content (the diff) — read it, do not re-run `tick --diff`.
 Marking handled matters: the wake gate (§50) reads this file — an unmarked notice keeps waking you. A wake is only a nudge; if it cannot be sent, the notice stays in the file.
 
 Workers: no output means no change, so do not reread files or emit a summary.
-On change, read only named artifacts. The poll runs the diff probe once per cycle, writes a notice on a non-empty diff, refreshes `plane.lock` only while a live plane session holds it (a scheduled cycle never refreshes), runs stale/relay scans when due, and runs the overdue check (oldest WAITING first); scan times live in `.history/._poll_state` (watcher) / `.history/._runner_state` (clock), worker polls never refresh the lock. A `POLL-RATE x → y` line governs the worker's own wake cadence (re-register at y minutes). Any changed diff snaps the rate back to `HOT_RATE`. See [toolkit notes](../../.history/_bin/README.md). On a poll/clock wake the plane's visible reply is ONE summary line; the detail goes to the worklog and the board.
+On change, read only named artifacts. The poll runs the diff probe once per cycle, writes a notice on a non-empty diff, refreshes `plane.lock` only while a live plane session holds it (a scheduled cycle never refreshes), runs stale/relay scans when due, and runs the overdue check (oldest WAITING first); scan times live in `.history/._poll_state`, worker polls never refresh the lock. A `POLL-RATE x → y` line governs the worker's own wake cadence (re-register at y minutes). Any changed diff snaps the rate back to `HOT_RATE`. See [toolkit notes](../../.history/_bin/README.md). On a poll wake the plane's visible reply is ONE summary line; the detail goes to the worklog and the board.
 
 ## 2. Consume inbox and human input
 

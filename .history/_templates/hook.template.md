@@ -67,7 +67,7 @@ The adapter is the only part a new harness writes. It has two jobs:
    `.workflow-agent/settings.json` for Claude or `.workflow-codex/hooks.json`
    for Codex), pointing at the adapter.
 3. Wire the harness's wake mechanism to the registry's (pid, harness)
-   key: push (the watcher/clock pushes a wake to the session) where the
+   key: push (the watcher pushes a wake to the session) where the
    harness supports an external wake, pull (the session wakes itself on a
    schedule and reads the notice file) where it does not.
 4. Add the harness to the `declare-role` harness detection and to the
@@ -76,7 +76,7 @@ The adapter is the only part a new harness writes. It has two jobs:
 
 ## Wake direction (for the adapter's session lookup)
 
-- **Codex = push.** The watcher/clock pushes a wake via `codex queue`
+- **Codex = push.** The watcher pushes a wake via `codex queue`
   (needs the thread id + harness from the registry).
 - **Claude = pull.** The session wakes itself via the scheduler and reads
   the notice file (`.history/_runner-notices.md`); no external address

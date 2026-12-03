@@ -2,8 +2,14 @@
 # watcher.sh — the GENERAL polling. One cycle, then exit;
 # the scheduler (cron / Task Scheduler, every 3 min) is the loop.
 # Polling is the general mechanism — always installed, on every platform
-# and harness. The clock is a situational protocol (a push wake, only
-# when the situation supports one); it does NOT replace this.
+# and harness. The wake goes through wake.sh (harness_wake):
+#   1. Push wake — the harness supports enqueueing a message from outside
+#      the session (Codex: `codex queue`); the watcher pushes the wake.
+#   2. Scheduler wake — the harness does not support an outside enqueue,
+#      so the plane registers the harness's own scheduler wake at boot
+#      (the session wakes itself on a schedule and reads the notice file).
+#   3. Report — the harness supports neither; report to the human (the
+#      plane only wakes on a human prompt).
 # One cycle:
 #   1. tick --plane --diff (hard-fails on an unresolvable slug) → on a
 #      non-empty diff, append a notice (kind=diff, summary AND content)
@@ -123,7 +129,7 @@ check_and_wake() { # check_and_wake — diff-gated notice + wake (the watcher's 
 overdue_since_age() { # overdue_since_age <HH:MM> → seconds since that time (today, or yesterday if in the future)
   local hh mm now_sod then_sod
   hh="${1%%:*}"; mm="${1##*:}"
-  now_sod=$(( $(date +%H) * 3600 + $(date +%M) * 60 + $(date +%S) ))
+  now_sod=$(( 10#$(date +%H) * 3600 + 10#$(date +%M) * 60 + 10#$(date +%S) ))
   then_sod=$(( 10#$hh * 3600 + 10#$mm * 60 ))
   if [ "$then_sod" -gt "$now_sod" ]; then echo $(( now_sod - then_sod + 86400 )); else echo $(( now_sod - then_sod )); fi
 }

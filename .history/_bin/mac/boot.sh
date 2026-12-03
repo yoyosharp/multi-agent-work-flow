@@ -6,7 +6,7 @@
 # and each step is a full model turn that re-reads the whole context — so
 # boot was slow and expensive for no reason. The mechanics are here; the
 # plane keeps only the judgement: ratifying claims, answering BLOCKED rows,
-# verifying the clock's scheduled job (an agent action, not a shell one)
+# verifying the watcher's scheduled job (an agent action, not a shell one)
 # and reporting.
 #
 # Usage: boot.sh [project-root]
@@ -16,18 +16,15 @@
 #   3. Takes plane.lock via lock.sh. A live or unverifiable lock REFUSES —
 #      boot.sh never takes a lock over; the plane escalates to the human.
 #   4. Registers the watcher's scheduled job (watcher.sh install,
-#      idempotent — the general mechanism, always installed) and, only
-#      when the situation supports a push wake (a working harness CLI
-#      is present — `codex queue`), the clock's scheduled job
-#      (clock.sh install, idempotent — the situational push-wake cycle).
+#      idempotent — the general mechanism, always installed).
 #      Records the plane session (.history/._plane_session: harness +
 #      session ID, for the harness wake).
-#   5. Prints ONE summary: lock, clock state, and a sweep of the LIVE tasks
+#   5. Prints ONE summary: lock, watcher state, and a sweep of the LIVE tasks
 #      only (status.sh, one call — it already loops every task). DONE /
 #      DELIVERED tasks are listed as counts, never expanded: they hold
 #      nothing to ratify.
 # Exit: 0 = booted · 2 = refused (lock held / role not plane / no .history).
-# Windows: boot is run by hand (clock.ps1 on Task Scheduler).
+# Windows: boot is run by hand (watcher.ps1 on Task Scheduler).
 set -u
 
 ROOT="${1:-$(cd "$(dirname "$0")/../../.." && pwd -P)}"
@@ -108,23 +105,11 @@ lout="$(bash "$BIN/lock.sh" take 2>&1)"; lrc=$?
 echo "lock: $lout"
 [ "$lrc" -eq 0 ] || { echo "BOOT-REFUSED: plane.lock not taken (see above) — escalate to the human, do not retry" >&2; exit 2; }
 
-# 4. watcher (general, always) + clock (situational, only when a push wake
-# is supported) + session record.
-# The watcher is the general mechanism — it is always installed. The clock
-# is situational: install it only when a push wake is supported (a working
-# harness CLI resume is present — `codex queue`).
+# 4. watcher (general, always) + session record.
+# The watcher is the general mechanism — it is always installed.
 pout="$(bash "$BIN/watcher.sh" install 2>&1)"; prc=$?
 echo "watcher: $pout"
 [ "$prc" -ne 0 ] && echo "watcher: scheduling failed — run watcher.sh by hand on a timer (the workflow still works, checks need manual resumes)"
-if [ "${CLOCK_DISABLE:-${RUNNER_DISABLE:-0}}" = "1" ]; then
-  echo "clock: disabled by CLOCK_DISABLE=1 — polling only"
-elif command -v codex >/dev/null 2>&1; then
-  rout="$(bash "$BIN/clock.sh" install 2>&1)"; rrc=$?
-  echo "clock: $rout"
-  [ "$rrc" -ne 0 ] && echo "clock: scheduling failed — the watcher still runs (every 3 min); run clock.sh by hand on a timer for the push wake"
-else
-  echo "clock: not installed — no push wake supported here (no codex CLI); the watcher carries the workflow"
-fi
 # Session record (.history/._plane_session): harness + session ID, for the
 # harness wake (wake.sh harness_wake). The harness is detected from the
 # parent process chain (claude/codex) or $WORKFLOW_HARNESS; the session ID
@@ -174,4 +159,4 @@ blocked="$(grep -E 'BLOCKED|WAITING' "$stmp" || true)"
 if [ -n "$blocked" ]; then echo "NEEDS-YOU (blocked / waiting):"; printf '%s\n' "$blocked" | sed 's/^/  /'; fi
 term="$(sed -n '/^== claims/,/^== declared/p' "$stmp" | grep -cE 'RELEASED' || true)"
 echo "released/terminal claim rows: ${term:-0} (not expanded — nothing to ratify)"
-echo "== boot done: ratify DECLARED claims, answer BLOCKED rows, verify the watcher's scheduled job (and the clock's, if installed), then report"
+echo "== boot done: ratify DECLARED claims, answer BLOCKED rows, verify the watcher's scheduled job, then report"

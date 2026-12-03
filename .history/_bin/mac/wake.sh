@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# wake.sh — shared wake helper (v6.6.5). Dot-sourced by clock.sh,
+# wake.sh — shared wake helper (v6.6.5). Dot-sourced by watcher.sh,
 # watcher.sh, and shutdown.sh.
 #   harness_wake <role> <slug> <message> — the harness adapter (§§39–47):
-#     the watcher/clock calls this so the wake goes through the harness
+#     the watcher calls this so the wake goes through the harness
 #     that owns the session. Codex: `codex queue --thread <session-id>
 #     --message <msg>` (the session ID from .history/._plane_session,
 #     workers in .history/._worker_sessions/<slug>). There is no other

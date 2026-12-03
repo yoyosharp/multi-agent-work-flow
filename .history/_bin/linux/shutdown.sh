@@ -21,12 +21,11 @@
 #      every task with a live claim (DECLARED / GRANTED / EXECUTING /
 #      CHALLENGED), then nudges each such task's worker via the harness
 #      wake (wake.sh harness_wake) so delivery does not depend
-#      on the clock staying alive.
+#      on the watcher staying alive.
 #   3. Stops managed servers via server.sh stop only (blessed path, live
 #      verification) — an unverifiable server is reported, never raw-killed.
-#   4. Calls clock.sh uninstall and watcher.sh uninstall (removes the
-#      scheduled jobs), writes
-#      .history/._watcher_stop (the clock exits at once — the filename is
+#   4. Calls watcher.sh uninstall (removes the scheduled job), writes
+#      .history/._watcher_stop (the watcher exits at once — the filename is
 #      kept so live systems mid-migration are not broken), cleans the legacy
 #      pane registry, appends the shutdown record to SHUTDOWN.md, releases
 #      plane.lock.
@@ -35,8 +34,7 @@
 #      handling — shutdown.sh never force-releases a claim.
 # Exit: 0 = shutdown signalled and plane-side teardown done · 2 = refused.
 # Windows: shutdown.ps1 (v6.6.2) mirrors this script; worker nudges go
-# through the harness wake, and it uninstalls the watcher job as well as the
-# clock job.
+# through the harness wake, and it uninstalls the watcher job.
 set -u
 
 ROOT="${1:-$(cd "$(dirname "$0")/../../.." && pwd -P)}"
@@ -157,8 +155,7 @@ for d in .history/*/; do
   esac
 done
 
-# 4. clock + watcher stop, legacy pane registry, record, lock
-bash "$BIN/clock.sh" uninstall 2>&1 | sed 's/^/clock: /' || echo "clock: uninstall failed — remove the scheduled job by hand"
+# 4. watcher stop, legacy pane registry, record, lock
 bash "$BIN/watcher.sh" uninstall 2>&1 | sed 's/^/watcher: /' || echo "watcher: uninstall failed — remove the scheduled job by hand"
 : > .history/._watcher_stop
 rm -f .history/._plane_pane
@@ -168,7 +165,7 @@ rm -rf .history/._worker_panes
   if [ -n "$live_list" ]; then printf 'claims still live at exit (human closes/kills these sessions):\n%s' "$live_list"; else echo "claims still live at exit: none"; fi
 } >> .history/SHUTDOWN.md
 bash "$BIN/lock.sh" release 2>&1 | sed 's/^/lock: /'
-echo "clock + watcher: scheduled jobs removed, stop marker written (they exit on it); legacy pane registry cleaned; plane.lock released"
+echo "watcher: scheduled job removed, stop marker written (it exits on it); legacy pane registry cleaned; plane.lock released"
 
 # 5. report
 if [ -n "$live_list" ]; then
@@ -177,4 +174,4 @@ if [ -n "$live_list" ]; then
 else
   echo "== no live claims"
 fi
-echo "== shutdown done (fire-and-forget). The clock job is removed by shutdown.sh itself; end this session."
+echo "== shutdown done (fire-and-forget). The watcher job is removed by shutdown.sh itself; end this session."

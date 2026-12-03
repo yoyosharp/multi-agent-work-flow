@@ -40,3 +40,14 @@ an S4U principal, which is what stops the console flash
 pid, released-lock tick diagnostic, battery settings, pwsh docs) and
 the v6.6.1-deferred profile items (sandbox profile promotion, Probe B,
 loopback grant, broker, server reachability).
+
+Decisions resolved for v6.6.9: the Clock is removed; the Watcher is
+the only cycle script (the 3-min cycle: diff-gated plane wake, worker
+wakes, overdue check, via `harness_wake`). The wake ladder: push wake
+where the harness supports an outside enqueue (`codex queue`);
+otherwise the plane registers the harness's own scheduler wake at
+boot; if the harness supports neither, report to the human. The Clock
+scripts move to `dump/deleted-in-v6.6.9/` (linux/mac `clock.sh`,
+windows `clock.ps1`). The Claude session wake moves to 3 min (from
+30 min), matching the watcher cadence, so the plane's response
+latency on Claude is bounded by 3 min.

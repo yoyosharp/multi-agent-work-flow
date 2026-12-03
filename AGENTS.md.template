@@ -17,9 +17,8 @@ On Windows, use `.history/_bin/windows/*.ps1`. The Windows package is
 driven by polling (the general mechanism): a scheduled watcher runs
 `tick --diff` and records every wake notice in
 `.history/_runner-notices.md`, which the agent reads on activation. The
-periodic clock is a situational protocol — it applies only when the
-situation supports a push wake (a working harness CLI resume —
-`codex queue`), adding a faster cycle and prompt delivery on top of the polling. Resume
+watcher pushes the wake where the harness supports an outside enqueue
+(`codex queue`); otherwise the plane registers the harness's own scheduler wake at boot, and if the harness supports neither, report to the human. Resume
 the Codex session when the user or workflow requires another poll. Use the
 package's exact scripts for status, task setup, server lifecycle, and gates.
 

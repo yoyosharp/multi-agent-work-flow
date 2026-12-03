@@ -58,10 +58,9 @@ it, read its receipt, and do only the judgement parts yourself. Never improvise 
    must block (Claude: exit 2; Codex: the JSON deny, `permissionDecision: deny` — the guard exits 0 on Codex,
    so a non-zero exit is NOT a block), file untouched. A passed script smoke test is not a live probe.
    If the live-probe fails, report it and do NOT claim the install is guarded.
-9. **Register the polling (general) and the clock (situational).** Register the polling (cron / Task
-   Scheduler, every 30 min) and verify it before declaring boot complete. The polling is the general
-   mechanism, always installed. Install the clock (cron / Task Scheduler, every 3 min) only when the
-   situation supports a push wake (a working harness CLI resume — `codex queue`).
+9. **Register the polling (general).** Register the polling (cron / Task
+   Scheduler, every 3 min) and verify it before declaring boot complete. The polling is the general
+   mechanism, always installed.
 
 ## Verification (init is not complete until all pass)
 

@@ -200,18 +200,18 @@ Moving the live files under `.workflow/` is a separate, larger change
     on Codex, so a non-zero exit is NOT a block), file untouched. A passed
     script smoke test is not a live probe. If the live-probe fails,
     report it and do NOT claim the install is guarded.
-12. **Register the polling (general) and the clock (situational).**
+12. **Register the polling (general).**
     Register the polling — `watcher` on its own cron / Task Scheduler
-    entry, every 30 min — and verify it before declaring boot complete.
+    entry, every 3 min — and verify it before declaring boot complete.
     The polling is the general mechanism: it is always installed, on
-    every platform and harness. The clock is a situational protocol:
-    install it (cron / Task Scheduler, every 3 min) only when the
-    situation supports a push wake (a working harness CLI resume —
-    `codex queue`). Where no push is supported, there is
-    no clock — polling carries the workflow. Cutover: if this project
-    is migrating from a version whose shutdown left a `._watcher_stop`
-    marker, clear it before the first polling/clock cycle, or the
-    first cycle is silently skipped. Boot records the plane's session
+    every platform and harness. Wake ladder: push wake where the harness
+    supports an outside enqueue (`codex queue`); otherwise register the
+    harness's own scheduler wake (the session wakes itself on a schedule
+    and reads the notice file); if the harness supports neither, report
+    to the human. Cutover: if this project is migrating from a version
+    whose shutdown left a `._watcher_stop` marker, clear it before the
+    first polling cycle, or the first cycle is silently skipped. Boot
+    records the plane's session
     ID (`.history/._plane_session`, workers in
     `._worker_sessions/<slug>`) and the harness type, so the watcher can
     wake the session via the harness adapter (`codex queue` on Codex).
@@ -452,15 +452,15 @@ platform-specific parts, learned from running the workflow on both.
 ### Linux
 
 - Scripts are `.history/_bin/linux/*.sh` (bash). Cron is the
-  scheduler (`crontab`); the polling entry is every 30 min, the
-  clock (situational) every 3 min. The push wake is `codex queue`
+  scheduler (`crontab`); the polling entry is every 3 min.
+  The push wake is `codex queue`
   (session ID from `.history/._plane_session`).
 
 ### Windows
 
 - Scripts are `.history/_bin/windows/*.ps1` (PowerShell 5.1+).
-  Task Scheduler is the scheduler; the polling entry is every 30 min,
-  the clock (situational) every 3 min. There is no file
+  Task Scheduler is the scheduler; the polling entry is every 3 min.
+  There is no file
   watcher — the polling + notice file carry the workflow. Resume the
   Codex session when the user or workflow requires another poll.
   PowerShell here-strings and `param()` placement are checked by the
@@ -468,8 +468,7 @@ platform-specific parts, learned from running the workflow on both.
 - The plane boots in ONE call: `powershell -File
   .history\_bin\windows\boot.ps1` (mirrors `linux/boot.sh`) —
   it declares the plane role, clears spent shutdown markers, takes
-  `plane.lock`, installs the watcher (always) and the clock (only when a
-  Codex CLI is present for the push wake), records the plane session,
+  `plane.lock`, installs the watcher (always), records the plane session,
   reads the pending plane notices, and prints one sweep. The
   installers register their Task Scheduler actions headless
   (`-WindowStyle Hidden`) and use a finite 3650-day
@@ -487,9 +486,9 @@ platform-specific parts, learned from running the workflow on both.
   same role check (`declare-role.ps1 -Discover` finds the caller
   agent pid; the lock-holder fallback is the same), same broadcast
   and fire-and-forget semantics (no end-state verification). Windows-only differences: worker nudges go
-  through the harness wake (`codex queue`), and it uninstalls both the clock and the watcher scheduled
-  jobs.
-- Scheduled-task principal: the clock and watcher jobs are
+  through the harness wake (`codex queue`), and it uninstalls the watcher scheduled
+  job.
+- Scheduled-task principal: the watcher job is
   registered with an S4U principal (`New-ScheduledTaskPrincipal
   -UserId $env:USERNAME -LogonType S4U -RunLevel Limited`) — no
   window, no stored password. S4U is the console-flash fix:

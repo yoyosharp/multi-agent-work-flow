@@ -1,8 +1,14 @@
 ﻿# watcher.ps1 — the GENERAL polling (Windows). One cycle,
 # then exit; the scheduler (Task Scheduler, every 3 min) is the loop.
 # Polling is the general mechanism — always installed, on every platform
-# and harness. The clock is a situational protocol (a push wake, only
-# when the situation supports one); it does NOT replace this.
+# and harness. The wake goes through wake.ps1 (harness_wake):
+#   1. Push wake — the harness supports enqueueing a message from outside
+#      the session (Codex: `codex queue`); the watcher pushes the wake.
+#   2. Scheduler wake — the harness does not support an outside enqueue,
+#      so the plane registers the harness's own scheduler wake at boot
+#      (the session wakes itself on a schedule and reads the notice file).
+#   3. Report — the harness supports neither; report to the human (the
+#      plane only wakes on a human prompt).
 # One cycle:
 #   1. tick.ps1 -Plane -Diff (hard-fails on an unresolvable slug) → on a
 #      non-empty diff, append a notice (kind=diff, summary AND content)
@@ -83,7 +89,7 @@ if ($Install) {
     # P99999999DT23H59M59S, which Task Scheduler rejects on Windows 11
     # (the v6.6 migration found it live on watcher.ps1 — the local
     # fix used 3650 days). 3650 days (~10 years) is effectively
-    # "forever" for a scheduled task and is accepted. Same in clock.ps1.
+    # "forever" for a scheduled task and is accepted.
     $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 3) -RepetitionDuration (New-TimeSpan -Days 3650)
     # S4U principal (v6.6.2): the task runs in the background with no
     # window and no stored password — this is the console-flash fix.

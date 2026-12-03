@@ -427,7 +427,7 @@ cp -r "$bin" "$broot/.history/_bin/linux"; cp -r .history/_templates/* "$broot/.
 printf '### demo\n' > "$broot/.history/TASK_LIST.md"; touch "$broot/.history/SHUTDOWN.md" "$broot/.history/._watcher_stop"
 printf '%s\n' '| # | Worker | Host:Pid | Launched-by | Phase | Method | Commitment | Write domain | Resource tokens | Claimed-at | Status | Granted-at | Notes |' '|---|---|---|---|---|---|---|---|---|---|---|---|---|' '| 1 | w1 | h:1 | human | impl | - | - | wt | - | t | EXECUTING | t | - |' > "$broot/.history/2026-11-11-demo/workers.md"
 printf 'state: BLOCKED qa\n' > "$broot/.history/2026-11-11-demo/worklog.md"
-bout=$("$fakebin/claude" env WORKFLOW_ROOT="$broot" CLOCK_DISABLE=1 bash "$broot/.history/_bin/linux/boot.sh" "$broot" 2>&1)
+bout=$("$fakebin/claude" env WORKFLOW_ROOT="$broot" bash "$broot/.history/_bin/linux/boot.sh" "$broot" 2>&1)
 printf '%s' "$bout" | grep -q "lock taken" && [ ! -e "$broot/.history/SHUTDOWN.md" ] && [ ! -e "$broot/.history/._watcher_stop" ] \
   && printf '%s' "$bout" | grep -q "EXECUTING" && printf '%s' "$bout" | grep -q "NEEDS-YOU" \
   && ok "boot.sh declares plane, takes the lock, clears spent markers and sweeps live claims in one call" \
@@ -486,7 +486,7 @@ grep -qxF '.history/*' "$iprobe/.gitignore" && grep -qxF '!.history/_shared/' "$
   || bad "init is missing the intake template"
 [ -x "$iprobe/.history/_bin/linux/tick.sh" ] && [ -x "$iprobe/.history/_bin/linux/merge-index.sh" ] && [ -x "$iprobe/.claude/hooks/domain-guard.sh" ] \
   && ok "init makes platform scripts + hook executable (fresh extracts ship 644)" \
-  || bad "init left scripts non-executable — status.sh/clock.sh call siblings directly"
+  || bad "init left scripts non-executable — status.sh/watcher.sh call siblings directly"
 grep -q 'workflow-pointer: v6' "$iprobe/CLAUDE.md" 2>/dev/null \
   && ok "init installs the spec-pointer block" \
   || bad "init installed no pointer block"
@@ -817,9 +817,9 @@ bash "$ocprobe/.history/_bin/linux/init.sh" "$ocprobe" 2>&1 | grep -q 'has no MT
   || bad "init did not flag the missing server keys"
 srv_cleanup
 
-echo "== clock (v6.5): one cycle, diff-gated wake, overdue check"
+echo "== watcher: one cycle, diff-gated wake, overdue check"
 # fixture: a minimal project with a lock held and one task worklog.
-# The clock runs one cycle and exits — no inotifywait, no --test-mode.
+# The watcher runs one cycle and exits — no inotifywait, no --test-mode.
 wroot="$work/watch-root"
 mkdir -p "$wroot/.history/2026-11-11-demo" "$wroot/.worktree/demo" "$wroot/.history/_bin"
 cp -r .history/_bin/linux "$wroot/.history/_bin/linux"
@@ -832,55 +832,61 @@ printf '%s\n' \
   > "$wroot/.history/2026-11-11-demo/workers.md"
 bash "$wroot/.history/_bin/linux/lock.sh" take >/dev/null 2>&1
 bash "$wroot/.history/_bin/linux/tick.sh" --plane --diff >/dev/null 2>&1 # baseline snapshot
-clock_run() { # clock_run — one cycle in the fixture
-  (cd "$wroot" && bash .history/_bin/linux/clock.sh >/dev/null 2>&1)
+watcher_run() { # watcher_run — one cycle in the fixture
+  (cd "$wroot" && bash .history/_bin/linux/watcher.sh >/dev/null 2>&1)
 }
-clock_run
-grep -q 'empty diff — no wake' "$wroot/.history/_runner.log" \
-  && ok "clock stays silent on an empty diff" \
-  || bad "clock woke (or crashed) on an empty diff"
+watcher_run
+grep -q 'empty diff — no wake' "$wroot/.history/_poll.log" \
+  && ok "watcher stays silent on an empty diff" \
+  || bad "watcher woke (or crashed) on an empty diff"
 printf '2026-11-11 10:05 — progress note\n' >> "$wroot/.history/2026-11-11-demo/worklog.md"
-clock_run
-grep -q 'non-empty diff' "$wroot/.history/_runner.log" \
-  && ok "clock notices a non-empty diff" \
-  || bad "clock missed a non-empty diff"
-grep -q 'no push wake for plane (harness=unknown) — notice stays in _runner-notices.md' "$wroot/.history/_runner.log" \
-  && ok "clock falls back to the notice file when no push wake is available" \
-  || bad "clock woke (or logged no fallback) without a push wake"
-# track G: clock regenerates the static board after a non-empty diff.
+watcher_run
+grep -q 'non-empty diff' "$wroot/.history/_poll.log" \
+  && ok "watcher notices a non-empty diff" \
+  || bad "watcher missed a non-empty diff"
+grep -q 'no push wake for plane (harness=unknown) — notice stays in _runner-notices.md' "$wroot/.history/_poll.log" \
+  && ok "watcher falls back to the notice file when no push wake is available" \
+  || bad "watcher woke (or logged no fallback) without a push wake"
+# track G: watcher regenerates the static board after a non-empty diff.
 printf 'SENTINEL-OLD-BOARD\n' > "$wroot/.history/board.html"
 printf '2026-11-11 10:12 — progress note\n' >> "$wroot/.history/2026-11-11-demo/worklog.md"
-clock_run
-grep -q 'board regenerated' "$wroot/.history/_runner.log" \
+watcher_run
+grep -q 'board regenerated' "$wroot/.history/_poll.log" \
   && ! grep -q 'SENTINEL-OLD-BOARD' "$wroot/.history/board.html" \
-  && ok "clock regenerates board.html after a non-empty diff" \
-  || bad "clock did not regenerate board.html"
+  && ok "watcher regenerates board.html after a non-empty diff" \
+  || bad "watcher did not regenerate board.html"
 # ...and a board.html-only change must not start a new cycle (board.html is
 # outside tick's diff — a regen cannot self-trigger).
 printf '<!-- board-only touch -->\n' >> "$wroot/.history/board.html"
 cp "$wroot/.history/board.html" "$work/board-after-regen.html"
-clock_run
-tail -5 "$wroot/.history/_runner.log" | grep -q 'empty diff — no wake' \
+watcher_run
+tail -5 "$wroot/.history/_poll.log" | grep -q 'empty diff — no wake' \
   && cmp -s "$wroot/.history/board.html" "$work/board-after-regen.html" \
   && ok "board.html-only change: empty diff, no regen, no wake loop" \
-  || bad "board.html write re-triggered the clock"
+  || bad "board.html write re-triggered the watcher"
+# octal guard (v6.6.9): now_sod must use 10# on the date fields — bash parses
+# a leading-0 number as octal, so 08/09 error and the age comes out empty,
+# which makes the overdue check skip the row (it looked like a flake).
+[ "$(grep -Fh 'now_sod=$(( 10#$(date +%H)' "$bin/watcher.sh" "$bin/../mac/watcher.sh" | wc -l)" = 2 ] \
+  && ok "now_sod uses 10# in watcher.sh (linux + mac)" \
+  || bad "now_sod lost the 10# octal guard in watcher.sh"
 # overdue check (v6.5 §8.3): a WAITING row older than STALE_AFTER wakes the
 # plane with the oldest item first — this is what surfaces a dead
 # plan-review sub-agent (no verdict, row ages).
 past_epoch=$(( $(date +%s) - 120 ))
 past_hm="$(date -u -d "@$past_epoch" '+%H:%M' 2>/dev/null || date -u -r "$past_epoch" '+%H:%M')"
 printf -- '- state: WAITING kind:pre-test-review clearer:plane since:%s\n' "$past_hm" >> "$wroot/.history/2026-11-11-demo/worklog.md"
-STALE_AFTER=0 clock_run
+STALE_AFTER=0 watcher_run
 # tail -15, not -5: the lines logged after the overdue check vary (harness
 # wake, stale/relay scans when due), and a tight window flakes when the
 # scan logs land after it. The cycle logs ~10 lines, so 15 still scopes
 # the check to this cycle (the stale row was only just appended).
-tail -15 "$wroot/.history/_runner.log" | grep -q 'overdue check: 1 overdue — oldest: 2026-11-11-demo WAITING kind:pre-test-review' \
-  && ok "clock overdue check flags a WAITING row older than STALE_AFTER" \
-  || bad "clock overdue check missed the stale WAITING row"
+tail -15 "$wroot/.history/_poll.log" | grep -q 'overdue check: 1 overdue — oldest: 2026-11-11-demo WAITING kind:pre-test-review' \
+  && ok "watcher overdue check flags a WAITING row older than STALE_AFTER" \
+  || bad "watcher overdue check missed the stale WAITING row"
 
 
-echo "== worker wake, Phase 2 (v6.5 clock): inbox change + waiting worker only"
+echo "== worker wake, Phase 2: inbox change + waiting worker only"
 wwroot="$work/wwatch-root"
 mkdir -p "$wwroot/.history/_bin" "$wwroot/.worktree/alpha" "$wwroot/.worktree/beta"
 cp -r .history/_bin/linux "$wwroot/.history/_bin/linux"
@@ -900,16 +906,16 @@ mkww alpha WAITING
 mkww beta ACTIVE
 bash "$wwroot/.history/_bin/linux/lock.sh" take >/dev/null 2>&1
 bash "$wwroot/.history/_bin/linux/tick.sh" --plane --diff >/dev/null 2>&1 # baseline snapshot
-wwatch_run() { # wwatch_run — one clock cycle (inbox changes are found by the cycle's snapshot scan)
-  (cd "$wwroot" && bash .history/_bin/linux/clock.sh >/dev/null 2>&1)
+wwatch_run() { # wwatch_run — one watcher cycle (inbox changes are found by the cycle's snapshot scan)
+  (cd "$wwroot" && bash .history/_bin/linux/watcher.sh >/dev/null 2>&1)
 }
 wwatch_run
-grep -q 'woke worker' "$wwroot/.history/_runner.log" 2>/dev/null \
+grep -q 'woke worker' "$wwroot/.history/_poll.log" 2>/dev/null \
   && bad "worker woken on first run (snapshots must baseline silently)" \
   || ok "first run baselines inbox snapshots without waking"
 printf 'plane: please answer Q1\n' >> "$wwroot/.history/2026-11-11-alpha/inbox.md"
 wwatch_run
-grep -q 'no push wake for worker 2026-11-11-alpha (harness=unknown) — notice stays in _runner-notices.md' "$wwroot/.history/_runner.log" \
+grep -q 'no push wake for worker 2026-11-11-alpha (harness=unknown) — notice stays in _runner-notices.md' "$wwroot/.history/_poll.log" \
   && ok "inbox change attempts the wake for the waiting worker (no push wake — notice carries it)" \
   || bad "inbox change did not attempt the waiting worker's wake"
 grep -q 'worker-wake: inbox changed for alpha' "$wwroot/.history/_runner-notices.md" \
@@ -918,45 +924,45 @@ grep -q 'worker-wake: inbox changed for alpha' "$wwroot/.history/_runner-notices
   || bad "worker-wake notice missing for alpha or leaked to beta"
 printf 'plane: please answer Q2\n' >> "$wwroot/.history/2026-11-11-beta/inbox.md"
 wwatch_run
-grep -q 'inbox changed for 2026-11-11-beta but worker is not waiting' "$wwroot/.history/_runner.log" \
+grep -q 'inbox changed for 2026-11-11-beta but worker is not waiting' "$wwroot/.history/_poll.log" \
   && ok "ACTIVE worker is not woken by its inbox change" \
   || bad "ACTIVE worker was woken (or the reason was not logged)"
 mkww gamma WAITING
 wwatch_run # baseline gamma's inbox snapshot
 printf 'plane: please answer Q3\n' >> "$wwroot/.history/2026-11-11-gamma/inbox.md"
 wwatch_run
-grep -q 'no push wake for worker 2026-11-11-gamma (harness=unknown) — notice stays in _runner-notices.md' "$wwroot/.history/_runner.log" \
+grep -q 'no push wake for worker 2026-11-11-gamma (harness=unknown) — notice stays in _runner-notices.md' "$wwroot/.history/_poll.log" \
   && ok "waiting worker with no push wake stays on polling, no crash" \
   || bad "waiting worker was woken or the watcher crashed"
 
-echo "== clock: one cycle and exits, install/uninstall (v6.5)"
-# no long-running process: the clock runs one cycle and exits; the
+echo "== watcher: one cycle and exits, install/uninstall"
+# no long-running process: the watcher runs one cycle and exits; the
 # scheduler (cron / Task Scheduler, every 3 min) is the loop.
-rroot="$work/clock-root"
+rroot="$work/watcher-root"
 mkdir -p "$rroot/.history/_bin"
 cp -r .history/_bin/linux "$rroot/.history/_bin/linux"
 cp .history/_templates/TASK_LIST.template.md "$rroot/.history/TASK_LIST.md"
 chmod +x "$rroot/.history/_bin/linux/"*.sh # installed state (fresh extracts ship 644)
 (cd "$rroot" && bash .history/_bin/linux/lock.sh take >/dev/null 2>&1)
-(cd "$rroot" && bash .history/_bin/linux/clock.sh >/dev/null 2>&1)
+(cd "$rroot" && bash .history/_bin/linux/watcher.sh >/dev/null 2>&1)
 [ $? -eq 0 ] \
-  && ok "clock runs one cycle and exits 0" \
-  || bad "clock did not exit cleanly"
-[ -d "$rroot/.history/._runner_state" ] \
-  && ok "clock wrote its state dir" \
-  || bad "clock wrote no state dir"
-# 11-18 fix: no clock (or its subshell) may outlive the fixture — the leak
+  && ok "watcher runs one cycle and exits 0" \
+  || bad "watcher did not exit cleanly"
+[ -d "$rroot/.history/._poll_state" ] \
+  && ok "watcher wrote its state dir" \
+  || bad "watcher wrote no state dir"
+# 11-18 fix: no watcher (or its subshell) may outlive the fixture — the leak
 # was orphaned subshells on deleted fixture cwds.
 sleep 0.5 # let the cycle's processes finish
 leak=0
-rroot_abs="$(pwd -P)/$work/clock-root" # readlink returns absolute cwds; $rroot is relative
-for _p in $(pgrep -f 'clock\.sh' 2>/dev/null); do
+rroot_abs="$(pwd -P)/$work/watcher-root" # readlink returns absolute cwds; $rroot is relative
+for _p in $(pgrep -f 'watcher\.sh' 2>/dev/null); do
   _c=$(readlink "/proc/$_p/cwd" 2>/dev/null || true)
   case "$_c" in "$rroot_abs"*) leak=1 ;; esac
 done
 [ "$leak" = 0 ] \
-  && ok "no clock processes leak from the fixture" \
-  || bad "clock processes leaked (cwd under $rroot)"
+  && ok "no watcher processes leak from the fixture" \
+  || bad "watcher processes leaked (cwd under $rroot)"
 # install/uninstall: marker-tagged crontab entry, idempotent (fake crontab).
 mkdir -p "$work/fakebin4"
 cat > "$work/fakebin4/crontab" <<'FAKECRON'
@@ -973,18 +979,18 @@ chmod +x "$work/fakebin4/crontab"
 fakebin4_abs="$PWD/$work/fakebin4"
 export FAKE_CRONTAB_FILE="$PWD/$work/fake-crontab"
 rm -f "$FAKE_CRONTAB_FILE"
-(cd "$rroot" && PATH="$fakebin4_abs:$PATH" bash .history/_bin/linux/clock.sh install >/dev/null 2>&1)
-grep -q "workflow-clock $rroot_abs" "$FAKE_CRONTAB_FILE" \
-  && ok "clock install registers the marker-tagged cron job" \
-  || bad "clock install did not register the cron job"
-(cd "$rroot" && PATH="$fakebin4_abs:$PATH" bash .history/_bin/linux/clock.sh install >/dev/null 2>&1)
-[ "$(grep -c 'workflow-clock' "$FAKE_CRONTAB_FILE")" -eq 1 ] \
-  && ok "clock install is idempotent" \
-  || bad "clock install duplicated the cron entry"
-(cd "$rroot" && PATH="$fakebin4_abs:$PATH" bash .history/_bin/linux/clock.sh uninstall >/dev/null 2>&1)
-! grep -q 'workflow-clock' "$FAKE_CRONTAB_FILE" \
-  && ok "clock uninstall removes the cron job" \
-  || bad "clock uninstall left the cron entry"
+(cd "$rroot" && PATH="$fakebin4_abs:$PATH" bash .history/_bin/linux/watcher.sh install >/dev/null 2>&1)
+grep -q "workflow-watcher $rroot_abs" "$FAKE_CRONTAB_FILE" \
+  && ok "watcher install registers the marker-tagged cron job" \
+  || bad "watcher install did not register the cron job"
+(cd "$rroot" && PATH="$fakebin4_abs:$PATH" bash .history/_bin/linux/watcher.sh install >/dev/null 2>&1)
+[ "$(grep -c 'workflow-watcher' "$FAKE_CRONTAB_FILE")" -eq 1 ] \
+  && ok "watcher install is idempotent" \
+  || bad "watcher install duplicated the cron entry"
+(cd "$rroot" && PATH="$fakebin4_abs:$PATH" bash .history/_bin/linux/watcher.sh uninstall >/dev/null 2>&1)
+! grep -q 'workflow-watcher' "$FAKE_CRONTAB_FILE" \
+  && ok "watcher uninstall removes the cron job" \
+  || bad "watcher uninstall left the cron entry"
 unset FAKE_CRONTAB_FILE
 
 echo "== watcher (v6.6): the GENERAL polling, notice file, harness wake"
@@ -1019,9 +1025,6 @@ grep -q 'harness_wake' .history/_bin/linux/wake.sh && grep -q 'no push wake' .hi
 grep -q 'watcher.sh.*install' .history/_bin/linux/boot.sh && grep -q '_plane_session' .history/_bin/linux/boot.sh \
   && ok "boot.sh registers the watcher and records the plane session" \
   || bad "boot.sh does not register the watcher / record the session"
-grep -q 'situational' .history/_bin/linux/clock.sh && grep -q 'watcher' .history/_bin/linux/clock.sh \
-  && ok "clock.sh is situational (the watcher is general, the clock is not the default)" \
-  || bad "clock.sh still presents itself as the default"
 # Functional: run watcher.sh in a fixture root — empty diff exits 0 with
 # no notice; a changed task file writes a diff notice to the notice file.
 proot="$work/poll-root"
@@ -1428,17 +1431,14 @@ rm -f "$work/bom-fixture.ps1"
 # gating, declare-role -Discover. No PowerShell host here, so these are
 # static greps on the package copy (the Windows eval runs the same
 # checks as scenarios 42-44; the BOM gate is (e) above).
-grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' .history/_bin/windows/clock.ps1 \
-  && grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' .history/_bin/windows/watcher.ps1 \
-  && grep -q '\-Principal \$principal' .history/_bin/windows/clock.ps1 \
+grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' .history/_bin/windows/watcher.ps1 \
   && grep -q '\-Principal \$principal' .history/_bin/windows/watcher.ps1 \
-  && ok "clock + watcher installers register with an S4U principal (v6.6.2)" \
-  || bad "S4U principal missing from clock.ps1 or watcher.ps1 -Install"
+  && ok "watcher installer registers with an S4U principal (v6.6.2)" \
+  || bad "S4U principal missing from watcher.ps1 -Install"
 [ -f .history/_bin/windows/shutdown.ps1 ] \
   && grep -q 'declare-role.ps1.*-Discover' .history/_bin/windows/shutdown.ps1 \
   && grep -q '\._watcher_stop' .history/_bin/windows/shutdown.ps1 \
   && grep -q 'lock.ps1.*release' .history/_bin/windows/shutdown.ps1 \
-  && grep -q 'clock.ps1.*-Uninstall' .history/_bin/windows/shutdown.ps1 \
   && grep -q 'watcher.ps1.*-Uninstall' .history/_bin/windows/shutdown.ps1 \
   && ok "shutdown.ps1 exists with role check, stop marker, job uninstalls, lock release (v6.6.2)" \
   || bad "shutdown.ps1 missing or incomplete"
@@ -1644,7 +1644,7 @@ grep -q "never dispatch" "$AGENT_DIR/commands/worker.md" \
   && ok "forbid rule stated in worker.md + all three review skills (v6.4.3)" \
   || bad "forbid rule missing from a review skill or worker.md"
 
-echo "== /shutdown (v6.1): plane-only command, marker denied to workers, clock stop"
+echo "== /shutdown (v6.1): plane-only command, marker denied to workers, watcher stop"
 [ -f "$AGENT_DIR/commands/shutdown.md" ] \
   && ok "shutdown command present under $AGENT_DIR/commands/" \
   || bad "shutdown command missing from $AGENT_DIR/commands/"
@@ -1664,31 +1664,31 @@ grep -q "shutdown.sh" "$AGENT_DIR/commands/shutdown.md" \
 [ "$(hook plane "" "$(j_edit "$hr/.history/SHUTDOWN.md" "$hr")")" = 0 ] \
   && ok "hook allows the plane to write the shutdown marker" \
   || bad "hook blocked the plane's shutdown marker write"
-# clock exits on the stop marker: the startup check fires before any
-# state write — a stillborn clock leaves no state dir (there is no
-# loop-top check to test: a single-cycle clock has no mid-run).
-swroot="$work/shutdown-clock-root"
+# watcher exits on the stop marker: the startup check fires before any
+# state write — a stillborn watcher leaves no state dir (there is no
+# loop-top check to test: a single-cycle watcher has no mid-run).
+swroot="$work/shutdown-watcher-root"
 mkdir -p "$swroot/.history/_bin"
 cp -r .history/_bin/linux "$swroot/.history/_bin/linux"
 touch "$swroot/.history/._watcher_stop"
-(cd "$swroot" && bash .history/_bin/linux/clock.sh >/dev/null 2>&1)
+(cd "$swroot" && bash .history/_bin/linux/watcher.sh >/dev/null 2>&1)
 [ $? -eq 0 ] \
-  && ok "clock exits 0 on the stop marker without running tick" \
-  || bad "clock did not exit cleanly on the stop marker"
-[ ! -d "$swroot/.history/._runner_state" ] \
-  && ok "clock with the marker runs no scans (no state dir)" \
-  || bad "clock with the marker still ran scans"
-grep -q 'stop marker present — clock not starting' "$swroot/.history/_runner.log" \
-  && ok "clock logs the stop marker at startup" \
-  || bad "clock did not log the stop marker"
-# without the marker, the clock runs tick and fails with no lock.
-sproot="$work/shutdown-clock-root2"
+  && ok "watcher exits 0 on the stop marker without running tick" \
+  || bad "watcher did not exit cleanly on the stop marker"
+[ ! -d "$swroot/.history/._poll_state" ] \
+  && ok "watcher with the marker runs no scans (no state dir)" \
+  || bad "watcher with the marker still ran scans"
+grep -q 'stop marker present — watcher not starting' "$swroot/.history/_poll.log" \
+  && ok "watcher logs the stop marker at startup" \
+  || bad "watcher did not log the stop marker"
+# without the marker, the watcher runs tick and fails with no lock.
+sproot="$work/shutdown-watcher-root2"
 mkdir -p "$sproot/.history/_bin"
 cp -r .history/_bin/linux "$sproot/.history/_bin/linux"
-(cd "$sproot" && bash .history/_bin/linux/clock.sh >/dev/null 2>&1)
+(cd "$sproot" && bash .history/_bin/linux/watcher.sh >/dev/null 2>&1)
 [ $? -ne 0 ] \
-  && ok "without the marker, clock runs tick and fails with no lock" \
-  || bad "clock passed with no lock — the no-marker baseline is broken"
+  && ok "without the marker, watcher runs tick and fails with no lock" \
+  || bad "watcher passed with no lock — the no-marker baseline is broken"
 # init re-run delivers a new command file (and never overwrites adopted ones).
 iprobe2="$work/init-probe2"
 mkdir -p "$iprobe2/.history/_templates" "$iprobe2/.history/_bin"

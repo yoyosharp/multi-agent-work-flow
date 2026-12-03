@@ -253,17 +253,17 @@ $probeOut = & powershell -File $probe 2>$null
 if ($probeOut -match 'worker-cc-2\|worker-cc-2\|impl\|RELEASED') { "  ok: Get-ClaimRows parses the old-shape workers.md (F2)" }
 else { "  SELFTEST-FAIL: Get-ClaimRows did not parse the old-shape workers.md: $probeOut"; $fail = 1 }
 
-"== /shutdown (v6.1): plane-only command, clock stop, release flow"
+"== /shutdown (v6.1): plane-only command, watcher stop, release flow"
 # Windows-run-only for the behavioral parts (no PowerShell host on the
 # build machine); the static assertions run wherever the file is read.
 if ((Test-Path (Join-Path $AgentDir 'commands\shutdown.md')) -and (Select-String -Path (Join-Path $AgentDir 'commands\shutdown.md') -Pattern 'shutdown.sh' -Quiet) -and (Select-String -Path (Join-Path $AgentDir 'commands\shutdown.md') -Pattern 'refuses' -Quiet)) { "  ok: shutdown command present with the plane-only role check" }
 else { "  SELFTEST-FAIL: shutdown command missing or lost the plane-only role check"; $fail = 1 }
 # the marker is plane-only by hook rule 3 (the Windows guard,
 # domain-guard.ps1, enforces it on Codex; the bash hook proves it on linux/mac).
-if (Select-String -Path (Join-Path $bin 'clock.ps1') -Pattern '_watcher_stop' -Quiet) { "  ok: clock.ps1 checks the stop marker" }
-else { "  SELFTEST-FAIL: clock.ps1 has no stop-marker check"; $fail = 1 }
+if (Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern '_watcher_stop' -Quiet) { "  ok: watcher.ps1 checks the stop marker" }
+else { "  SELFTEST-FAIL: watcher.ps1 has no stop-marker check"; $fail = 1 }
 # v6.6 - watcher.ps1 (the GENERAL polling, restored): stop marker, notice
-# file, harness wake, 30-min install, never the deleted watcher.
+# file, harness wake, 3-min install, never the deleted watcher.
 if (Test-Path (Join-Path $bin 'watcher.ps1')) { "  ok: watcher.ps1 present (the general polling, restored in v6.6)" }
 else { "  SELFTEST-FAIL: watcher.ps1 missing — the general polling is not installed"; $fail = 1 }
 if (Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern '_watcher_stop' -Quiet) { "  ok: watcher.ps1 checks the stop marker" }
@@ -276,29 +276,27 @@ if (Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern 'Minutes 3' -Qui
 else { "  SELFTEST-FAIL: watcher.ps1 does not install at 3 min"; $fail = 1 }
 if (-not (Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern 'plane-watch' -Quiet)) { "  ok: watcher.ps1 never references the deleted watcher" }
 else { "  SELFTEST-FAIL: watcher.ps1 still references plane-watch"; $fail = 1 }
-if ((Select-String -Path (Join-Path $bin 'clock.ps1') -Pattern 'situational' -Quiet) -and (Select-String -Path (Join-Path $bin 'clock.ps1') -Pattern 'watcher' -Quiet)) { "  ok: clock.ps1 is situational (the watcher is general, the clock is not the default)" }
-else { "  SELFTEST-FAIL: clock.ps1 still presents itself as the default"; $fail = 1 }
-# clock exits at once on the stop marker (fixture: scratch tree
+# watcher exits at once on the stop marker (fixture: scratch tree
 # carrying the script; tick.ps1 fails with no lock, so the baseline is
 # nonzero and the marker run must be 0 with no state dir).
-$pp = Join-Path $work 'shutdown-clock-root'
+$pp = Join-Path $work 'shutdown-watcher-root'
 New-Item -ItemType Directory -Path "$pp\.history\_bin\windows" -Force | Out-Null
-Copy-Item (Join-Path $bin 'clock.ps1') "$pp\.history\_bin\windows\clock.ps1"
+Copy-Item (Join-Path $bin 'watcher.ps1') "$pp\.history\_bin\windows\watcher.ps1"
 Copy-Item (Join-Path $bin 'tick.ps1') "$pp\.history\_bin\windows\tick.ps1"
 Copy-Item (Join-Path $bin 'claim-rows.ps1') "$pp\.history\_bin\windows\claim-rows.ps1"
 Copy-Item (Join-Path $bin 'stale.ps1') "$pp\.history\_bin\windows\stale.ps1"
 Copy-Item (Join-Path $bin 'relays.ps1') "$pp\.history\_bin\windows\relays.ps1"
-# clock.ps1 dot-sources notices.ps1 + wake.ps1 at load (v6.6.1: the
-# v6.6 fixture omitted them, so the clock under test never loaded its
+# watcher.ps1 dot-sources notices.ps1 + wake.ps1 at load (v6.6.1: the
+# v6.6 fixture omitted them, so the watcher under test never loaded its
 # helpers — the no-lock baseline masked it).
 Copy-Item (Join-Path $bin 'notices.ps1') "$pp\.history\_bin\windows\notices.ps1"
 Copy-Item (Join-Path $bin 'wake.ps1') "$pp\.history\_bin\windows\wake.ps1"
-$null = & powershell -File "$pp\.history\_bin\windows\clock.ps1" 2>$null; $ppCode = $LASTEXITCODE
-if ($ppCode -ne 0) { "  ok: without the marker, clock runs tick and fails with no lock" }
-else { "  SELFTEST-FAIL: clock passed with no lock — the no-marker baseline is broken"; $fail = 1 }
-$pp2 = Join-Path $work 'shutdown-clock-root2'
+$null = & powershell -File "$pp\.history\_bin\windows\watcher.ps1" 2>$null; $ppCode = $LASTEXITCODE
+if ($ppCode -ne 0) { "  ok: without the marker, watcher runs tick and fails with no lock" }
+else { "  SELFTEST-FAIL: watcher passed with no lock — the no-marker baseline is broken"; $fail = 1 }
+$pp2 = Join-Path $work 'shutdown-watcher-root2'
 New-Item -ItemType Directory -Path "$pp2\.history\_bin\windows" -Force | Out-Null
-Copy-Item (Join-Path $bin 'clock.ps1') "$pp2\.history\_bin\windows\clock.ps1"
+Copy-Item (Join-Path $bin 'watcher.ps1') "$pp2\.history\_bin\windows\watcher.ps1"
 Copy-Item (Join-Path $bin 'tick.ps1') "$pp2\.history\_bin\windows\tick.ps1"
 Copy-Item (Join-Path $bin 'claim-rows.ps1') "$pp2\.history\_bin\windows\claim-rows.ps1"
 Copy-Item (Join-Path $bin 'stale.ps1') "$pp2\.history\_bin\windows\stale.ps1"
@@ -306,11 +304,11 @@ Copy-Item (Join-Path $bin 'relays.ps1') "$pp2\.history\_bin\windows\relays.ps1"
 Copy-Item (Join-Path $bin 'notices.ps1') "$pp2\.history\_bin\windows\notices.ps1"
 Copy-Item (Join-Path $bin 'wake.ps1') "$pp2\.history\_bin\windows\wake.ps1"
 New-Item -ItemType File -Path "$pp2\.history\._watcher_stop" -Force | Out-Null
-$null = & powershell -File "$pp2\.history\_bin\windows\clock.ps1" 2>$null; $ppCode = $LASTEXITCODE
-if ($ppCode -eq 0) { "  ok: clock exits 0 on the stop marker without running tick" }
-else { "  SELFTEST-FAIL: clock did not exit cleanly on the stop marker"; $fail = 1 }
-if (-not (Test-Path "$pp2\.history\._runner_state")) { "  ok: clock with the marker runs no scans (no state dir)" }
-else { "  SELFTEST-FAIL: clock with the marker still ran scans"; $fail = 1 }
+$null = & powershell -File "$pp2\.history\_bin\windows\watcher.ps1" 2>$null; $ppCode = $LASTEXITCODE
+if ($ppCode -eq 0) { "  ok: watcher exits 0 on the stop marker without running tick" }
+else { "  SELFTEST-FAIL: watcher did not exit cleanly on the stop marker"; $fail = 1 }
+if (-not (Test-Path "$pp2\.history\._runner_state")) { "  ok: watcher with the marker runs no scans (no state dir)" }
+else { "  SELFTEST-FAIL: watcher with the marker still ran scans"; $fail = 1 }
 # worker release flow on the shutdown signal (fixture: signal -> checkpoint
 # -> RELEASED -> session-end log), as the plane observes it.
 $sd = Join-Path $work 'shutdown-release'
@@ -327,7 +325,7 @@ else { "  SELFTEST-FAIL: a live claim row survived the shutdown release"; $fail 
 if ((Select-String -Path "$sd\.history\2026-11-11-demo\worklog.md" -Pattern 'session end — shutdown' -Quiet) -and (Select-String -Path "$sd\.history\2026-11-11-demo\worklog.md" -Pattern 'B3 checkpoint' -Quiet) -and (Select-String -Path "$sd\.history\2026-11-11-demo\inbox.md" -Pattern '^SHUTDOWN — ' -Quiet)) { "  ok: shutdown release leaves the B3 checkpoint + session-end log + inbox row" }
 else { "  SELFTEST-FAIL: shutdown release is missing checkpoint, session-end log, or inbox row"; $fail = 1 }
 
-"== Windows clock/poll install (v6.6.1 §53/2-3): finite duration + headless"
+"== Windows watcher install (v6.6.1 §53/2-3): finite duration + headless"
 # The eval skips scheduler scenarios (no Task Scheduler on the build
 # machine), so this defect passed unnoticed in v6.6: -Install used
 # [TimeSpan]::MaxValue, which serializes to P99999999DT23H59M59S and
@@ -335,7 +333,7 @@ else { "  SELFTEST-FAIL: shutdown release is missing checkpoint, session-end log
 # migration). Static gate: the install block must use a finite
 # New-TimeSpan -Days 3650, and the task action must run headless
 # (-WindowStyle Hidden, §53/3) so no console flashes during work.
-foreach ($f in 'clock.ps1','watcher.ps1') {
+foreach ($f in 'watcher.ps1') {
   $p = Join-Path $bin $f
   # v6.6.6: ignore comment lines — the installers carry an explanatory
   # comment naming [TimeSpan]::MaxValue (why the finite duration is used);
@@ -363,11 +361,11 @@ $fxFailCaught = ($fxFailLines | Select-String -Pattern '\[TimeSpan\]::MaxValue' 
 if ($fxPassOk -and $fxFailCaught) { "  ok: finite-duration gate ignores comments but still catches the literal in code" }
 else { "  SELFTEST-FAIL: finite-duration gate misreads the comment/code fixtures"; $fail = 1 }
 # boot.ps1 (v6.6.1 §53/2) must exist and carry the one-call boot:
-# declare plane, clear markers, take the lock, install watcher (+ clock
+# declare plane, clear markers, take the lock, install watcher
 # when a push wake is supported), record the session, read notices,
 # sweep once via status.ps1.
-if ((Test-Path (Join-Path $bin 'boot.ps1')) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'declare-role.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'lock.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'watcher.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'clock.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern '_plane_session' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern '_runner-notices.md' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'status.ps1' -Quiet)) { "  ok: boot.ps1 present with the one-call boot (declare, lock, poll+clock, session, notices, sweep)" }
-else { "  SELFTEST-FAIL: boot.ps1 missing or lost a boot step (declare/lock/poll/clock/session/notices/sweep)"; $fail = 1 }
+if ((Test-Path (Join-Path $bin 'boot.ps1')) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'declare-role.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'lock.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'watcher.ps1' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern '_plane_session' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern '_runner-notices.md' -Quiet) -and (Select-String -Path (Join-Path $bin 'boot.ps1') -Pattern 'status.ps1' -Quiet)) { "  ok: boot.ps1 present with the one-call boot (declare, lock, poll, session, notices, sweep)" }
+else { "  SELFTEST-FAIL: boot.ps1 missing or lost a boot step (declare/lock/poll/session/notices/sweep)"; $fail = 1 }
 # v6.6.6: boot.ps1 must read the Codex session id (CODEX_THREAD_ID /
 # CODEX_SESSION_ID) for the session record, like declare-role.ps1 does —
 # otherwise ._plane_session has no session ID and the codex queue push
@@ -404,13 +402,11 @@ Remove-Item -Force $bfx
 # No Task Scheduler or live plane here — these are static checks on the
 # installed copy (the Windows eval runs the same checks as scenarios
 # 42–44; the BOM gate is the section above).
-$s4u = Select-String -Path .history\_bin\windows\clock.ps1 -Pattern 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' -Quiet
 $s4u = $s4u -and (Select-String -Path .history\_bin\windows\watcher.ps1 -Pattern 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' -Quiet)
-$s4u = $s4u -and (Select-String -Path .history\_bin\windows\clock.ps1 -Pattern '-Principal \$principal' -Quiet)
 $s4u = $s4u -and (Select-String -Path .history\_bin\windows\watcher.ps1 -Pattern '-Principal \$principal' -Quiet)
-if ($s4u) { "  ok: clock + watcher installers register with an S4U principal (v6.6.2)" }
-else { "  SELFTEST-FAIL: S4U principal missing from clock.ps1 or watcher.ps1 -Install"; $fail = 1 }
-$sd = (Test-Path .history\_bin\windows\shutdown.ps1) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'declare-role.ps1.*-Discover' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern '\._watcher_stop' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'lock.ps1.*release' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'clock.ps1.*-Uninstall' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'watcher.ps1.*-Uninstall' -Quiet)
+if ($s4u) { "  ok: watcher installer registers with an S4U principal (v6.6.2)" }
+else { "  SELFTEST-FAIL: S4U principal missing from watcher.ps1 -Install"; $fail = 1 }
+$sd = (Test-Path .history\_bin\windows\shutdown.ps1) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'declare-role.ps1.*-Discover' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern '\._watcher_stop' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'lock.ps1.*release' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'watcher.ps1.*-Uninstall' -Quiet) -and (Select-String -Path .history\_bin\windows\shutdown.ps1 -Pattern 'watcher.ps1.*-Uninstall' -Quiet)
 if ($sd) { "  ok: shutdown.ps1 exists with role check, stop marker, job uninstalls, lock release (v6.6.2)" }
 else { "  SELFTEST-FAIL: shutdown.ps1 missing or incomplete"; $fail = 1 }
 $lr = (Select-String -Path .history\_bin\windows\tick.ps1 -Pattern '_plane_session' -Quiet) -and (Select-String -Path .history\_bin\windows\tick.ps1 -Pattern 'pid=' -Quiet) -and (Select-String -Path .history\_bin\windows\boot.ps1 -Pattern 'pid=' -Quiet)
@@ -672,7 +668,7 @@ if ((Test-Path $boardPs1) -and (Select-String -Path $boardPs1 -Pattern 'function
 else { "  SELFTEST-FAIL: board.ps1 missing or it does not carry the static generation + claim-rows parser + env vars"; $fail = 1 }
 if ((Test-Path $boardPs1) -and (Select-String -Path $boardPs1 -Pattern 'HttpListener' -Quiet) -and (Select-String -Path $boardPs1 -Pattern '127.0.0.1' -Quiet) -and (Select-String -Path $boardPs1 -Pattern '/fill' -Quiet) -and (Select-String -Path $boardPs1 -Pattern '/relay' -Quiet) -and (Select-String -Path $boardPs1 -Pattern 'SHA256' -Quiet) -and (Select-String -Path $boardPs1 -Pattern '409' -Quiet) -and (Select-String -Path $boardPs1 -Pattern 'BOARD_SERVE' -Quiet)) { "  ok: board.ps1 serves via HttpListener on 127.0.0.1 (/fill + /relay, sha256 guard, 409 stale, BOARD_SERVE=1)" }
 else { "  SELFTEST-FAIL: board.ps1 missing the HttpListener serve mode, routes, hash guard, or BOARD_SERVE"; $fail = 1 }
-if ((Select-String -Path (Join-Path $bin 'clock.ps1') -Pattern 'Invoke-RegenBoard' -Quiet) -and (Select-String -Path (Join-Path $bin 'clock.ps1') -Pattern 'board regenerated' -Quiet) -and (Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern 'Invoke-RegenBoard' -Quiet) -and (Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern 'board regenerated' -Quiet)) { "  ok: clock.ps1 + watcher.ps1 regenerate the static board after a non-empty diff" }
-else { "  SELFTEST-FAIL: clock.ps1 / watcher.ps1 lost the board regen step"; $fail = 1 }
+if ((Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern 'Invoke-RegenBoard' -Quiet) -and (Select-String -Path (Join-Path $bin 'watcher.ps1') -Pattern 'board regenerated' -Quiet)) { "  ok: watcher.ps1 regenerates the static board after a non-empty diff" }
+else { "  SELFTEST-FAIL: watcher.ps1 lost the board regen step"; $fail = 1 }
 if ($fail -eq 0) { "SELFTEST-PASS: every gate demonstrated failing and passing"; exit 0 }
 else { "SELFTEST-FAIL: one or more gates unproven"; exit 1 }

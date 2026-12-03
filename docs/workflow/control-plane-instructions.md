@@ -18,7 +18,7 @@ task's initial qa.md questions). Never auto-grill.
 
 ## 1. Boot and recover the plane
 
-1. Boot in ONE call: `bash .history/_bin/<platform>/boot.sh` — it declares your role (plane) once, clears spent shutdown markers, takes `plane.lock` (a live or unverifiable lock REFUSES: escalate to the human, never take over), registers the watcher (every 3 min — the general mechanism) and, only where a push wake is supported, the clock (every 3 min, situational), records your session (`.history/._plane_session`: harness + session ID, for the harness wake), and prints one sweep summary. Do not run these steps by hand. Register the session wake where the harness supports one, so this session wakes to read `.history/_runner-notices.md` and act on pending notices. On activation, read `.history/_runner-notices.md` FIRST — act on pending notices for `role=plane`, then mark handled ones `- [x]`. Reports may go in `0.scratch/` (writable by every role).
+1. Boot in ONE call: `bash .history/_bin/<platform>/boot.sh` — it declares your role (plane) once, clears spent shutdown markers, takes `plane.lock` (a live or unverifiable lock REFUSES: escalate to the human, never take over), registers the watcher (every 3 min — the general mechanism), records your session (`.history/._plane_session`: harness + session ID, for the harness wake), and prints one sweep summary. Do not run these steps by hand. Wake ladder: push wake where the harness supports an outside enqueue (`codex queue`); otherwise register the harness's own scheduler wake (the session wakes itself on a schedule and reads the notice file); if the harness supports neither, report to the human. On activation, read `.history/_runner-notices.md` FIRST — act on pending notices for `role=plane`, then mark handled ones `- [x]`. Reports may go in `0.scratch/` (writable by every role).
 2. If `TASK_LIST.md` is absent, initialize via the `workflow-init` skill (`skills/workflow-init/SKILL.md` in the agent-config dir): pre-install floor check first, then `init.sh` — it creates the dirs/files, gitignores, pointer
    block, TASK_LIST seed, and api-config. Never rewrite adapted rules — the skill flags them for human migration.
 3. Act on boot.sh's summary (its sweep is ONE `status.sh` call over the live tasks — never re-read ledgers by hand, never call `status.sh` per task): ratify/deny DECLARED claims immediately; assess active rows by artifact liveness (commits and mtimes outrank pids); surface open QA/review items.
@@ -29,7 +29,7 @@ task's initial qa.md questions). Never auto-grill.
 
 ## 2. Poll and deliver changes
 
-The watcher detects changes on its 3-min cycle and the session wake lets you act on them (the clock adds a push wake where supported): diff probe, `plane.lock` refresh (live plane only — a scheduled cycle never refreshes), notice file, harness wake, overdue check, time-gated stale/relay scans, board regen when the diff is non-empty. On changed output,
+The watcher detects changes on its 3-min cycle and the wake ladder lets you act on them (push wake where the harness supports an outside enqueue; otherwise the scheduler wake): diff probe, `plane.lock` refresh (live plane only — a scheduled cycle never refreshes), notice file, harness wake, overdue check, time-gated stale/relay scans, board regen when the diff is non-empty. On changed output,
 inspect named files and apply [async-inputs.md](async-inputs.md). Before a conflicting grant, force a stale scan (`--stale-now` / `-StaleNow`) and verify candidates first.
 
 After CLOSE, assign the next phase in the worker inbox only if the charter authorizes it; otherwise ask the human. Manual-test (§6) is the exception: it is
@@ -95,4 +95,4 @@ is itself the command, fill + release, no `release` formula. Polls never auto-re
 
 ## 5. Stop the plane
 
-Run `/shutdown` (`commands/shutdown.md` in the agent-config dir) — it signals every live worker, stops servers and the clock and watcher (removes their scheduled jobs), releases `plane.lock` and prints the still-live claims; fire-and-forget, no waiting. Then end the session. A bare stop (no workers live) is the same command with no live claims.
+Run `/shutdown` (`commands/shutdown.md` in the agent-config dir) — it signals every live worker, stops servers and the watcher (removes its scheduled job), releases `plane.lock` and prints the still-live claims; fire-and-forget, no waiting. Then end the session. A bare stop (no workers live) is the same command with no live claims.

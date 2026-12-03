@@ -40,11 +40,10 @@ Executors are bound only through on-disk artifacts and process behavior (§3 led
 
 ## 7. Poll-driven recovery
 
-At boot/resume and on every watcher cycle (the general `watcher`, every 30 min;
-plus the clock's 3-min cycle where a push wake is supported), the plane runs
+At boot/resume and on every watcher cycle (the general `watcher`, every 3 min), the plane runs
 one fixed cycle: the diff probe runs every time; stale and relay
 scans run when due. Their last run times are cached under
-`.history/._poll_state` (watcher) / `.history/._runner_state` (clock). A
+`.history/._poll_state`. A
 no-change diff skips artifact rereads but cannot
 prove a claim is live. Before a conflicting grant, force a stale scan
 (`watcher.sh --stale-now` / `watcher.ps1 -StaleNow`); verify scan candidates

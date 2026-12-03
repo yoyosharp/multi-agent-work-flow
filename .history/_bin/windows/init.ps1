@@ -185,8 +185,8 @@ if (($tplOk -ne "") -and ($tplOk -ne "$Root\.history\_templates")) {
 }
 
 # --- new-script sync (v6.5): same never-overwrite delivery for the
-# scripts a package upgrade adds (claim-rows.ps1, clock.ps1, shutdown.ps1).
-foreach ($s in @("claim-rows.ps1","clock.ps1","shutdown.ps1")) {
+# scripts a package upgrade adds (claim-rows.ps1, shutdown.ps1).
+foreach ($s in @("claim-rows.ps1","shutdown.ps1")) {
   if ((Test-Path (Join-Path $PSScriptRoot $s)) -and (-not (Test-Path "$Root\.history\_bin\windows\$s"))) {
     New-Item -ItemType Directory -Force -Path "$Root\.history\_bin\windows" | Out-Null
     Copy-Item (Join-Path $PSScriptRoot $s) "$Root\.history\_bin\windows\$s"; Add-Created ".history\_bin\windows\$s (from package)"
@@ -380,7 +380,7 @@ $floorLine = "hard floor met" + $(if ($degraded.Count -gt 0) { "; soft gaps:`n" 
 "## next steps",
 "- fill .history\_bin\api-config.env <...> values (only if this project uses api.sh — otherwise leave the template), then run api.sh login smoke test",
 "- fill any <...> placeholders left in the installed specs (or migrate flagged adapted rules by hand)",
-"- register the clock (Task Scheduler, every 3 min) and run selftest.ps1 — expect SELFTEST-PASS",
+"- register the watcher (Task Scheduler, every 3 min) and run selftest.ps1 — expect SELFTEST-PASS",
 "- live-probe the hook once (headless out-of-domain edit must block) if this machine's CLI version was never probed"
 ) | Set-Content -Path $receipt
 
@@ -390,5 +390,5 @@ $floorLine = "hard floor met" + $(if ($degraded.Count -gt 0) { "; soft gaps:`n" 
 if ($flagged.Count -gt 0) { "flagged:"; $flagged }
 if ($degraded.Count -gt 0) { "degraded:"; $degraded }
 "receipt: .history\_init_receipt.md"
-"next: fill api-config.env (only if this project uses api.sh), fill <...> placeholders, register the clock, run selftest.ps1"
+"next: fill api-config.env (only if this project uses api.sh), fill <...> placeholders, register the watcher, run selftest.ps1"
 exit 0

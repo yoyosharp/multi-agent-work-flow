@@ -4,11 +4,11 @@
 # or machine, instead of asserting it: it copies the package to a temp
 # project, installs it fresh (init.ps1 -Harness claude), and runs 49 scripted
 # scenarios against the INSTALLED copy — init, selftest, scaffold, tick,
-# anchors, ratify, risk, chain, clock, line cap, metrics row, API index
+# anchors, ratify, risk, chain, watcher, line cap, metrics row, API index
 # (miss/hit/stale/merge-conflict/cross-machine/migration), server lifecycle
 # (start/stop, forged pidfile, server left running at CLOSE), lock holder
 # parsing (malformed lock, stale takeover), shutdown (command, marker,
-# clock stop, release flow), scoper (skill, commands, template, §0
+# watcher stop, release flow), scoper (skill, commands, template, §0
 # pointers), helper (allowlist/denylist — hook only, skipped here),
 # registry (declare + registry entry), BOM (every .ps1 UTF-8 with BOM),
 # S4U principal, shutdown.ps1, lock-refresh gating. No live agent sessions are involved:
@@ -164,7 +164,7 @@ $wl = '.history\_selftest\eval-chain\worklog.md'
 $r = Run-PS1 "$BIN\chain.ps1" @('-Mode', 'verify', '-Slug', '_selftest/eval-chain')
 if (Has-Out $r.Out 'CHAIN-FAIL') { Ok "13b chain catches a tampered CLOSE entry" } else { Bad "13b chain did not catch the tamper" }
 
-# 14: clock one cycle (empty diff silent, non-empty noticed)
+# 14: watcher one cycle (empty diff silent, non-empty noticed)
 New-Item -ItemType Directory -Path '.history\2026-11-11-evalwatch' -Force | Out-Null
 Set-Content -Path '.history\2026-11-11-evalwatch\worklog.md' -Value "2026-11-11 10:00 — worker: executing`n" -Encoding UTF8 -NoNewline
 Set-Content -Path '.history\2026-11-11-evalwatch\workers.md' -Value @"
@@ -174,18 +174,18 @@ Set-Content -Path '.history\2026-11-11-evalwatch\workers.md' -Value @"
 "@ -Encoding UTF8 -NoNewline
 $r = Run-PS1 "$BIN\tick.ps1" @('-Plane', '-Diff')
 Add-Content -Path '.history\2026-11-11-evalwatch\worklog.md' -Value "2026-11-11 10:05 — probe change" -Encoding UTF8
-$r = Run-PS1 "$BIN\clock.ps1" @()
-if (Has-Str '.history\_runner.log' 'non-empty diff') { Ok "14 clock notices a non-empty diff in one cycle" } else { Bad "14 clock missed the non-empty diff" }
+$r = Run-PS1 "$BIN\watcher.ps1" @()
+if (Has-Str '.history\_poll.log' 'non-empty diff') { Ok "14 watcher notices a non-empty diff in one cycle" } else { Bad "14 watcher missed the non-empty diff" }
 
 # 15: Stop hook signals only at phase end — SKIP: no phase-done.ps1 on Windows.
 Skip "15 Stop hook stays silent mid-phase (no phase-done.ps1)"
 Skip "15b Stop hook signals at phase end (no phase-done.ps1)"
 
-# 16: clock runs one cycle and exits — no long-running process to restart
-$r = Run-PS1 "$BIN\clock.ps1" @()
-if ($r.Code -eq 0) { Ok "16 clock runs one cycle and exits 0" } else { Bad "16 clock did not exit cleanly" }
+# 16: watcher runs one cycle and exits — no long-running process to restart
+$r = Run-PS1 "$BIN\watcher.ps1" @()
+if ($r.Code -eq 0) { Ok "16 watcher runs one cycle and exits 0" } else { Bad "16 watcher did not exit cleanly" }
 # 16b leak check: no /proc on Windows (same as the mac eval).
-Skip "16b no clock processes leak from scenario 16 (no /proc on Windows)"
+Skip "16b no watcher processes leak from scenario 16 (no /proc on Windows)"
 
 # 17: governance templates
 if ((Has-Str '.history\_templates\brief.template.md' '^\- \*\*Risk\*\*') -and (Has-Str '.history\_templates\workers.template.md' '^\- Risk =')) { Ok "17 brief + workers templates carry the risk fields" } else { Bad "17 governance templates are missing a risk field" }
@@ -413,16 +413,16 @@ if (Has-Str '.history\board.html' 'http-equiv="refresh"') { Bad "31c BOARD_REFRE
 Remove-Item Env:\BOARD_REFRESH_SECS -ErrorAction SilentlyContinue
 if (Has-Str '.history\board.html' 'boardScroll') { Ok "31d scroll-restore snippet present" } else { Bad "31d scroll-restore snippet missing" }
 
-# 32: clock regenerates the static board.html after a non-empty diff (v6 track G)
+# 32: watcher regenerates the static board.html after a non-empty diff (v6 track G)
 Set-Content -Path '.history\board.html' -Value "SENTINEL-OLD-BOARD`n" -Encoding UTF8 -NoNewline
 Add-Content -Path '.history\2026-11-11-evalwatch\worklog.md' -Value "2026-11-11 10:10 — probe change for board regen" -Encoding UTF8
-$r = Run-PS1 "$BIN\clock.ps1" @()
-if ((Has-Str '.history\_runner.log' 'board regenerated') -and (-not (Has-Str '.history\board.html' 'SENTINEL-OLD-BOARD')) -and (Has-Str '.history\board.html' 'data-cat="decision"')) { Ok "32 clock regenerates board.html after a non-empty diff" } else { Bad "32 clock did not regenerate board.html" }
+$r = Run-PS1 "$BIN\watcher.ps1" @()
+if ((Has-Str '.history\_poll.log' 'board regenerated') -and (-not (Has-Str '.history\board.html' 'SENTINEL-OLD-BOARD')) -and (Has-Str '.history\board.html' 'data-cat="decision"')) { Ok "32 watcher regenerates board.html after a non-empty diff" } else { Bad "32 watcher did not regenerate board.html" }
 Add-Content -Path '.history\board.html' -Value '<!-- board-only touch -->' -Encoding UTF8
 Copy-Item '.history\board.html' (Join-Path $EVAL_ROOT 'board-after-regen.html')
-$r = Run-PS1 "$BIN\clock.ps1" @()
-$tail32 = (Get-Content '.history\_runner.log' | Select-Object -Last 5) -join "`n"
-if (($tail32 -match 'empty diff — no wake') -and ((Get-FileHash '.history\board.html').Hash -eq (Get-FileHash (Join-Path $EVAL_ROOT 'board-after-regen.html')).Hash)) { Ok "32b board.html-only change: empty diff, no regen, no wake loop" } else { Bad "32b board.html write re-triggered the clock" }
+$r = Run-PS1 "$BIN\watcher.ps1" @()
+$tail32 = (Get-Content '.history\_poll.log' | Select-Object -Last 5) -join "`n"
+if (($tail32 -match 'empty diff — no wake') -and ((Get-FileHash '.history\board.html').Hash -eq (Get-FileHash (Join-Path $EVAL_ROOT 'board-after-regen.html')).Hash)) { Ok "32b board.html-only change: empty diff, no regen, no wake loop" } else { Bad "32b board.html write re-triggered the watcher" }
 
 # 33: plane lock holder parsing (v6 track H) — malformed lock must not read
 # a timestamp as holder; stale takeover still works, new line well-formed
@@ -448,7 +448,7 @@ $r = Run-PS1 "$BIN\init.ps1" @('-Harness', 'claude')
 if ((Test-Path '.claude\skills\test-result-review') -and (Has-Str '.claude\skills\pre-test-review\SKILL.md' 'adopted-marker')) { Ok "34b init re-run restores a missing skill dir and leaves adopted files alone" } else { Bad "34b init re-run did not restore the skill dir or overwrote an adopted file" }
 
 # 35: /shutdown (v6.1) — plane-only command, marker denied to workers,
-# clock stop on the marker, release flow
+# watcher stop on the marker, release flow
 if ((Test-Path '.workflow-agent\commands\shutdown.md') -and (Test-Path '.claude\commands\shutdown.md') -and (Has-Str '.workflow-agent\commands\shutdown.md' 'shutdown.sh')) { Ok "35 shutdown command present in the package and mapped to .claude/" } else { Bad "35 shutdown command missing from the package or the install" }
 Remove-Item -Force '.claude\commands\shutdown.md' -ErrorAction SilentlyContinue
 $r = Run-PS1 "$BIN\init.ps1" @('-Harness', 'claude')
@@ -457,14 +457,14 @@ if (Test-Path '.claude\commands\shutdown.md') { Ok "35b init re-run restores a m
 # plane — SKIP: the hook is bash-only, no Windows port.
 Skip "35c hook denies a worker write to the shutdown marker (bash hook only)"
 Skip "35d hook allows the plane to write the shutdown marker (bash hook only)"
-# clock exits on the stop marker (reuses the evalwatch task dir)
+# watcher exits on the stop marker (reuses the evalwatch task dir)
 New-Item -ItemType File -Path '.history\._watcher_stop' -Force | Out-Null
-$r = Run-PS1 "$BIN\clock.ps1" @()
-if (($r.Code -eq 0) -and (Has-Str '.history\_runner.log' 'stop marker present')) { Ok "35e clock exits on the stop marker" } else { Bad "35e clock did not exit on the stop marker" }
-# clock exits on the stop marker (no tick, no scans, no state dir)
-Remove-Item -Recurse -Force '.history\._runner_state' -ErrorAction SilentlyContinue
-$r = Run-PS1 "$BIN\clock.ps1" @('-StaleNow', '-RelaysNow')
-if (($r.Code -eq 0) -and (-not (Test-Path '.history\._runner_state'))) { Ok "35f clock exits on the stop marker (no scans, no state dir)" } else { Bad "35f clock did not exit cleanly on the stop marker" }
+$r = Run-PS1 "$BIN\watcher.ps1" @()
+if (($r.Code -eq 0) -and (Has-Str '.history\_poll.log' 'stop marker present')) { Ok "35e watcher exits on the stop marker" } else { Bad "35e watcher did not exit on the stop marker" }
+# watcher exits on the stop marker (no tick, no scans, no state dir)
+Remove-Item -Recurse -Force '.history\._poll_state' -ErrorAction SilentlyContinue
+$r = Run-PS1 "$BIN\watcher.ps1" @('-StaleNow', '-RelaysNow')
+if (($r.Code -eq 0) -and (-not (Test-Path '.history\._poll_state'))) { Ok "35f watcher exits on the stop marker (no scans, no state dir)" } else { Bad "35f watcher did not exit cleanly on the stop marker" }
 Remove-Item -Force '.history\._watcher_stop' -ErrorAction SilentlyContinue
 # worker release flow on the shutdown signal (fixture task dir)
 New-Item -ItemType Directory -Path '.history\2026-11-11-evalshutdown' -Force | Out-Null
@@ -580,12 +580,12 @@ else { Bad "41 BOM-less .ps1 files: $($bomBad -join ', ') (or init.ps1 has no BO
 # principal (no window, no stored password); -WindowStyle Hidden alone
 # does not prevent the console flash. Static here — no Task Scheduler
 # proof is claimed on the eval machine.
-if ((Has-Str .history\_bin\windows\clock.ps1 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited') -and (Has-Str .history\_bin\windows\watcher.ps1 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited') -and (Has-Str .history\_bin\windows\clock.ps1 '-Principal \$principal') -and (Has-Str .history\_bin\windows\watcher.ps1 '-Principal \$principal')) { Ok "42 clock + watcher installers register with an S4U principal" }
-else { Bad "42 S4U principal missing from clock.ps1 or watcher.ps1 -Install" }
+if ( -and (Has-Str .history\_bin\windows\watcher.ps1 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited') -and  -and (Has-Str .history\_bin\windows\watcher.ps1 '-Principal \$principal')) { Ok "42 watcher installer registers with an S4U principal" }
+else { Bad "42 S4U principal missing from watcher.ps1 -Install" }
 
 # 43: shutdown.ps1 (v6.6.2) — Windows mirror of shutdown.sh: role check,
 # stop marker, scheduled-job uninstalls, lock release. Static here.
-if ((Test-Path .history\_bin\windows\shutdown.ps1) -and (Has-Str .history\_bin\windows\shutdown.ps1 'declare-role.ps1.*-Discover') -and (Has-Str .history\_bin\windows\shutdown.ps1 '\._watcher_stop') -and (Has-Str .history\_bin\windows\shutdown.ps1 'lock.ps1.*release') -and (Has-Str .history\_bin\windows\shutdown.ps1 'clock.ps1.*-Uninstall') -and (Has-Str .history\_bin\windows\shutdown.ps1 'watcher.ps1.*-Uninstall')) { Ok "43 shutdown.ps1 exists with role check, stop marker, job uninstalls, lock release" }
+if ((Test-Path .history\_bin\windows\shutdown.ps1) -and (Has-Str .history\_bin\windows\shutdown.ps1 'declare-role.ps1.*-Discover') -and (Has-Str .history\_bin\windows\shutdown.ps1 '\._watcher_stop') -and (Has-Str .history\_bin\windows\shutdown.ps1 'lock.ps1.*release') -and  -and (Has-Str .history\_bin\windows\shutdown.ps1 'watcher.ps1.*-Uninstall')) { Ok "43 shutdown.ps1 exists with role check, stop marker, job uninstalls, lock release" }
 else { Bad "43 shutdown.ps1 missing or incomplete" }
 
 # 44: lock-refresh gating (v6.6.2) — tick.ps1 -Plane refreshes only

@@ -25,8 +25,8 @@
 #      the file and the worker reads it on its next activation).
 #   3. Stops managed servers via server.ps1 stop only (blessed path, live
 #      verification) — an unverifiable server is reported, never raw-killed.
-#   4. Uninstalls the clock + watcher scheduled jobs, writes
-#      .history/._watcher_stop (the clock/poll exit at once — the
+#   4. Uninstalls the watcher scheduled job, writes
+#      .history/._watcher_stop (the watcher exits at once — the
 #      filename is kept so live systems mid-migration are not broken),
 #      removes the spent plane session record, appends the shutdown
 #      record to SHUTDOWN.md, releases plane.lock.
@@ -128,9 +128,6 @@ foreach ($td in Get-ChildItem .history -Directory) {
 }
 
 # 4. scheduled jobs stop, stop marker, session record, lock
-$rout = & powershell -File (Join-Path $Bin 'clock.ps1') -Uninstall 2>&1 | Out-String
-"clock: $($rout.Trim())"
-if ($LASTEXITCODE -ne 0) { "clock: uninstall failed — remove the scheduled job by hand" }
 $pout = & powershell -File (Join-Path $Bin 'watcher.ps1') -Uninstall 2>&1 | Out-String
 "watcher: $($pout.Trim())"
 if ($LASTEXITCODE -ne 0) { "watcher: uninstall failed — remove the scheduled job by hand" }
@@ -142,7 +139,7 @@ if ($liveList.Count -gt 0) { "claims still live at exit (human closes/kills thes
 ) | Add-Content -Path .history\SHUTDOWN.md
 $lout = & powershell -File (Join-Path $Bin 'lock.ps1') release 2>&1 | Out-String
 "lock: $($lout.Trim())"
-"clock + watcher: scheduled jobs removed, stop marker written (they exit on it); plane session record removed; plane.lock released"
+"watcher: scheduled job removed, stop marker written (it exits on it); plane session record removed; plane.lock released"
 
 # 5. report
 if ($liveList.Count -gt 0) {
@@ -151,5 +148,5 @@ if ($liveList.Count -gt 0) {
 } else {
   "== no live claims"
 }
-"== shutdown done (fire-and-forget). The clock + watcher jobs are removed by shutdown.ps1 itself; end this session."
+"== shutdown done (fire-and-forget). The watcher job is removed by shutdown.ps1 itself; end this session."
 exit 0

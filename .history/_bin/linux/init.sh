@@ -5,7 +5,7 @@
 # gitignore, pointer block, seed TASK_LIST, instantiate api-config). v6
 # makes it a script: deterministic, idempotent, receipted. The
 # workflow-init skill invokes this script and then does the parts that
-# need judgement (fill api-config values, adoption checklists, clock
+# need judgement (fill api-config values, adoption checklists, watcher
 # registration).
 #
 # Usage: init.sh [project-root] [--check-only]
@@ -25,7 +25,7 @@
 #   and no writes.
 #   soft — recorded in the receipt, install continues degraded: python3
 #   (hook + board.sh), claude CLI + version (verified floor 2.1.150,
-#   compared with python3 when available), the clock's scheduler
+#   compared with python3 when available), the watcher's scheduler
 #   (cron on Linux/mac), hook script + settings.json wiring
 #   (functional smoke test, not just file presence). A machine below the
 #   soft floor gets a degraded install with the receipt saying so — never
@@ -103,8 +103,8 @@ else
   note_degraded "claude CLI not found — hooks cannot fire; workflow runs polling-only until a supported CLI is installed"
 fi
 command -v crontab >/dev/null 2>&1 \
-  && echo "  ok: crontab present (clock scheduling available)" \
-  || note_degraded "crontab missing — the clock cannot be scheduled; run clock.sh by hand on a timer or another trigger"
+  && echo "  ok: crontab present (watcher scheduling available)" \
+  || note_degraded "crontab missing — the watcher cannot be scheduled; run watcher.sh by hand on a timer or another trigger"
 [ -f "$ROOT/.history/_bin/$PLATFORM/server.sh" ] \
   && echo "  ok: server.sh present (server lifecycle available)" \
   || note_degraded "server.sh missing — server lifecycle (track F) unavailable; manual-test workers cannot stop their server"
@@ -193,8 +193,8 @@ if [ -f "$BIN/declare-role.sh" ] && [ ! -f "$ROOT/.history/_bin/$PLATFORM/declar
 fi
 
 # --- new-script sync (v6.5): same never-overwrite delivery for the
-# scripts a package upgrade adds (claim-rows.sh, clock.sh, wake.sh).
-for s in claim-rows.sh clock.sh wake.sh; do
+# scripts a package upgrade adds (claim-rows.sh, wake.sh).
+for s in claim-rows.sh wake.sh; do
   if [ -f "$BIN/$s" ] && [ ! -f "$ROOT/.history/_bin/$PLATFORM/$s" ]; then
     mkdir -p "$ROOT/.history/_bin/$PLATFORM"
     cp "$BIN/$s" "$ROOT/.history/_bin/$PLATFORM/$s" \
@@ -209,7 +209,7 @@ echo "== init ($MODE) — $ROOT"
 mkdir -p "$ROOT/.history" "$ROOT/.worktree" "$ROOT/.history/_bin" "$ROOT/.history/_templates" "$ROOT/.history/_pending" "$ROOT/.history/_sessions"
 note_kept ".history/ + .worktree/ dirs present"
 # scripts ship non-executable in the package (zip loses +x), so status.sh /
-# clock.sh fail calling siblings directly on a fresh extract — make
+# watcher.sh fail calling siblings directly on a fresh extract — make
 # this platform's scripts and the hook executable here, at install time.
 chmod +x "$ROOT/.history/_bin/$PLATFORM/"*.sh 2>/dev/null
 for _d in .workflow-agent .agent .claude; do [ -f "$ROOT/$_d/hooks/domain-guard.sh" ] && chmod +x "$ROOT/$_d/hooks/domain-guard.sh" 2>/dev/null; done
@@ -382,7 +382,7 @@ RECEIPT="$ROOT/.history/_init_receipt.md"
   echo "## next steps"
   echo "- fill .history/_bin/api-config.env <...> values (only if this project uses api.sh — otherwise leave the template), then run api.sh login smoke test"
   echo "- fill any <...> placeholders left in the installed specs (or migrate flagged adapted rules by hand)"
-  echo "- register the clock (cron, every 3 min — clock.sh install) and run selftest.sh — expect SELFTEST-PASS"
+  echo "- register the watcher (cron, every 3 min — watcher.sh install) and run selftest.sh — expect SELFTEST-PASS"
   echo "- live-probe the hook once (headless out-of-domain edit must block) if this machine's CLI version was never probed"
 } > "$RECEIPT"
 
@@ -392,5 +392,5 @@ echo "kept:$kept"
 [ -n "$flagged" ] && echo "flagged:$flagged"
 [ -n "$degraded" ] && echo "degraded:$degraded"
 echo "receipt: .history/_init_receipt.md"
-echo "next: fill api-config.env (only if this project uses api.sh), fill <...> placeholders, register the clock (clock.sh install), run selftest.sh"
+echo "next: fill api-config.env (only if this project uses api.sh), fill <...> placeholders, register the watcher (watcher.sh install), run selftest.sh"
 exit 0

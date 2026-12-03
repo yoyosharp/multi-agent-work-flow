@@ -141,7 +141,7 @@ bash "$BIN/chain.sh" verify "_selftest/eval-chain" 2>/dev/null | grep -q 'CHAIN-
   && ok "13b chain catches a tampered CLOSE entry" \
   || bad "13b chain did not catch the tamper"
 
-# 14: clock one cycle (empty diff silent, non-empty noticed)
+# 14: watcher one cycle (empty diff silent, non-empty noticed)
 mkdir -p ".history/2026-11-11-evalwatch"
 printf '2026-11-11 10:00 — worker: executing\n' > ".history/2026-11-11-evalwatch/worklog.md"
 printf '%s\n' \
@@ -151,10 +151,10 @@ printf '%s\n' \
   > ".history/2026-11-11-evalwatch/workers.md"
 bash "$BIN/tick.sh" --plane --diff >/dev/null 2>&1
 printf '2026-11-11 10:05 — probe change\n' >> ".history/2026-11-11-evalwatch/worklog.md"
-bash "$BIN/clock.sh" >/dev/null 2>&1
-grep -q 'non-empty diff' .history/_runner.log \
-  && ok "14 clock notices a non-empty diff in one cycle" \
-  || bad "14 clock missed the non-empty diff"
+bash "$BIN/watcher.sh" >/dev/null 2>&1
+grep -q 'non-empty diff' .history/_poll.log \
+  && ok "14 watcher notices a non-empty diff in one cycle" \
+  || bad "14 watcher missed the non-empty diff"
 
 # 15: Stop hook signals only at phase end
 mkdir -p ".history/2026-11-11-evalstop"
@@ -175,21 +175,21 @@ grep -q '"slug":"evalstop"' .history/._events.log \
   && ok "15b Stop hook signals at phase end" \
   || bad "15b Stop hook did not signal at phase end"
 
-# 16: clock runs one cycle and exits — no long-running process to restart
-(cd "$PROJ" && bash "$BIN/clock.sh" >/dev/null 2>&1)
+# 16: watcher runs one cycle and exits — no long-running process to restart
+(cd "$PROJ" && bash "$BIN/watcher.sh" >/dev/null 2>&1)
 [ $? -eq 0 ] \
-  && ok "16 clock runs one cycle and exits 0" \
-  || bad "16 clock did not exit cleanly"
-# 11-18 fix: no clock (or its subshell) may outlive scenario 16.
+  && ok "16 watcher runs one cycle and exits 0" \
+  || bad "16 watcher did not exit cleanly"
+# 11-18 fix: no watcher (or its subshell) may outlive scenario 16.
 sleep 1 # let the cycle's processes finish
 leak=0
-for _p in $(pgrep -f 'clock\.sh' 2>/dev/null); do
+for _p in $(pgrep -f 'watcher\.sh' 2>/dev/null); do
   _c=$(readlink "/proc/$_p/cwd" 2>/dev/null || true)
   case "$_c" in "$PROJ"*) leak=1 ;; esac
 done
 [ "$leak" = 0 ] \
-  && ok "16b no clock processes leak from scenario 16" \
-  || bad "16b clock processes leaked (cwd under $PROJ)"
+  && ok "16b no watcher processes leak from scenario 16" \
+  || bad "16b watcher processes leaked (cwd under $PROJ)"
 
 # 17: governance templates
 grep -q '^\- \*\*Risk\*\*' .history/_templates/brief.template.md \
@@ -456,22 +456,22 @@ grep -q 'boardScroll' .history/board.html \
   && ok "31d scroll-restore snippet present" \
   || bad "31d scroll-restore snippet missing"
 
-# 32: clock regenerates the static board.html after a non-empty diff (v6 track G)
+# 32: watcher regenerates the static board.html after a non-empty diff (v6 track G)
 printf 'SENTINEL-OLD-BOARD\n' > .history/board.html
 printf '2026-11-11 10:10 — probe change for board regen\n' >> .history/2026-11-11-evalwatch/worklog.md
-bash "$BIN/clock.sh" >/dev/null 2>&1
-grep -q 'board regenerated' .history/_runner.log \
+bash "$BIN/watcher.sh" >/dev/null 2>&1
+grep -q 'board regenerated' .history/_poll.log \
   && ! grep -q 'SENTINEL-OLD-BOARD' .history/board.html \
   && grep -q 'data-cat="decision"' .history/board.html \
-  && ok "32 clock regenerates board.html after a non-empty diff" \
-  || bad "32 clock did not regenerate board.html"
+  && ok "32 watcher regenerates board.html after a non-empty diff" \
+  || bad "32 watcher did not regenerate board.html"
 printf '<!-- board-only touch -->\n' >> .history/board.html
 cp .history/board.html "$EVAL_ROOT/board-after-regen.html"
-bash "$BIN/clock.sh" >/dev/null 2>&1
-tail -5 .history/_runner.log | grep -q 'empty diff — no wake' \
+bash "$BIN/watcher.sh" >/dev/null 2>&1
+tail -5 .history/_poll.log | grep -q 'empty diff — no wake' \
   && cmp -s .history/board.html "$EVAL_ROOT/board-after-regen.html" \
   && ok "32b board.html-only change: empty diff, no regen, no wake loop" \
-  || bad "32b board.html write re-triggered the clock"
+  || bad "32b board.html write re-triggered the watcher"
 
 # 33: plane lock holder parsing (v6 track H) — malformed lock must not read
 # a timestamp as holder; stale takeover still works, new line well-formed
@@ -504,7 +504,7 @@ bash "$BIN/init.sh" >/dev/null 2>&1
   || bad "34b init re-run did not restore the skill dir or overwrote an adopted file"
 
 # 35: /shutdown (v6.1) — plane-only command, marker denied to workers,
-# clock stop on the marker, release flow
+# watcher stop on the marker, release flow
 [ -f  .workflow-agent/commands/shutdown.md ] && [ -f .claude/commands/shutdown.md ] \
   && grep -q 'shutdown.sh'  .workflow-agent/commands/shutdown.md \
   && ok "35 shutdown command present in the package and mapped to .claude/" \
@@ -524,18 +524,18 @@ printf '{"tool_name":"Edit","tool_input":{"file_path":"%s/.history/SHUTDOWN.md"}
   | WORKFLOW_ROLE=plane bash .claude/hooks/domain-guard.sh >/dev/null 2>&1 \
   && ok "35d hook allows the plane to write the shutdown marker" \
   || bad "35d hook blocked the plane's shutdown marker write"
-# clock exits on the stop marker (reuses the evalwatch task dir)
+# watcher exits on the stop marker (reuses the evalwatch task dir)
 touch .history/._watcher_stop
-(cd "$PROJ" && bash "$BIN/clock.sh" >/dev/null 2>&1)
-[ $? -eq 0 ] && grep -q 'stop marker present' .history/_runner.log \
-  && ok "35e clock exits on the stop marker" \
-  || bad "35e clock did not exit on the stop marker"
-# clock exits on the stop marker (no tick, no scans, no state dir)
-rm -rf .history/._runner_state
-(cd "$PROJ" && bash "$BIN/clock.sh" --stale-now --relays-now >/dev/null 2>&1)
-[ $? -eq 0 ] && [ ! -d .history/._runner_state ] \
-  && ok "35f clock exits on the stop marker (no scans, no state dir)" \
-  || bad "35f clock did not exit cleanly on the stop marker"
+(cd "$PROJ" && bash "$BIN/watcher.sh" >/dev/null 2>&1)
+[ $? -eq 0 ] && grep -q 'stop marker present' .history/_poll.log \
+  && ok "35e watcher exits on the stop marker" \
+  || bad "35e watcher did not exit on the stop marker"
+# watcher exits on the stop marker (no tick, no scans, no state dir)
+rm -rf .history/._poll_state
+(cd "$PROJ" && bash "$BIN/watcher.sh" --stale-now --relays-now >/dev/null 2>&1)
+[ $? -eq 0 ] && [ ! -d .history/._poll_state ] \
+  && ok "35f watcher exits on the stop marker (no scans, no state dir)" \
+  || bad "35f watcher did not exit cleanly on the stop marker"
 rm -f .history/._watcher_stop
 # worker release flow on the shutdown signal (fixture task dir)
 mkdir -p .history/2026-11-11-evalshutdown
@@ -737,12 +737,10 @@ done
 # with an S4U principal (no window, no stored password); -WindowStyle
 # Hidden alone does not prevent the console flash (helper report
 # 2026-11-29). Static here — no Task Scheduler on the build machine.
-grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' .history/_bin/windows/clock.ps1 \
-  && grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' .history/_bin/windows/watcher.ps1 \
-  && grep -q '\-Principal \$principal' .history/_bin/windows/clock.ps1 \
+grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLevel Limited' .history/_bin/windows/watcher.ps1 \
   && grep -q '\-Principal \$principal' .history/_bin/windows/watcher.ps1 \
-  && ok "42 clock + watcher installers register with an S4U principal" \
-  || bad "42 S4U principal missing from clock.ps1 or watcher.ps1 -Install"
+  && ok "42 watcher installer registers with an S4U principal" \
+  || bad "42 S4U principal missing from watcher.ps1 -Install"
 
 # 43: shutdown.ps1 (v6.6.2) — Windows mirror of shutdown.sh: role check,
 # stop marker, scheduled-job uninstall, lock release. Static here.
@@ -750,7 +748,6 @@ grep -q 'New-ScheduledTaskPrincipal -UserId \$env:USERNAME -LogonType S4U -RunLe
   && grep -q 'declare-role.ps1.*-Discover' .history/_bin/windows/shutdown.ps1 \
   && grep -q '\._watcher_stop' .history/_bin/windows/shutdown.ps1 \
   && grep -q 'lock.ps1.*release' .history/_bin/windows/shutdown.ps1 \
-  && grep -q 'clock.ps1.*-Uninstall' .history/_bin/windows/shutdown.ps1 \
   && grep -q 'watcher.ps1.*-Uninstall' .history/_bin/windows/shutdown.ps1 \
   && ok "43 shutdown.ps1 exists with role check, stop marker, job uninstalls, lock release" \
   || bad "43 shutdown.ps1 missing or incomplete"

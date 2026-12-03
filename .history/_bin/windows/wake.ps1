@@ -1,7 +1,7 @@
 ﻿# wake.ps1 — harness wake helper (v6.6.1, Windows). Dot-sourced by
-# watcher.ps1 and clock.ps1.
+# watcher.ps1.
 #   Send-HarnessWake <role> <slug> <message> — the harness adapter
-#   (§§39–47): the watcher/clock calls this so the wake goes through the
+#   (§§39–47): the watcher calls this so the wake goes through the
 #   harness that owns the session. Codex:
 #   `codex queue --thread <session-id> --message <msg>` (the session
 #   ID from .history/._plane_session, workers in

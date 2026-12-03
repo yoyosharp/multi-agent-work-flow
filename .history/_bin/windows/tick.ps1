@@ -58,7 +58,7 @@ if ($Plane) {
     exit 1
   }
   # v6.6.2: only a live plane session refreshes the lock. A scheduled
-  # cycle (clock/poll) runs with no plane session — if it refreshed,
+  # cycle (watcher/poll) runs with no plane session — if it refreshed,
   # the lock would never age out and the next boot would be refused
   # with "lock age <= 3600s but pid dead — escalate to human" (helper
   # report 2026-11-29). The live plane refreshes explicitly via
