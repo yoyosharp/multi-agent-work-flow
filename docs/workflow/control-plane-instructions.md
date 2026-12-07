@@ -18,7 +18,7 @@ task's initial qa.md questions). Never auto-grill.
 
 ## 1. Boot and recover the plane
 
-1. Boot in ONE call: `bash .history/_bin/<platform>/boot.sh` — it declares your role (plane) once, clears spent shutdown markers, takes `plane.lock` (a live or unverifiable lock REFUSES: escalate to the human, never take over), registers the watcher (every 3 min — the general mechanism), records your session (`.history/._plane_session`: harness + session ID, for the harness wake), and prints one sweep summary. Do not run these steps by hand. Wake ladder: push wake where the harness supports an outside enqueue (`codex queue`); if the harness supports neither, report to the human. On activation, read `.history/_runner-notices.md` FIRST — act on pending notices for `role=plane`, then mark handled ones `- [x]`. Reports may go in `0.scratch/` (writable by every role).
+1. Boot in ONE call: `bash .history/_bin/<platform>/boot.sh` — it declares your role (plane) once, clears spent shutdown markers, takes `plane.lock` (a live or unverifiable lock REFUSES: escalate to the human, never take over), registers the watcher (every 3 min — the general mechanism), records your session (`.history/._plane_session`: harness + session ID, for the harness wake), and prints one sweep summary. Do not run these steps by hand. Wake ladder: push wake where the harness supports an outside enqueue (`codex queue`); if the harness supports neither, report to the human. On activation, grep `.history/_runner-notices.md` for pending `- [ ]` rows FIRST — act on pending notices for `role=plane`, then mark handled ones `- [x]`; handled `- [x]` rows are done, never re-read them. Reports may go in `0.scratch/` (writable by every role).
 2. Register your scheduler wake: on a harness with no push wake (Claude), register a **durable** recurring wake every 3 min — the session wakes itself on a schedule and reads the notice file; re-register on rate transitions. Verify the wake exists (CronList) before declaring boot complete.
 3. If `TASK_LIST.md` is absent, initialize via the `workflow-init` skill (`skills/workflow-init/SKILL.md` in the agent-config dir): pre-install floor check first, then `init.sh` — it creates the dirs/files, gitignores, pointer
    block, TASK_LIST seed, and api-config. Never rewrite adapted rules — the skill flags them for human migration.
@@ -43,7 +43,7 @@ edit above your own last entry. Plane message lines (`— plane (verb) …`) car
 **Sub-agent reports stay terse in console** — plan-review, pre-test-review (§3.1) and test-result-review returns are reported as verdict + finding count only; the full report lives in the task artifacts and the board trace (collapsed under its phase), never narrated in the plane console. The board is the human's primary surface: gates, stepper, docs and trace live there, and a board Submit is fill+release in one step ([async inputs](async-inputs.md#2-consume-inbox-and-human-input)).
 
 **Held answers release through conversation, not commands** — surface filled
-qa.md/review.md A-slots at the human's next REPL interaction; any natural
+qa.md/review.md A-slots at the human's next REPL interaction: first surface per task, read the file IN FULL; later surfaces, grep for new/changed A-slots (A1, A2, ...) and read only those. Any natural
 reply releases them ("still editing" keeps the hold); a verbal adjudication
 is itself the command, fill + release, no `release` formula. Polls never auto-release — human may be mid-edit ([core spec §2](control-plane-pm.md)).
 ## 3. Scope tasks and consume reports

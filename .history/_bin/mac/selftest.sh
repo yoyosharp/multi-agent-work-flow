@@ -105,7 +105,7 @@ printf '%s\n' '| # | Title | Status | Blocks |' '|---|---|---|---|' \
 # scope fixture greps to the fixture's own sweep section: the sweep scans
 # every real .history/*/ dir, and a real task's rows can collide with the
 # fixture's labels (live find 2026-11-23: a held finding titled "qa Q3...")
-fsec() { awk '/^== relay-gate-selftest\/$/{p=1; next} /^== /{p=0} p'; }
+fsec() { awk '/^== relay-gate-selftest\/?$/{p=1; next} /^== /{p=0} p'; }
 sweep=$(bash "$bin/relays.sh")
 printf '%s' "$sweep" | fsec | grep -q 'held—surface at next reply\] qa Q1' \
   && ok "sweep tags ANSWERED row as held (surface at next reply)" \
@@ -435,6 +435,9 @@ printf '%s' "$bout" | grep -q "lock taken" && [ ! -e "$broot/.history/SHUTDOWN.m
 printf '%s' "$bout" | grep -q "NO push wake on this harness" && printf '%s' "$bout" | grep -q "register your scheduler wake" \
   && ok "boot.sh message harness-branches: claude + session ID names NO push wake and the scheduler-wake duty" \
   || bad "boot.sh message still claims a push wake on claude: $(printf '%s' "$bout" | grep 'plane session recorded' | tail -1)"
+grep -q '^pid=[0-9][0-9]*$' "$broot/.history/._plane_session" \
+  && ok "boot.sh records pid= (live agent-CLI pid) in ._plane_session" \
+  || bad "boot.sh wrote no pid= into ._plane_session — tick --plane cannot tell a live plane from a dead one"
 # fixture: shutdown is fire-and-forget — signal + teardown, no waiting
 printf '# inbox\n' > "$broot/.history/2026-11-11-demo/inbox.md"
 sout=$("$fakebin/claude" env WORKFLOW_ROOT="$broot" bash -c 'bash "$1/declare-role.sh" plane >/dev/null; bash "$1/shutdown.sh" "$2" selftest' _ "$broot/.history/_bin/linux" "$broot" 2>&1)
@@ -877,7 +880,7 @@ tail -5 "$wroot/.history/_poll.log" | grep -q 'empty diff — no wake' \
 # octal guard (v6.6.9): now_sod must use 10# on the date fields — bash parses
 # a leading-0 number as octal, so 08/09 error and the age comes out empty,
 # which makes the overdue check skip the row (it looked like a flake).
-[ "$(grep -Fh 'now_sod=$(( 10#$(date +%H)' "$bin/watcher.sh" "$bin/../linux/watcher.sh" | wc -l)" = 2 ] \
+[ "$(grep -Fh 'now_sod=$(( 10#$(date +%H)' "$bin/watcher.sh" "$bin/../mac/watcher.sh" | wc -l)" = 2 ] \
   && ok "now_sod uses 10# in watcher.sh (linux + mac)" \
   || bad "now_sod lost the 10# octal guard in watcher.sh"
 # overdue check (v6.5 §8.3): a WAITING row older than STALE_AFTER wakes the
@@ -904,6 +907,34 @@ STALE_AFTER=0 watcher_run; watcher_rc=$?
   && tail -15 "$wroot/.history/_poll.log" | grep -q 'overdue check: 1 overdue' \
   && ok "watcher continues the cycle when the plane is dark (plane-wake skipped, overdue check still runs)" \
   || bad "watcher aborted the cycle when the plane lock was released"
+# lock-refresh pid gate: tick --plane refreshes plane.lock only while the
+# pid= in ._plane_session is a live agent CLI. No pid, or a dead pid,
+# means no refresh — the lock ages out after LOCK_STALE.
+lroot="$PWD/$work/lock-refresh-root"; mkdir -p "$lroot/.history/_bin" "$lroot/.history/_templates"
+cp -r "$bin" "$lroot/.history/_bin/linux"
+printf '### demo\n' > "$lroot/.history/TASK_LIST.md"
+printf 'host:localhost:12345\n' > "$lroot/.history/plane.lock"
+touch "$lroot/.history/.mark-nopid"
+(cd "$lroot" && bash .history/_bin/linux/tick.sh --plane >/dev/null 2>&1)
+! [ "$lroot/.history/plane.lock" -nt "$lroot/.history/.mark-nopid" ] \
+  && ok "tick --plane does not refresh plane.lock with no pid recorded" \
+  || bad "tick --plane refreshed the lock with no pid — a dead plane's lock would never age out"
+mkdir -p "$lroot/.history/.fakebin"; cp /bin/sleep "$lroot/.history/.fakebin/claude"
+"$lroot/.history/.fakebin/claude" 60 & _cpid=$!
+printf 'harness=claude\npid=%s\n' "$_cpid" > "$lroot/.history/._plane_session"
+touch "$lroot/.history/.mark-live"; sleep 1
+(cd "$lroot" && bash .history/_bin/linux/tick.sh --plane >/dev/null 2>&1)
+[ "$lroot/.history/plane.lock" -nt "$lroot/.history/.mark-live" ] \
+  && ok "tick --plane refreshes plane.lock with a live agent-CLI pid recorded" \
+  || bad "tick --plane did not refresh the lock with a live agent-CLI pid"
+kill "$_cpid" 2>/dev/null
+sleep 0.01 & _dpid=$!; wait "$_dpid" 2>/dev/null
+printf 'harness=claude\npid=%s\n' "$_dpid" > "$lroot/.history/._plane_session"
+touch "$lroot/.history/.mark-dead"
+(cd "$lroot" && bash .history/_bin/linux/tick.sh --plane >/dev/null 2>&1)
+! [ "$lroot/.history/plane.lock" -nt "$lroot/.history/.mark-dead" ] \
+  && ok "tick --plane does not refresh plane.lock with a dead pid recorded" \
+  || bad "tick --plane refreshed the lock with a dead pid — a dead plane's lock would never age out"
 
 
 echo "== worker wake, Phase 2: inbox change + waiting worker only"
@@ -1517,6 +1548,24 @@ cap_over | grep -q 'zz-cap-fixture' \
   && ok "cap check flags a 101-line file" \
   || bad "cap check never failed — 101-line fixture not flagged"
 rm -f docs/workflow/zz-cap-fixture.md
+# lazy-load: task-time reads grep/tail instead of reading whole files
+grep -q "grep \`\.history/_runner-notices.md\` for pending" docs/workflow/control-plane-instructions.md \
+  && grep -q "grep \`\.history/_runner-notices.md\` for pending" docs/workflow/worker-instructions.md \
+  && ! grep -q "read \`\.history/_runner-notices.md\` FIRST" docs/workflow/control-plane-instructions.md docs/workflow/worker-instructions.md \
+  && ok "notices: both instruction files grep _runner-notices.md for pending rows, never read it whole" \
+  || bad "an instruction file still tells the agent to read _runner-notices.md in full"
+grep -q "tail (last 20 lines)" docs/workflow/worker-instructions.md \
+  && grep -q "never re-read the full inbox" docs/workflow/worker-instructions.md \
+  && ok "inbox: worker reads only the latest rows (tail last 20), never the full inbox" \
+  || bad "worker-instructions.md still tells the worker to read the full inbox"
+grep -q "grep \`\.history/TASK_LIST.md\` for the PLANNED / IN_PROGRESS task headings" docs/workflow/worker-instructions.md \
+  && ! grep -q "read \`\.history/TASK_LIST.md\`; list" docs/workflow/worker-instructions.md \
+  && ok "TASK_LIST: worker greps the PLANNED / IN_PROGRESS headings, never reads the full file" \
+  || bad "worker-instructions.md still tells the worker to read TASK_LIST.md in full"
+grep -q "first surface per task, read the file IN FULL" docs/workflow/control-plane-instructions.md \
+  && grep -q "later surfaces, grep for new/changed A-slots" docs/workflow/control-plane-instructions.md \
+  && ok "A-slots: plane reads qa/review in full on first surface, greps for changes on later surfaces" \
+  || bad "control-plane-instructions.md lacks the first-read-full / later-reads-grep A-slot branches"
 
 
 echo "== plan-approval gate + test-result-review (v6.0)"
@@ -1534,14 +1583,14 @@ grep -q "kind:plan-approval clearer:human" docs/workflow/worker-instructions.md 
 grep -q "Test-result review gate" docs/workflow/verify-duties.md \
   && ok "verify-duties carries the test-result-review gate" \
   || bad "verify-duties lost the test-result-review gate"
-grep -q "Agent sessions are launched by the human" docs/workflow/control-plane-pm.md \
-  && grep -q "the plane spawns a terminal session for a phase agent only on the human's explicit order" docs/workflow/control-plane-pm.md \
+grep -q "agent sessions are launched by the human" docs/workflow/control-plane-instructions.md \
+  && grep -q "ONLY on the human's explicit order" "$AGENT_DIR/skills/spawn-worker/SKILL.md" \
   && grep -q "the plane spawns the reviewer itself — a plane-owned sub-agent, not a terminal session" docs/workflow/control-plane-pm.md \
-  && ok "spawn model corrected in pm.md: human launches, plane spawns a terminal session only on explicit order, reviewer sub-agent still auto-spawned" \
-  || bad "spawn model lost from pm.md (v6.3 correction)"
-grep -q "Workers never dispatch plan-review" docs/workflow/control-plane-pm.md \
-  && ok "pm.md forbids worker plan-review dispatch (v6.4.3)" \
-  || bad "pm.md lost the worker plan-review dispatch forbid"
+  && ok "spawn model corrected: human launches (instructions intro), plane spawns a terminal session only on explicit order (spawn-worker skill), reviewer sub-agent still auto-spawned (pm.md)" \
+  || bad "spawn model lost (v6.3 correction)"
+grep -q "workers never dispatch them" docs/workflow/control-plane-instructions.md \
+  && ok "instructions intro forbids worker review dispatch (v6.4.3; moved from pm.md in v6.6.8)" \
+  || bad "worker review dispatch forbid lost"
 ! grep -q "launches nothing" docs/workflow/control-plane-pm.md docs/workflow/control-plane-instructions.md docs/workflow/verify-duties.md \
   && ok "no stale 'launches nothing' wording in plane docs" \
   || bad "stale 'launches nothing' wording present in plane docs"
@@ -1549,9 +1598,9 @@ grep -q "Workers never dispatch plan-review" docs/workflow/control-plane-pm.md \
   && [ "$(wc -l < "$AGENT_DIR/skills/test-result-review/SKILL.md" | tr -d ' ')" -le 100 ] \
   && ok "new review skills are within the 100-line cap" \
   || bad "a new review skill exceeds 100 lines"
-grep -q "never stops to ask" docs/workflow/control-plane-pm.md \
+grep -q "never stop to ask" docs/workflow/control-plane-instructions.md \
   && grep -q "WAIVE <slug>" docs/workflow/async-inputs.md \
-  && ok "§6 defaults to campaign: no blocking ask, waive by charter or WAIVE relay" \
+  && ok "§6 defaults to campaign: no blocking ask (instructions §2), waive by charter or WAIVE relay" \
   || bad "§6 lost the default-campaign rule"
 ! grep -q "pending decision, not an answer" docs/workflow/control-plane-pm.md \
   && ok "no stale §6 blocking-wait wording in pm.md" \
@@ -1787,10 +1836,10 @@ grep -q "disable-model-invocation: true" "$AGENT_DIR/commands/helper.md" \
   && grep -q "Proposed slug" .history/_templates/intake.template.md \
   && ok "intake template carries the draft's contents" \
   || bad "intake template is missing or lost a required section"
-grep -q "§0 pre-intake" docs/workflow/control-plane-pm.md \
-  && grep -q "## 0. Pre-intake (scoper)" docs/workflow/control-plane-instructions.md \
+grep -q "## 0. Pre-intake (scoper)" docs/workflow/control-plane-instructions.md \
   && grep -q "Never auto-grill" docs/workflow/control-plane-instructions.md \
-  && ok "pm.md + instructions.md carry the §0 pointers" \
+  && ! grep -q "§0 pre-intake" docs/workflow/control-plane-pm.md \
+  && ok "instructions.md carries §0 (the home); pm.md no longer restates it (v6.6.8 dedup)" \
   || bad "§0 pointers missing from the plane docs"
 [ "$(wc -l < "$AGENT_DIR/skills/requirements-grill/SKILL.md" | tr -d ' ')" -le 100 ] \
   && [ "$(wc -l < "$AGENT_DIR/commands/grill.md" | tr -d ' ')" -le 100 ] \

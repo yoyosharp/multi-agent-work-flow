@@ -60,9 +60,22 @@ for a in "$@"; do
     *) tasks+=("$a"); worker_scope=1 ;;
   esac
 done
+plane_pid_live() { # pid= from ._plane_session is a live agent-CLI process
+  local pid comm
+  pid=$(grep '^pid=' .history/._plane_session 2>/dev/null | head -1 | cut -d= -f2)
+  [ -n "$pid" ] || return 1
+  if [ -r "/proc/$pid/comm" ]; then
+    comm=$(cat "/proc/$pid/comm" 2>/dev/null)
+  else
+    comm=$(ps -o comm= -p "$pid" 2>/dev/null | tr -d '[:space:]')
+  fi
+  case "$comm" in claude|codex) return 0 ;; *) return 1 ;; esac
+}
 if [ "$plane_mode" -eq 1 ]; then
   if [ -f .history/plane.lock ] && ! grep -q '^released' .history/plane.lock; then
-    touch .history/plane.lock
+    # Only a live plane session refreshes the lock; a scheduled cycle
+    # never refreshes (a dead plane's lock ages out after LOCK_STALE).
+    if plane_pid_live; then touch .history/plane.lock; fi
   else
     echo 'ERROR: plane.lock is absent or released; acquire it with lock.sh take' >&2
     exit 1

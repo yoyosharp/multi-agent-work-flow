@@ -18,7 +18,7 @@
 #   4. Registers the watcher's scheduled job (watcher.sh install,
 #      idempotent — the general mechanism, always installed).
 #      Records the plane session (.history/._plane_session: harness +
-#      session ID, for the harness wake).
+#      session ID + pid=, for the harness wake and the lock refresh).
 #   5. Prints ONE summary: lock, watcher state, and a sweep of the LIVE tasks
 #      only (status.sh, one call — it already loops every task). DONE /
 #      DELIVERED tasks are listed as counts, never expanded: they hold
@@ -110,8 +110,10 @@ echo "lock: $lout"
 pout="$(bash "$BIN/watcher.sh" install 2>&1)"; prc=$?
 echo "watcher: $pout"
 [ "$prc" -ne 0 ] && echo "watcher: scheduling failed — run watcher.sh by hand on a timer (the workflow still works, checks need manual resumes)"
-# Session record (.history/._plane_session): harness + session ID, for the
-# harness wake (wake.sh harness_wake). The harness is detected from the
+# Session record (.history/._plane_session): harness + session ID + pid=, for the
+# harness wake (wake.sh harness_wake) and the lock refresh (tick --plane
+# refreshes plane.lock only while the recorded pid is a live agent CLI).
+# The harness is detected from the
 # parent process chain (claude/codex) or $WORKFLOW_HARNESS; the session ID
 # comes from $WORKFLOW_SESSION_ID (the agent sets it when it knows its own
 # ID — e.g. the Codex thread UUID). If no session ID is recorded, the watcher
@@ -142,6 +144,8 @@ fi
 {
   printf 'harness=%s\n' "$harness"
   if [ -n "${WORKFLOW_SESSION_ID:-}" ]; then printf 'session=%s\n' "$WORKFLOW_SESSION_ID"; fi
+  _pid="$(find_agent_pid)"
+  if [ -n "$_pid" ]; then printf 'pid=%s\n' "$_pid"; fi
 } > .history/._plane_session
 if [ -n "${WORKFLOW_SESSION_ID:-}" ]; then
   case "$harness" in

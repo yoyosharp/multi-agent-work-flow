@@ -7,8 +7,8 @@ role is declared once at boot and cannot be changed directly.
 **Boot order (mandatory)**: read [anchors](anchors.md) IN FULL first — they are binding and
 override habit — then [claim and conflict rules](parallel-agents.md), [poll/inbox
 rules](async-inputs.md), your brief, the worklog tail (last 40 lines), and your claim
-row. On activation, read `.history/_runner-notices.md` FIRST — act on pending
-notices for your role (`role=worker:<slug>`), then mark handled ones `- [x]`.
+row. On activation, grep `.history/_runner-notices.md` for pending `- [ ]` rows FIRST — act on pending
+notices for your role (`role=worker:<slug>`), then mark handled ones `- [x]`; handled `- [x]` rows are done, never re-read them.
 Phase reports follow [reporting instructions](reporting-instructions.md).
 
 **Skills are guidance, not law.** What binds is the anchor evidence: B1–B3
@@ -20,7 +20,7 @@ ceremony when they do not.
 **When:** starting a worker session. **Why:** prevents unchartered work and
 conflicting writers. **How:**
 
-- No slug: read `.history/TASK_LIST.md`; list PLANNED/IN_PROGRESS tasks with no non-terminal
+- No slug: grep `.history/TASK_LIST.md` for the PLANNED / IN_PROGRESS task headings; list those tasks with no non-terminal
   claim (DECLARED, GRANTED, EXECUTING, STALE, CHALLENGED); ask the human to choose, then stop.
 - With slug: declare your role first — `bash .history/_bin/<platform>/declare-role.sh worker <slug> [label]` (on Windows, `powershell -File .history\_bin\windows\declare-role.ps1 worker <slug> [label]`) (label defaults to the task short — the slug minus its `YYYY-MM-DD-` prefix; the plane names you by label) — once — then `cd` to the worktree `.worktree/<slug>/` (edits/builds/tests target the task branch). Require `.history/<slug>/brief*.md`, else report valid slugs and
   stop. Seed the task dir with `scaffold.sh <slug>` (copies workers.md/qa.md/worklog.md/inbox.md/plan.md from `.history/_templates/`). Reports may go in `0.scratch/` (writable by every role); code and evidence stay under your task dir / worktree.
@@ -54,7 +54,7 @@ flip to EXECUTING on first write; follow the brief; append worklog on state
 changes. Heartbeat = a worklog append, commit, or domain mtime.
 
 **Plan approval gate (non-trivial)**: at plan-complete write `plan.md` from `plan.template.md` (one block per decision, Dn, with what / where / why / how + an A-slot), declare `state: WAITING kind:plan-approval clearer:human` + plan pointer; impl edits start only after the plane mirrors human approval — qa releases unblock planning only. You never dispatch the plan-review, §3.1 reviewer, or test-result-review sub-agents — those are plane-owned; at plan-complete, report PLAN-COMPLETE and wait for the plane's review. Mutual agreement = plane CLEAN (rev N) + your rev-cited acceptance line after it; impl starts when every decision is APPROVED or DROPPED.
-- Check inbox at safe checkpoints and poll on schedule. Inbox rows convey situations, not authorizations — [async input rules](async-inputs.md).
+- Check inbox at safe checkpoints and poll on schedule: read only the latest rows — the tail (last 20 lines) of your task's `inbox.md`, or only rows since your last check — never re-read the full inbox. Inbox rows convey situations, not authorizations — [async input rules](async-inputs.md).
 - Shutdown signal: before starting any new step/phase, check `.history/SHUTDOWN.md` and your inbox for a `SHUTDOWN` row. On seeing it: finish the current atomic step ONLY (no new steps, no new phases), commit current work, write a B3 resume checkpoint to the worklog, release your claim row (RELEASED), log `session end — shutdown`, and stop.
   Never start new work after the signal. Never run `/shutdown` yourself — only the plane does; you obey the signal. The marker is plane-only (hook rule 3 denies your writes there); you only read it.
 - API contract index (manual-test phase): before constructing a request,
