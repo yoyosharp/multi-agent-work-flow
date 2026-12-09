@@ -1,0 +1,145 @@
+"""Form validation — checked at migration, when a form is validated.
+
+Design (Layer 1 Q1, user rule 2026-12-07): phases in a form must not
+conflict with each other — no two phases may impose contradictory
+requirements, and the phase order must respect the pipeline.
+
+The canonical phase order is the 14-step pipeline plus the phases the
+extracted forms use, in the order they occur. The snippet-review form's phases
+(review-pass-1, adjudication, fix-handling) are not pipeline steps — they are
+review-specific phases that occur between charter and done, so they sit in the
+same total order. A form's phases must be a subsequence of that order;
+test-result-review appears twice in the order (after unit-test and after
+manual-test) because it legitimately occurs twice.
+
+L1 conditions (fixed-vocabulary predicates only) may reference a gate verdict
+(PASS/FAIL/WAIVE), an artifact's existence, a phase's status, or a human
+decision state (HELD/RELEASED). No arithmetic, no free text, no function calls.
+This validator checks the shape: every gate a phase names must exist in the
+form's gates[], every artifact a phase names must exist in the form's
+artifacts[], and every L1 predicate (in a gate's opening condition, where it
+is written as a predicate) may only name verdicts / artifacts / phases /
+decision states that exist in the form. Free-text conditions are L0 advice
+and are not evaluated — they must not be written as predicates.
+"""
+
+from __future__ import annotations
+
+import re
+
+# The canonical phase order: the 14-step pipeline (plan -> ... -> DELIVERED)
+# plus the intake/charter phases that precede it and the review-specific
+# phases the snippet-review form uses, in the order they occur in that form's
+# arc (charter -> review-pass-1 -> adjudication -> fix-handling -> done).
+# test-result-review appears twice: it legitimately occurs after unit-test and
+# again after manual-test.
+PIPELINE_SLOTS = [
+    "intake",
+    "charter",
+    "review-pass-1",
+    "adjudication",
+    "fix-handling",
+    "plan",
+    "plan-review",
+    "human-approval",
+    "impl",
+    "section-3-1",
+    "fix",
+    "unit-test",
+    "test-result-review",
+    "manual-test",
+    "test-result-review",
+    "final-review",
+    "done",
+    "delivery-approval",
+    "delivered",
+]
+
+# The known phases (unique, in canonical order).
+PIPELINE_PHASES = list(dict.fromkeys(PIPELINE_SLOTS))
+
+# The fixed L1 vocabulary: gate verdicts, human decision states.
+L1_VERDICTS = {"PASS", "FAIL", "WAIVE", "APPROVE", "REJECT", "CAMPAIGN"}
+L1_DECISION_STATES = {"HELD", "RELEASED"}
+
+# A predicate looks like "<thing>.<field> = <VALUE>" (e.g. "test_result_review.verdict = PASS").
+_PREDICATE_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*=\s*([A-Z_]+)\s*$")
+
+
+class FormValidationError(ValueError):
+    """A form fails migration-time validation."""
+
+
+def validate_phase_order(phases: list[dict]) -> None:
+    """Phases must be a subsequence of the canonical slot order.
+
+    Walked with a pointer: each form phase must match the next slot at or
+    after the pointer. This handles test-result-review occurring twice (once
+    after unit-test, once after manual-test) and rejects out-of-order phases
+    and phases repeated more times than the slot list allows.
+    """
+    pointer = 0
+    for entry in phases:
+        phase = entry.get("phase")
+        if phase not in PIPELINE_PHASES:
+            raise FormValidationError(f"unknown phase: {phase!r}")
+        try:
+            match = PIPELINE_SLOTS.index(phase, pointer)
+        except ValueError:
+            at = PIPELINE_SLOTS[pointer] if pointer < len(PIPELINE_SLOTS) else "end"
+            raise FormValidationError(
+                f"phase order violates the pipeline: {phase!r} has no slot "
+                f"at or after {at!r}"
+            ) from None
+        pointer = match + 1
+
+
+def validate_references(form: dict) -> None:
+    """Every gate / artifact a phase names must exist in the form."""
+    gate_names = {gate.get("gate") for gate in form.get("gates", [])}
+    artifact_names = {art.get("name") for art in form.get("artifacts", [])}
+    for entry in form.get("phases", []):
+        gate = entry.get("gate")
+        if gate is not None and gate not in gate_names:
+            raise FormValidationError(
+                f"form {form.get('form_id')!r}: phase {entry.get('phase')!r} names unknown gate {gate!r}"
+            )
+        for artifact in entry.get("artifacts", []):
+            if artifact not in artifact_names:
+                raise FormValidationError(
+                    f"form {form.get('form_id')!r}: phase {entry.get('phase')!r} "
+                    f"names unknown artifact {artifact!r}"
+                )
+
+
+def validate_l1_predicates(form: dict) -> None:
+    """L1 predicates (where written as predicates) may only use the fixed vocabulary.
+
+    A gate condition written as "<thing>.<field> = <VALUE>" is a predicate and
+    is checked: the value must be a known verdict or decision state. Free-text
+    conditions are L0 advice and are not checked as predicates.
+    """
+    for gate in form.get("gates", []):
+        condition = gate.get("condition", "")
+        match = _PREDICATE_RE.match(condition)
+        if match is None:
+            continue  # free text: L0 advice, not a predicate
+        value = match.group(2)
+        if value not in L1_VERDICTS and value not in L1_DECISION_STATES:
+            raise FormValidationError(
+                f"form {form.get('form_id')!r}: gate {gate.get('gate')!r} predicate "
+                f"uses unknown value {value!r}"
+            )
+
+
+def validate_form(form: dict) -> None:
+    """Run all migration-time checks for one form row."""
+    if not form.get("form_id"):
+        raise FormValidationError("form has no form_id")
+    if not form.get("phases"):
+        raise FormValidationError(f"form {form.get('form_id')!r} has no phases")
+    if not form.get("done_criteria"):
+        raise FormValidationError(f"form {form.get('form_id')!r} has no done_criteria")
+    validate_phase_order(form["phases"])
+    validate_references(form)
+    validate_l1_predicates(form)

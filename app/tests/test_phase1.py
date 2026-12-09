@@ -1,0 +1,219 @@
+"""Phase 1 tests: the 22 tables, the seeds, form validation, init idempotence.
+
+Needs a live Postgres (the local dev cluster, database `workflow`). Skipped
+when the DB is unreachable — but Phase 1 is only verified when they run.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from workflow_app.config import load_config
+from workflow_app.db import connect
+from workflow_app.forms import FormValidationError, validate_form
+from workflow_app.migrate import (
+    apply_migrations,
+    applied_migrations,
+    rollback_migration,
+)
+from workflow_app.seeds import apply_seeds
+
+APP_DIR = Path(__file__).resolve().parent.parent
+MIGRATIONS_DIR = APP_DIR / "migrations"
+SEEDS_DIR = APP_DIR / "seeds"
+
+EXPECTED_TABLES = {
+    "projects",
+    "agent_roles",
+    "forms",
+    "transitions",
+    "tasks",
+    "claims",
+    "notices",
+    "inbox",
+    "qa",
+    "reviews",
+    "worklog",
+    "artifacts",
+    "agents",
+    "locks",
+    "decisions",
+    "init_receipts",
+    "defect_ledger",
+    "guard_policy",
+    "routing_table",
+    "config",
+    "metrics",
+    "audit_trail",
+}
+
+
+def _db_available() -> bool:
+    try:
+        engine = connect(load_config().db_dsn)
+        try:
+            return bool(engine.health().get("ok"))
+        finally:
+            engine.close()
+    except Exception:
+        return False
+
+
+requires_db = pytest.mark.skipif(not _db_available(), reason="no local Postgres")
+
+
+def _tables(engine) -> set[str]:
+    rows = engine.fetchall(
+        "SELECT tablename FROM pg_tables WHERE schemaname = 'public'"
+    )
+    return {row["tablename"] for row in rows}
+
+
+@requires_db
+def test_schema_has_all_22_tables() -> None:
+    engine = connect(load_config().db_dsn)
+    try:
+        apply_migrations(engine, MIGRATIONS_DIR)
+        assert EXPECTED_TABLES <= _tables(engine)
+    finally:
+        engine.close()
+
+
+@requires_db
+def test_seeds_load() -> None:
+    engine = connect(load_config().db_dsn)
+    try:
+        apply_migrations(engine, MIGRATIONS_DIR)
+        seeded = apply_seeds(engine, SEEDS_DIR)
+        assert seeded["forms"] == 3
+        assert seeded["transitions"] == 8
+        assert seeded["agent_roles"] == 4
+        assert seeded["config"] == 7
+        forms = engine.fetchall("SELECT form_id, form_version FROM forms ORDER BY form_id")
+        assert [(row["form_id"], row["form_version"]) for row in forms] == [
+            ("bugfix", 0),
+            ("feature", 0),
+            ("snippet-review", 0),
+        ]
+        roles = engine.fetchall("SELECT name FROM agent_roles ORDER BY name")
+        assert [row["name"] for row in roles] == ["helper", "plane", "scoper", "worker"]
+        transitions = engine.fetchall(
+            "SELECT from_status, to_status FROM transitions ORDER BY transition_id"
+        )
+        assert ("PLANNED", "IN_PROGRESS") in [(r["from_status"], r["to_status"]) for r in transitions]
+        assert ("DONE", "IN_PROGRESS") in [(r["from_status"], r["to_status"]) for r in transitions]  # reopen
+        assert ("IN_REVIEW", "CANCELLED") in [(r["from_status"], r["to_status"]) for r in transitions]
+        config = engine.fetchall(
+            "SELECT config_key FROM config WHERE scope = 'global' ORDER BY config_key"
+        )
+        assert [row["config_key"] for row in config] == [
+            "ladder.backoff_after",
+            "ladder.challenge_window",
+            "ladder.hot",
+            "ladder.idle_cap_minutes",
+            "ladder.lock_stale_seconds",
+            "ladder.stale_after",
+            "ladder.watch",
+        ]
+    finally:
+        engine.close()
+
+
+@requires_db
+def test_seeds_are_idempotent() -> None:
+    engine = connect(load_config().db_dsn)
+    try:
+        apply_migrations(engine, MIGRATIONS_DIR)
+        apply_seeds(engine, SEEDS_DIR)
+        before = {
+            "forms": engine.fetchone("SELECT count(*) AS n FROM forms")["n"],
+            "transitions": engine.fetchone("SELECT count(*) AS n FROM transitions")["n"],
+            "agent_roles": engine.fetchone("SELECT count(*) AS n FROM agent_roles")["n"],
+            "config": engine.fetchone("SELECT count(*) AS n FROM config")["n"],
+        }
+        apply_seeds(engine, SEEDS_DIR)
+        after = {
+            "forms": engine.fetchone("SELECT count(*) AS n FROM forms")["n"],
+            "transitions": engine.fetchone("SELECT count(*) AS n FROM transitions")["n"],
+            "agent_roles": engine.fetchone("SELECT count(*) AS n FROM agent_roles")["n"],
+            "config": engine.fetchone("SELECT count(*) AS n FROM config")["n"],
+        }
+        assert before == after == {"forms": 3, "transitions": 8, "agent_roles": 4, "config": 7}
+    finally:
+        engine.close()
+
+
+def test_form_validation_rejects_bad_order() -> None:
+    form = json.loads((SEEDS_DIR / "forms.json").read_text(encoding="utf-8"))["forms"][0]
+    bad = dict(form, phases=list(reversed(form["phases"])))
+    with pytest.raises(FormValidationError):
+        validate_form(bad)
+
+
+def test_form_validation_rejects_unknown_gate() -> None:
+    form = json.loads((SEEDS_DIR / "forms.json").read_text(encoding="utf-8"))["forms"][0]
+    bad_phases = [dict(entry) for entry in form["phases"]]
+    bad_phases[0] = dict(bad_phases[0], gate="no-such-gate")
+    with pytest.raises(FormValidationError):
+        validate_form(dict(form, phases=bad_phases))
+
+
+def test_form_validation_rejects_unknown_artifact() -> None:
+    form = json.loads((SEEDS_DIR / "forms.json").read_text(encoding="utf-8"))["forms"][0]
+    bad_phases = [dict(entry) for entry in form["phases"]]
+    bad_phases[0] = dict(bad_phases[0], artifacts=["no-such-artifact.md"])
+    with pytest.raises(FormValidationError):
+        validate_form(dict(form, phases=bad_phases))
+
+
+@requires_db
+def test_two_form_versions_can_coexist() -> None:
+    engine = connect(load_config().db_dsn)
+    try:
+        apply_migrations(engine, MIGRATIONS_DIR)
+        apply_seeds(engine, SEEDS_DIR)
+        engine.execute(
+            "INSERT INTO forms (form_id, form_version, schema_version) VALUES ('feature', 1, 1)"
+        )
+        rows = engine.fetchall(
+            "SELECT form_version FROM forms WHERE form_id = 'feature' ORDER BY form_version"
+        )
+        assert [row["form_version"] for row in rows] == [0, 1]
+        engine.execute("DELETE FROM forms WHERE form_id = 'feature' AND form_version = 1")
+    finally:
+        engine.close()
+
+
+@requires_db
+def test_config_global_key_is_unique() -> None:
+    engine = connect(load_config().db_dsn)
+    try:
+        apply_migrations(engine, MIGRATIONS_DIR)
+        apply_seeds(engine, SEEDS_DIR)
+        with pytest.raises(Exception):
+            engine.execute(
+                "INSERT INTO config (config_key, scope, project_id, config_value) "
+                "VALUES ('ladder.hot', 'global', NULL, '99'::jsonb)"
+            )
+    finally:
+        engine.close()
+
+
+@requires_db
+def test_migration_0002_rolls_forward_and_back() -> None:
+    # Last: it drops the tables, then re-applies, leaving the DB usable.
+    engine = connect(load_config().db_dsn)
+    try:
+        apply_migrations(engine, MIGRATIONS_DIR)
+        assert "0002_schema" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0002_schema")
+        assert "0002_schema" not in applied_migrations(engine)
+        assert EXPECTED_TABLES.isdisjoint(_tables(engine))
+        assert apply_migrations(engine, MIGRATIONS_DIR) == ["0002_schema"]
+        assert EXPECTED_TABLES <= _tables(engine)
+        apply_seeds(engine, SEEDS_DIR)
+    finally:
+        engine.close()
