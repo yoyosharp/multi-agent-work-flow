@@ -1,1 +1,61 @@
-{"note":"The transition table: the legal status transitions (Layer 1 Q3, RESOLVED). form_id NULL = the global pipeline order. CANCEL is terminal, reachable from PLANNED / IN_PROGRESS / IN_REVIEW, human-ordered only. DONE -> IN_PROGRESS is the reopen edge (human-ordered, CR recorded); the reopened task re-earns DONE. DELIVERED + CR is NOT a reopen — it becomes a new task.","transitions":[{"form_id":null,"form_version":null,"from_status":"PLANNED","gate":"charter","to_status":"IN_PROGRESS"},{"form_id":null,"form_version":null,"from_status":"IN_PROGRESS","gate":"impl-close","to_status":"IN_REVIEW"},{"form_id":null,"form_version":null,"from_status":"IN_REVIEW","gate":"human-review","to_status":"DONE"},{"form_id":null,"form_version":null,"from_status":"DONE","gate":"delivery-approval","to_status":"DELIVERED"},{"form_id":null,"form_version":null,"from_status":"PLANNED","gate":"human-order","to_status":"CANCELLED"},{"form_id":null,"form_version":null,"from_status":"IN_PROGRESS","gate":"human-order","to_status":"CANCELLED"},{"form_id":null,"form_version":null,"from_status":"IN_REVIEW","gate":"human-order","to_status":"CANCELLED"},{"form_id":null,"form_version":null,"from_status":"DONE","gate":"human-order","to_status":"IN_PROGRESS"}]}
+{
+  "note": "The transition table: the legal status transitions (Layer 1 Q3, RESOLVED). form_id NULL = the global pipeline order. CANCEL is terminal, reachable from PLANNED / IN_PROGRESS / IN_REVIEW, human-ordered only. DONE -> IN_PROGRESS is the reopen edge (human-ordered, CR recorded); the reopened task re-earns DONE. DELIVERED + CR is NOT a reopen — it becomes a new task.",
+  "transitions": [
+    {
+      "form_id": null,
+      "form_version": null,
+      "from_status": "PLANNED",
+      "gate": "charter-gate",
+      "to_status": "IN_PROGRESS"
+    },
+    {
+      "form_id": null,
+      "form_version": null,
+      "from_status": "IN_PROGRESS",
+      "gate": "section-3-1",
+      "to_status": "IN_REVIEW"
+    },
+    {
+      "form_id": null,
+      "form_version": null,
+      "from_status": "IN_REVIEW",
+      "gate": "human-review",
+      "to_status": "DONE"
+    },
+    {
+      "form_id": null,
+      "form_version": null,
+      "from_status": "DONE",
+      "gate": "delivery-approval",
+      "to_status": "DELIVERED"
+    },
+    {
+      "form_id": null,
+      "form_version": null,
+      "from_status": "PLANNED",
+      "gate": "human-order",
+      "to_status": "CANCELLED"
+    },
+    {
+      "form_id": null,
+      "form_version": null,
+      "from_status": "IN_PROGRESS",
+      "gate": "human-order",
+      "to_status": "CANCELLED"
+    },
+    {
+      "form_id": null,
+      "form_version": null,
+      "from_status": "IN_REVIEW",
+      "gate": "human-order",
+      "to_status": "CANCELLED"
+    },
+    {
+      "form_id": null,
+      "form_version": null,
+      "from_status": "DONE",
+      "gate": "human-order",
+      "to_status": "IN_PROGRESS"
+    }
+  ]
+}

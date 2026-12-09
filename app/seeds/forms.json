@@ -1,1 +1,707 @@
-{"forms":[{"artifacts":[{"kind":"document","name":"intake.md","phase":"intake","required":false},{"kind":"document","name":"brief-impl.md","phase":"charter","required":true},{"kind":"document","name":"brief-impl-scope.md","phase":"charter","required":false},{"kind":"document","name":"plan.md","phase":"plan","required":false},{"kind":"document","name":"sdd-ledger","phase":"plan","required":false},{"kind":"row","name":"qa.md","phase":"charter","required":true},{"kind":"row","name":"review.md","phase":"section-3-1","required":true},{"kind":"document","name":"report-impl.md","phase":"impl","required":false},{"kind":"document","name":"report-test.md","phase":"unit-test","required":false},{"kind":"document","name":"manual-test-charter.md","phase":"manual-test","required":false},{"kind":"document","name":"manual-test-evidence.md","phase":"manual-test","required":false},{"kind":"row","name":"manual-testing.md","phase":"manual-test","required":true},{"kind":"document","name":"impl-commits","phase":"impl","required":true},{"kind":"document","name":"fix-commits","phase":"fix","required":false},{"kind":"document","name":"TEST_-commits","phase":"unit-test","required":true}],"carve_outs":["simple task: one-line worklog justification skipping the plan phase (section-2a simple-task carve-out)","pre-verdict delivery only on explicit human standing order (chartered deviation, not part of the shape)","section-3-1 covering impl+TEST_ together: allowed single-PM variant, not the default","common exception arc: post-review human findings relayed -> worker fix -> verify -> re-land"],"charter_requirements":["Goal, data class (internal/external), base branch @ commit + agent branch + worktree path","Acceptance criteria (from intake, formalized in plan for non-trivial tasks)","Phase order line (impl -> section-3-1 review -> fix -> unit-test -> manual-test)","Commit split (impl vs TEST_), accented-Vietnamese comments, no ROOT accounts","Migration-ownership map + monotonic version pin, DBML task-local rule, greps-before-edit, manual-test token serialization","Companion-task dependencies, lineage constraints (prior-task semantics as compat baseline)","Repo pointers to related .history dirs / memory files"],"done_criteria":{"delivered":"human delivery order + pre-flight (verdict present; deferred items individually waived/covered) + individual cherry-picks of non-TEST_ commits onto delivery branch + worktree removed + branch kept","done":"human review PASS on per-commit diffs + manual-testing.md PASS verdict (or human-signed WAIVER + per-item carve-outs enumerated) + all impl/fix commits verified (SHAs, gates exit 0) + unit-test CLOSE ratified"},"form_id":"feature","form_version":0,"gates":[{"condition":"explicit human ask (REPL) or intake section 1; no re-grill at charter","gate":"charter-gate","type":"human decision","verdicts":["proceed"]},{"condition":"plan-review APPROVE; no approval means no impl writes; skipped only for simple tasks","gate":"plan-approval","type":"human decision","verdicts":["APPROVE","REJECT"]},{"condition":"verified impl CLOSE (plane-scheduled, no human order)","gate":"section-3-1","type":"plane check","verdicts":["PASS","FAIL"]},{"condition":"adjudicated findings route to the task's live worker; the plane never fixes while the worker is alive","gate":"fix-routing","type":"plane check","verdicts":["routed"]},{"condition":"TEST_ commit; plane re-run verify, claims vs surefire","gate":"unit-test-close","type":"tool check","verdicts":["PASS","FAIL"]},{"condition":"unit-test CLOSE or manual-test CLOSE; verdict is the adjudication, ratifies CLOSE","gate":"test-result-review","type":"plane check","verdicts":["PASS","FAIL"]},{"condition":"scheduled question, never opt-in; WAIVE is human-only","gate":"manual-test-question","type":"human decision","verdicts":["CAMPAIGN","WAIVE"]},{"condition":"per-commit diff summary; DONE requires the manual-testing verdict (PASS table or signed WAIVER)","gate":"human-review","type":"human decision","verdicts":["PASS","FAIL"]},{"condition":"human REPL order; cherry-pick pre-flight (verdict present, deferred items individually waived or covered)","gate":"delivery-approval","type":"human decision","verdicts":["APPROVE","REJECT"]}],"phases":[{"artifacts":["intake.md"],"gate":"charter-gate","phase":"intake"},{"artifacts":["brief-impl.md","brief-impl-scope.md"],"gate":"charter-gate","phase":"charter"},{"artifacts":["plan.md","sdd-ledger"],"gate":"plan-approval","phase":"plan"},{"artifacts":["plan.md"],"gate":"plan-approval","phase":"plan-review"},{"artifacts":[],"gate":"plan-approval","phase":"human-approval"},{"artifacts":["impl-commits"],"gate":"section-3-1","phase":"impl"},{"artifacts":["review.md"],"gate":"section-3-1","phase":"section-3-1"},{"artifacts":["fix-commits"],"gate":"fix-routing","phase":"fix"},{"artifacts":["TEST_-commits"],"gate":"unit-test-close","phase":"unit-test"},{"artifacts":["review.md"],"gate":"test-result-review","phase":"test-result-review"},{"artifacts":["manual-test-charter.md","manual-test-evidence.md","manual-testing.md"],"gate":"manual-test-question","phase":"manual-test"},{"artifacts":["review.md"],"gate":"test-result-review","phase":"test-result-review"},{"artifacts":["review.md"],"gate":"human-review","phase":"final-review"},{"artifacts":["manual-testing.md"],"gate":"human-review","phase":"done"},{"artifacts":[],"gate":"delivery-approval","phase":"delivery-approval"},{"artifacts":[],"gate":"delivery-approval","phase":"delivered"}],"schema_version":1},{"artifacts":[{"kind":"document","name":"brief-impl.md","phase":"charter","required":true},{"kind":"row","name":"qa.md","phase":"charter","required":false},{"kind":"row","name":"review.md","phase":"section-3-1","required":true},{"kind":"document","name":"evidence-api.md","phase":"manual-test","required":false},{"kind":"row","name":"manual-testing.md","phase":"manual-test","required":true},{"kind":"document","name":"mt-config.env","phase":"manual-test","required":false},{"kind":"document","name":"reference-*.java","phase":"impl","required":false},{"kind":"document","name":"impl-commits","phase":"impl","required":true},{"kind":"document","name":"fix-commits","phase":"fix","required":false},{"kind":"document","name":"TEST_-commits","phase":"unit-test","required":true}],"carve_outs":["PROVISIONAL (n=1): extracted from one DELIVERED task; widen n at the next bugfix task before adopting the row","plan gate skipped by design (section-2a simple-task carve-out)","proposed, NOT decided: a second kind, field-reported bug (repro + regression test), alongside this review-finding kind"],"charter_requirements":["\"Task type: fix\" + parent task + F-number lineage (adjudicated FIX)","Goal = the semantic change, call sites enumerated","Base @ commit + agent branch + worktree","Section-3-1 range declared; extension commits -> range re-declared","Phase order line (impl -> section-3-1 -> fix -> unit-test -> manual-test)","Commit split, repo traps, no ROOT, accented comments"],"done_criteria":{"delivered":"cherry-picked non-TEST_ commits on delivery branch (human-run picks allowed + reconciled), worktree removed, branch kept","done":"human review PASS + manual-testing.md PASS verdict (or waiver) + TEST_ verified green"},"form_id":"bugfix","form_version":0,"gates":[{"condition":"parent-task finding as source (adjudicated FIX); no intake, no plan","gate":"charter-gate","type":"human decision","verdicts":["proceed"]},{"condition":"verified impl CLOSE (plane-scheduled, no human order)","gate":"section-3-1","type":"plane check","verdicts":["PASS","FAIL"]},{"condition":"adjudicated findings; delta re-review pass after human-directed polish","gate":"fix-routing","type":"plane check","verdicts":["routed"]},{"condition":"TEST_ commit; plane re-run verify","gate":"unit-test-close","type":"tool check","verdicts":["PASS","FAIL"]},{"condition":"scheduled question; campaign-or-waive per human","gate":"manual-test-question","type":"human decision","verdicts":["CAMPAIGN","WAIVE"]},{"condition":"per-commit diff summary","gate":"human-review","type":"human decision","verdicts":["PASS","FAIL"]},{"condition":"cherry-pick-only, TEST_ excluded (human may pick himself; ancestry verified + delivery-side reconciliation recorded)","gate":"delivery-approval","type":"human decision","verdicts":["APPROVE","REJECT"]}],"phases":[{"artifacts":["brief-impl.md"],"gate":"charter-gate","phase":"charter"},{"artifacts":["impl-commits"],"gate":"section-3-1","phase":"impl"},{"artifacts":["review.md"],"gate":"section-3-1","phase":"section-3-1"},{"artifacts":["fix-commits"],"gate":"fix-routing","phase":"fix"},{"artifacts":["TEST_-commits"],"gate":"unit-test-close","phase":"unit-test"},{"artifacts":["manual-testing.md"],"gate":"manual-test-question","phase":"manual-test"},{"artifacts":["review.md"],"gate":"human-review","phase":"final-review"},{"artifacts":["manual-testing.md"],"gate":"human-review","phase":"done"},{"artifacts":[],"gate":"delivery-approval","phase":"delivery-approval"},{"artifacts":[],"gate":"delivery-approval","phase":"delivered"}],"schema_version":1},{"artifacts":[{"kind":"document","name":"brief-review.md","phase":"charter","required":true},{"kind":"row","name":"review.md","phase":"review-pass-1","required":true},{"kind":"row","name":"qa.md","phase":"charter","required":false},{"kind":"row","name":"manual-testing.md","phase":"charter","required":true},{"kind":"document","name":"process.md","phase":"review-pass-1","required":false},{"kind":"document","name":"business-flow.md","phase":"review-pass-1","required":false},{"kind":"document","name":"report.md","phase":"review-pass-1","required":false}],"carve_outs":["skipped by design: plan, plan-review, human plan approval, impl, section-3-1 (the task IS the review), unit-test, test-result-review, manual-test campaign (= WAIVED at charter with reason; human owns fixes)","verdict-only mode: review.md -> verdict only; no fix phase","zero task commits by construction"],"charter_requirements":["Human REPL order quoted (what to review, at what commit)","Review surface exact (files/chains/ranges; base-for-exclusion named)","Audit-style binding: surface issues, never patch; human owns fixes","Verdict-only ruling when applicable (review only is over verdict; fix tasks happen only on later explicit human order)","Data class (local dev DB read-only, no secrets)","Deliverables list (review.md Fn rows; conditional process.md / business-flow.md)","Anchors binding line"],"done_criteria":{"delivered":"human REPL marking; nothing to cherry-pick (zero commits); branch kept until dropped; worktree removed","done":"human declared solved (REPL) + adjudication complete (all Fn terminal) + fix-verification addenda where the human self-fixed + carried items enumerated in the manual-testing.md waiver"},"form_id":"snippet-review","form_version":0,"gates":[{"condition":"findings curated, then human adjudication (REPL; FIX/DROP/DEFER per Fn); RAISED releases on natural REPL confirm, DROP mirrors straight to DROPPED","gate":"adjudication-gate","type":"human decision","verdicts":["FIX","DROP","DEFER"]},{"condition":"fix routing is human-owned during review (never worker-fix); fix tasks only on later explicit human order","gate":"fix-routing","type":"human decision","verdicts":["self-fix","separate-task","successor-task"]},{"condition":"human declared solved (REPL) + all Fn terminal + carried items enumerated (NOT blanket waiving)","gate":"human-review","type":"human decision","verdicts":["PASS","FAIL"]},{"condition":"human REPL marking; zero task commits, nothing to cherry-pick","gate":"delivery-approval","type":"human decision","verdicts":["APPROVE"]}],"phases":[{"artifacts":["brief-review.md"],"gate":"adjudication-gate","phase":"charter"},{"artifacts":["review.md"],"gate":"adjudication-gate","phase":"review-pass-1"},{"artifacts":["review.md"],"gate":"adjudication-gate","phase":"adjudication"},{"artifacts":[],"gate":"fix-routing","phase":"fix-handling"},{"artifacts":["manual-testing.md"],"gate":"human-review","phase":"done"},{"artifacts":[],"gate":"delivery-approval","phase":"delivered"}],"schema_version":1}],"note":"Seed forms, extracted 2026-12-07 from completed tasks (report: workspace/user/files/form-extraction-2026-12-07.md). Rows are candidates; ratification/adoption is plane-owned. form_version 0 = the seed row, no version yet; versioning starts at 1 on the first change via migration. Phase slugs are the canonical pipeline order (see workflow_app.forms.PIPELINE_PHASES); the display name is the phase as the extraction words it."}
+{
+  "forms": [
+    {
+      "artifacts": [
+        {
+          "kind": "document",
+          "name": "intake.md",
+          "phase": "intake",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "brief-impl.md",
+          "phase": "charter",
+          "required": true
+        },
+        {
+          "kind": "document",
+          "name": "brief-impl-scope.md",
+          "phase": "charter",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "plan.md",
+          "phase": "plan",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "sdd-ledger",
+          "phase": "plan",
+          "required": false
+        },
+        {
+          "kind": "row",
+          "name": "qa.md",
+          "phase": "charter",
+          "required": true
+        },
+        {
+          "kind": "row",
+          "name": "review.md",
+          "phase": "section-3-1",
+          "required": true
+        },
+        {
+          "kind": "document",
+          "name": "report-impl.md",
+          "phase": "impl",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "report-test.md",
+          "phase": "unit-test",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "manual-test-charter.md",
+          "phase": "manual-test",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "manual-test-evidence.md",
+          "phase": "manual-test",
+          "required": false
+        },
+        {
+          "kind": "row",
+          "name": "manual-testing.md",
+          "phase": "manual-test",
+          "required": true
+        },
+        {
+          "kind": "document",
+          "name": "impl-commits",
+          "phase": "impl",
+          "required": true
+        },
+        {
+          "kind": "document",
+          "name": "fix-commits",
+          "phase": "fix",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "TEST_-commits",
+          "phase": "unit-test",
+          "required": true
+        }
+      ],
+      "carve_outs": [
+        "simple task: one-line worklog justification skipping the plan phase (section-2a simple-task carve-out)",
+        "pre-verdict delivery only on explicit human standing order (chartered deviation, not part of the shape)",
+        "section-3-1 covering impl+TEST_ together: allowed single-PM variant, not the default",
+        "common exception arc: post-review human findings relayed -> worker fix -> verify -> re-land"
+      ],
+      "charter_requirements": [
+        "Goal, data class (internal/external), base branch @ commit + agent branch + worktree path",
+        "Acceptance criteria (from intake, formalized in plan for non-trivial tasks)",
+        "Phase order line (impl -> section-3-1 review -> fix -> unit-test -> manual-test)",
+        "Commit split (impl vs TEST_), accented-Vietnamese comments, no ROOT accounts",
+        "Migration-ownership map + monotonic version pin, DBML task-local rule, greps-before-edit, manual-test token serialization",
+        "Companion-task dependencies, lineage constraints (prior-task semantics as compat baseline)",
+        "Repo pointers to related .history dirs / memory files"
+      ],
+      "done_criteria": {
+        "delivered": "human delivery order + pre-flight (verdict present; deferred items individually waived/covered) + individual cherry-picks of non-TEST_ commits onto delivery branch + worktree removed + branch kept",
+        "done": "human review PASS on per-commit diffs + manual-testing.md PASS verdict (or human-signed WAIVER + per-item carve-outs enumerated) + all impl/fix commits verified (SHAs, gates exit 0) + unit-test CLOSE ratified"
+      },
+      "form_id": "feature",
+      "form_version": 0,
+      "gates": [
+        {
+          "condition": "explicit human ask (REPL) or intake section 1; no re-grill at charter",
+          "gate": "charter-gate",
+          "type": "human decision",
+          "verdicts": [
+            "proceed"
+          ]
+        },
+        {
+          "condition": "plan-review APPROVE; no approval means no impl writes; skipped only for simple tasks",
+          "gate": "plan-approval",
+          "type": "human decision",
+          "verdicts": [
+            "APPROVE",
+            "REJECT"
+          ]
+        },
+        {
+          "condition": "verified impl CLOSE (plane-scheduled, no human order)",
+          "gate": "section-3-1",
+          "type": "plane check",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        {
+          "condition": "adjudicated findings route to the task's live worker; the plane never fixes while the worker is alive",
+          "gate": "fix-routing",
+          "type": "plane check",
+          "verdicts": [
+            "routed"
+          ]
+        },
+        {
+          "condition": "TEST_ commit; plane re-run verify, claims vs surefire",
+          "gate": "unit-test-close",
+          "type": "tool check",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        {
+          "condition": "unit-test CLOSE or manual-test CLOSE; verdict is the adjudication, ratifies CLOSE",
+          "gate": "test-result-review",
+          "type": "plane check",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        {
+          "condition": "scheduled question, never opt-in; WAIVE is human-only",
+          "gate": "manual-test-question",
+          "type": "human decision",
+          "verdicts": [
+            "CAMPAIGN",
+            "WAIVE"
+          ]
+        },
+        {
+          "condition": "per-commit diff summary; DONE requires the manual-testing verdict (PASS table or signed WAIVER)",
+          "gate": "human-review",
+          "type": "human decision",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        {
+          "condition": "human REPL order; cherry-pick pre-flight (verdict present, deferred items individually waived or covered)",
+          "gate": "delivery-approval",
+          "type": "human decision",
+          "verdicts": [
+            "APPROVE",
+            "REJECT"
+          ]
+        }
+      ],
+      "phases": [
+        {
+          "artifacts": [
+            "intake.md"
+          ],
+          "gate": "charter-gate",
+          "phase": "intake",
+          "status": "PLANNED"
+        },
+        {
+          "artifacts": [
+            "brief-impl.md",
+            "brief-impl-scope.md"
+          ],
+          "gate": "charter-gate",
+          "phase": "charter",
+          "status": "PLANNED"
+        },
+        {
+          "artifacts": [
+            "plan.md",
+            "sdd-ledger"
+          ],
+          "gate": "plan-approval",
+          "phase": "plan",
+          "status": "IN_PROGRESS"
+        },
+        {
+          "artifacts": [
+            "plan.md"
+          ],
+          "gate": "plan-approval",
+          "phase": "plan-review",
+          "status": "IN_PROGRESS"
+        },
+        {
+          "artifacts": [],
+          "gate": "plan-approval",
+          "phase": "human-approval",
+          "status": "IN_PROGRESS"
+        },
+        {
+          "artifacts": [
+            "impl-commits"
+          ],
+          "gate": "section-3-1",
+          "phase": "impl",
+          "status": "IN_PROGRESS"
+        },
+        {
+          "artifacts": [
+            "review.md"
+          ],
+          "gate": "section-3-1",
+          "phase": "section-3-1",
+          "status": "IN_REVIEW"
+        },
+        {
+          "artifacts": [
+            "fix-commits"
+          ],
+          "gate": "fix-routing",
+          "phase": "fix",
+          "status": "IN_REVIEW"
+        },
+        {
+          "artifacts": [
+            "TEST_-commits"
+          ],
+          "gate": "unit-test-close",
+          "phase": "unit-test",
+          "status": "IN_REVIEW"
+        },
+        {
+          "artifacts": [
+            "review.md"
+          ],
+          "gate": "test-result-review",
+          "phase": "test-result-review",
+          "status": "IN_REVIEW"
+        },
+        {
+          "artifacts": [
+            "manual-test-charter.md",
+            "manual-test-evidence.md",
+            "manual-testing.md"
+          ],
+          "gate": "manual-test-question",
+          "phase": "manual-test",
+          "status": "IN_REVIEW"
+        },
+        {
+          "artifacts": [
+            "review.md"
+          ],
+          "gate": "test-result-review",
+          "phase": "test-result-review",
+          "status": "IN_REVIEW"
+        },
+        {
+          "artifacts": [
+            "review.md"
+          ],
+          "gate": "human-review",
+          "phase": "final-review",
+          "status": "IN_REVIEW"
+        },
+        {
+          "artifacts": [
+            "manual-testing.md"
+          ],
+          "gate": "human-review",
+          "phase": "done",
+          "status": "DONE"
+        },
+        {
+          "artifacts": [],
+          "gate": "delivery-approval",
+          "phase": "delivery-approval",
+          "status": "DONE"
+        },
+        {
+          "artifacts": [],
+          "gate": "delivery-approval",
+          "phase": "delivered",
+          "status": "DELIVERED"
+        }
+      ],
+      "schema_version": 1
+    },
+    {
+      "artifacts": [
+        {
+          "kind": "document",
+          "name": "brief-impl.md",
+          "phase": "charter",
+          "required": true
+        },
+        {
+          "kind": "row",
+          "name": "qa.md",
+          "phase": "charter",
+          "required": false
+        },
+        {
+          "kind": "row",
+          "name": "review.md",
+          "phase": "section-3-1",
+          "required": true
+        },
+        {
+          "kind": "document",
+          "name": "evidence-api.md",
+          "phase": "manual-test",
+          "required": false
+        },
+        {
+          "kind": "row",
+          "name": "manual-testing.md",
+          "phase": "manual-test",
+          "required": true
+        },
+        {
+          "kind": "document",
+          "name": "mt-config.env",
+          "phase": "manual-test",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "reference-*.java",
+          "phase": "impl",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "impl-commits",
+          "phase": "impl",
+          "required": true
+        },
+        {
+          "kind": "document",
+          "name": "fix-commits",
+          "phase": "fix",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "TEST_-commits",
+          "phase": "unit-test",
+          "required": true
+        }
+      ],
+      "carve_outs": [
+        "PROVISIONAL (n=1): extracted from one DELIVERED task; widen n at the next bugfix task before adopting the row",
+        "plan gate skipped by design (section-2a simple-task carve-out)",
+        "proposed, NOT decided: a second kind, field-reported bug (repro + regression test), alongside this review-finding kind"
+      ],
+      "charter_requirements": [
+        "\"Task type: fix\" + parent task + F-number lineage (adjudicated FIX)",
+        "Goal = the semantic change, call sites enumerated",
+        "Base @ commit + agent branch + worktree",
+        "Section-3-1 range declared; extension commits -> range re-declared",
+        "Phase order line (impl -> section-3-1 -> fix -> unit-test -> manual-test)",
+        "Commit split, repo traps, no ROOT, accented comments"
+      ],
+      "done_criteria": {
+        "delivered": "cherry-picked non-TEST_ commits on delivery branch (human-run picks allowed + reconciled), worktree removed, branch kept",
+        "done": "human review PASS + manual-testing.md PASS verdict (or waiver) + TEST_ verified green"
+      },
+      "form_id": "bugfix",
+      "form_version": 0,
+      "gates": [
+        {
+          "condition": "parent-task finding as source (adjudicated FIX); no intake, no plan",
+          "gate": "charter-gate",
+          "type": "human decision",
+          "verdicts": [
+            "proceed"
+          ]
+        },
+        {
+          "condition": "verified impl CLOSE (plane-scheduled, no human order)",
+          "gate": "section-3-1",
+          "type": "plane check",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        {
+          "condition": "adjudicated findings; delta re-review pass after human-directed polish",
+          "gate": "fix-routing",
+          "type": "plane check",
+          "verdicts": [
+            "routed"
+          ]
+        },
+        {
+          "condition": "TEST_ commit; plane re-run verify",
+          "gate": "unit-test-close",
+          "type": "tool check",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        {
+          "condition": "scheduled question; campaign-or-waive per human",
+          "gate": "manual-test-question",
+          "type": "human decision",
+          "verdicts": [
+            "CAMPAIGN",
+            "WAIVE"
+          ]
+        },
+        {
+          "condition": "per-commit diff summary",
+          "gate": "human-review",
+          "type": "human decision",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        {
+          "condition": "cherry-pick-only, TEST_ excluded (human may pick himself; ancestry verified + delivery-side reconciliation recorded)",
+          "gate": "delivery-approval",
+          "type": "human decision",
+          "verdicts": [
+            "APPROVE",
+            "REJECT"
+          ]
+        }
+      ],
+      "phases": [
+        {
+          "artifacts": [
+            "brief-impl.md"
+          ],
+          "gate": "charter-gate",
+          "phase": "charter",
+          "status": "PLANNED"
+        },
+        {
+          "artifacts": [
+            "impl-commits"
+          ],
+          "gate": "section-3-1",
+          "phase": "impl",
+          "status": "IN_PROGRESS"
+        },
+        {
+          "artifacts": [
+            "review.md"
+          ],
+          "gate": "section-3-1",
+          "phase": "section-3-1",
+          "status": "IN_REVIEW"
+        },
+        {
+          "artifacts": [
+            "fix-commits"
+          ],
+          "gate": "fix-routing",
+          "phase": "fix",
+          "status": "IN_REVIEW"
+        },
+        {
+          "artifacts": [
+            "TEST_-commits"
+          ],
+          "gate": "unit-test-close",
+          "phase": "unit-test",
+          "status": "IN_REVIEW"
+        },
+        {
+          "artifacts": [
+            "manual-testing.md"
+          ],
+          "gate": "manual-test-question",
+          "phase": "manual-test",
+          "status": "IN_REVIEW"
+        },
+        {
+          "artifacts": [
+            "review.md"
+          ],
+          "gate": "human-review",
+          "phase": "final-review",
+          "status": "IN_REVIEW"
+        },
+        {
+          "artifacts": [
+            "manual-testing.md"
+          ],
+          "gate": "human-review",
+          "phase": "done",
+          "status": "DONE"
+        },
+        {
+          "artifacts": [],
+          "gate": "delivery-approval",
+          "phase": "delivery-approval",
+          "status": "DONE"
+        },
+        {
+          "artifacts": [],
+          "gate": "delivery-approval",
+          "phase": "delivered",
+          "status": "DELIVERED"
+        }
+      ],
+      "schema_version": 1
+    },
+    {
+      "artifacts": [
+        {
+          "kind": "document",
+          "name": "brief-review.md",
+          "phase": "charter",
+          "required": true
+        },
+        {
+          "kind": "row",
+          "name": "review.md",
+          "phase": "review-pass-1",
+          "required": true
+        },
+        {
+          "kind": "row",
+          "name": "qa.md",
+          "phase": "charter",
+          "required": false
+        },
+        {
+          "kind": "row",
+          "name": "manual-testing.md",
+          "phase": "charter",
+          "required": true
+        },
+        {
+          "kind": "document",
+          "name": "process.md",
+          "phase": "review-pass-1",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "business-flow.md",
+          "phase": "review-pass-1",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "report.md",
+          "phase": "review-pass-1",
+          "required": false
+        }
+      ],
+      "carve_outs": [
+        "skipped by design: plan, plan-review, human plan approval, impl, section-3-1 (the task IS the review), unit-test, test-result-review, manual-test campaign (= WAIVED at charter with reason; human owns fixes)",
+        "verdict-only mode: review.md -> verdict only; no fix phase",
+        "zero task commits by construction"
+      ],
+      "charter_requirements": [
+        "Human REPL order quoted (what to review, at what commit)",
+        "Review surface exact (files/chains/ranges; base-for-exclusion named)",
+        "Audit-style binding: surface issues, never patch; human owns fixes",
+        "Verdict-only ruling when applicable (review only is over verdict; fix tasks happen only on later explicit human order)",
+        "Data class (local dev DB read-only, no secrets)",
+        "Deliverables list (review.md Fn rows; conditional process.md / business-flow.md)",
+        "Anchors binding line"
+      ],
+      "done_criteria": {
+        "delivered": "human REPL marking; nothing to cherry-pick (zero commits); branch kept until dropped; worktree removed",
+        "done": "human declared solved (REPL) + adjudication complete (all Fn terminal) + fix-verification addenda where the human self-fixed + carried items enumerated in the manual-testing.md waiver"
+      },
+      "form_id": "snippet-review",
+      "form_version": 0,
+      "gates": [
+        {
+          "condition": "findings curated, then human adjudication (REPL; FIX/DROP/DEFER per Fn); RAISED releases on natural REPL confirm, DROP mirrors straight to DROPPED",
+          "gate": "adjudication-gate",
+          "type": "human decision",
+          "verdicts": [
+            "FIX",
+            "DROP",
+            "DEFER"
+          ]
+        },
+        {
+          "condition": "fix routing is human-owned during review (never worker-fix); fix tasks only on later explicit human order",
+          "gate": "fix-routing",
+          "type": "human decision",
+          "verdicts": [
+            "self-fix",
+            "separate-task",
+            "successor-task"
+          ]
+        },
+        {
+          "condition": "human declared solved (REPL) + all Fn terminal + carried items enumerated (NOT blanket waiving)",
+          "gate": "human-review",
+          "type": "human decision",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        {
+          "condition": "human REPL marking; zero task commits, nothing to cherry-pick",
+          "gate": "delivery-approval",
+          "type": "human decision",
+          "verdicts": [
+            "APPROVE"
+          ]
+        }
+      ],
+      "phases": [
+        {
+          "artifacts": [
+            "brief-review.md"
+          ],
+          "gate": "adjudication-gate",
+          "phase": "charter",
+          "status": "PLANNED"
+        },
+        {
+          "artifacts": [
+            "review.md"
+          ],
+          "gate": "adjudication-gate",
+          "phase": "review-pass-1",
+          "status": "IN_PROGRESS"
+        },
+        {
+          "artifacts": [
+            "review.md"
+          ],
+          "gate": "adjudication-gate",
+          "phase": "adjudication",
+          "status": "IN_REVIEW"
+        },
+        {
+          "artifacts": [],
+          "gate": "fix-routing",
+          "phase": "fix-handling",
+          "status": "IN_REVIEW"
+        },
+        {
+          "artifacts": [
+            "manual-testing.md"
+          ],
+          "gate": "human-review",
+          "phase": "done",
+          "status": "DONE"
+        },
+        {
+          "artifacts": [],
+          "gate": "delivery-approval",
+          "phase": "delivered",
+          "status": "DELIVERED"
+        }
+      ],
+      "schema_version": 1
+    }
+  ],
+  "note": "Seed forms, extracted 2026-12-07 from completed tasks (report: workspace/user/files/form-extraction-2026-12-07.md). Rows are candidates; ratification/adoption is plane-owned. form_version 0 = the seed row, no version yet; versioning starts at 1 on the first change via migration. Phase slugs are the canonical pipeline order (see workflow_app.forms.PIPELINE_PHASES); the display name is the phase as the extraction words it."
+}

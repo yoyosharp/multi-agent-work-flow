@@ -16,7 +16,7 @@ import json
 from pathlib import Path
 
 from workflow_app.db import Engine
-from workflow_app.forms import validate_form
+from workflow_app.forms import validate_form, validate_status_path
 
 DEFAULT_SEEDS_DIR = Path(__file__).resolve().parent.parent.parent / "seeds"
 
@@ -96,11 +96,20 @@ def seed_config(engine: Engine, seeds_dir: Path) -> int:
 
 
 def apply_seeds(engine: Engine, seeds_dir: Path | None = None) -> dict[str, int]:
-    """Apply all seed files in dependency order. Returns {kind: rows attempted}."""
+    """Apply all seed files in dependency order. Returns {kind: rows attempted}.
+
+    The status-path check (decision #14) runs after the forms and the
+    transitions are loaded: each form's implied status sequence must be a
+    legal path through the transition table.
+    """
     seeds_dir = seeds_dir or DEFAULT_SEEDS_DIR
-    return {
+    counts = {
         "forms": seed_forms(engine, seeds_dir),
         "transitions": seed_transitions(engine, seeds_dir),
         "agent_roles": seed_agent_roles(engine, seeds_dir),
         "config": seed_config(engine, seeds_dir),
     }
+    data = _load_json(seeds_dir / "forms.json")
+    for form in data["forms"]:
+        validate_status_path(engine, form)
+    return counts

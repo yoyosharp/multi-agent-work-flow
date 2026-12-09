@@ -342,14 +342,32 @@ def test_mcp_server_in_process() -> None:
             tools = await client.list_tools()
             names = sorted(t.name for t in tools.tools)
             assert names == [
+                "ack_decision",
+                "ask_qa",
+                "claim",
+                "closecheck",
+                "create_task",
                 "declare_role",
                 "get_form",
                 "get_inbox",
                 "get_notices",
                 "get_task",
+                "heartbeat",
                 "list_forms",
                 "list_tasks",
+                "liveness",
+                "load_config",
+                "log_work",
+                "prepare_delivery",
+                "ratify",
+                "record_review",
                 "register_agent",
+                "request_review",
+                "send_inbox",
+                "spawn",
+                "submit_artifact",
+                "transition",
+                "update_task",
             ]
             # Step 3: read the plane template as a resource.
             res = await client.read_resource("workflow://instructions/plane")

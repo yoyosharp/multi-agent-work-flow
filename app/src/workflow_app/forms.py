@@ -62,6 +62,12 @@ PIPELINE_PHASES = list(dict.fromkeys(PIPELINE_SLOTS))
 L1_VERDICTS = {"PASS", "FAIL", "WAIVE", "APPROVE", "REJECT", "CAMPAIGN"}
 L1_DECISION_STATES = {"HELD", "RELEASED"}
 
+# The statuses a phase may declare (decision #14: each phase carries the
+# status the task holds during that phase). CANCELLED is not a phase status
+# — a task reaches it by human order from PLANNED / IN_PROGRESS / IN_REVIEW,
+# not by a phase move.
+PHASE_STATUSES = {"PLANNED", "IN_PROGRESS", "IN_REVIEW", "DONE", "DELIVERED"}
+
 # A predicate looks like "<thing>.<field> = <VALUE>" (e.g. "test_result_review.verdict = PASS").
 _PREDICATE_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*=\s*([A-Z_]+)\s*$")
 
@@ -132,6 +138,51 @@ def validate_l1_predicates(form: dict) -> None:
             )
 
 
+def validate_phase_statuses(form: dict) -> None:
+    """Every phase carries a declared status (decision #14).
+
+    The status is the status the task holds during that phase, from the
+    known set. A phase without a status, or with an unknown one, fails
+    migration-time validation.
+    """
+    for entry in form.get("phases", []):
+        status = entry.get("status")
+        if status not in PHASE_STATUSES:
+            raise FormValidationError(
+                f"form {form.get('form_id')!r}: phase {entry.get('phase')!r} "
+                f"has no declared status (expected one of "
+                f"{', '.join(sorted(PHASE_STATUSES))})"
+            )
+
+
+def validate_status_path(engine, form: dict) -> None:
+    """The status sequence implied by the phase moves must be a legal path
+    through the transition table (decision #14).
+
+    Consecutive distinct statuses in the form's phase order must each be a
+    row in the transition table — the global rows (form_id NULL) or rows
+    for this form. Needs the DB (the table); called after the forms and the
+    transitions are loaded, not from validate_form.
+    """
+    statuses: list[str] = []
+    for entry in form.get("phases", []):
+        status = entry.get("status")
+        if not statuses or statuses[-1] != status:
+            statuses.append(status)
+    rows = engine.fetchall(
+        """SELECT from_status, to_status FROM transitions
+           WHERE form_id IS NULL OR (form_id = %s AND form_version = %s)""",
+        (form.get("form_id"), form.get("form_version", 0)),
+    )
+    legal = {(row["from_status"], row["to_status"]) for row in rows}
+    for before, after in zip(statuses, statuses[1:]):
+        if (before, after) not in legal:
+            raise FormValidationError(
+                f"form {form.get('form_id')!r}: status sequence {before} -> "
+                f"{after} is not a legal transition-table path"
+            )
+
+
 def validate_form(form: dict) -> None:
     """Run all migration-time checks for one form row."""
     if not form.get("form_id"):
@@ -141,5 +192,6 @@ def validate_form(form: dict) -> None:
     if not form.get("done_criteria"):
         raise FormValidationError(f"form {form.get('form_id')!r} has no done_criteria")
     validate_phase_order(form["phases"])
+    validate_phase_statuses(form)
     validate_references(form)
     validate_l1_predicates(form)

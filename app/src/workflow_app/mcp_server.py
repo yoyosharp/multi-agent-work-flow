@@ -29,6 +29,7 @@ Phase 2; the read side (get_notices / get_inbox) is.
 
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 from typing import Any, Iterator
 
@@ -36,8 +37,62 @@ from mcp.server.mcpserver import MCPServer
 
 from workflow_app import __version__
 from workflow_app.assembly import compose_assembled_instruction
-from workflow_app.config import Config, load_config
+from workflow_app.config import Config, load_config as load_env_config
 from workflow_app.db import Engine, connect
+from workflow_app.plane import (
+    closecheck as _closecheck,
+)
+from workflow_app.plane import (
+    create_task as _create_task,
+)
+from workflow_app.plane import (
+    load_config_tool as _load_config_tool,
+)
+from workflow_app.plane import (
+    prepare_delivery as _prepare_delivery,
+)
+from workflow_app.plane import (
+    ratify as _ratify,
+)
+from workflow_app.plane import (
+    request_review as _request_review,
+)
+from workflow_app.plane import (
+    spawn as _spawn,
+)
+from workflow_app.plane import (
+    transition as _transition,
+)
+from workflow_app.plane import (
+    update_task as _update_task,
+)
+from workflow_app.worker import (
+    ack_decision as _ack_decision,
+)
+from workflow_app.worker import (
+    ask_qa as _ask_qa,
+)
+from workflow_app.worker import (
+    claim as _claim,
+)
+from workflow_app.worker import (
+    heartbeat as _heartbeat,
+)
+from workflow_app.worker import (
+    liveness as _liveness,
+)
+from workflow_app.worker import (
+    log_work as _log_work,
+)
+from workflow_app.worker import (
+    record_review as _record_review,
+)
+from workflow_app.worker import (
+    send_inbox as _send_inbox,
+)
+from workflow_app.worker import (
+    submit_artifact as _submit_artifact,
+)
 from workflow_app.roles import declare_role as _declare_role
 from workflow_app.roles import register_agent as _register_agent
 from workflow_app.tools import (
@@ -71,7 +126,7 @@ def _engine(config: Config) -> Iterator[Engine]:
 
 def build_server(config: Config | None = None) -> MCPServer:
     """Build the MCP server (tools + resources) for the given config."""
-    cfg = config or load_config()
+    cfg = config or load_env_config()
     server = MCPServer(
         name="workflow-app",
         version=__version__,
@@ -191,6 +246,204 @@ def build_server(config: Config | None = None) -> MCPServer:
             row = _register_agent(engine, agent_id, pid, harness, role, task_id, node_id, cmdline)
         return _serialise_agent(row)
 
+    # -- Plane tools (Phase 3) ----------------------------------------------
+    @server.tool()
+    def create_task(
+        form_id: str,
+        goal: str,
+        project_id: str,
+        task_id: str | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a task under a form (plane-only). Status PLANNED, phase = the form's first phase."""
+        with _engine(cfg) as engine:
+            return _create_task(engine, form_id, goal, project_id, task_id, agent_id)
+
+    @server.tool()
+    def update_task(
+        task_id: str,
+        goal: str | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Plane-only update of a task row (goal only; status/phase go through transition)."""
+        with _engine(cfg) as engine:
+            return _update_task(engine, task_id, goal, agent_id)
+
+    @server.tool()
+    def load_config(
+        project_id: str | None = None,
+        config_key: str | None = None,
+        config_value: Any = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Load / apply configuration without restarting the app (plane-only)."""
+        with _engine(cfg) as engine:
+            return _load_config_tool(engine, project_id, config_key, config_value, agent_id)
+
+    @server.tool()
+    def spawn(
+        role: str,
+        task_id: str,
+        phase: str,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Spawn a worker for a task phase (plane-only). Rules half; the harness adapter (Phase 7) spawns the process."""
+        with _engine(cfg) as engine:
+            return _spawn(engine, role, task_id, phase, agent_id)
+
+    @server.tool()
+    def ratify(
+        claim_id: int,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Mechanical ratification of a claim (plane-only). Fail-closed; the previous phase's stored close-evidence is re-verified mechanically."""
+        with _engine(cfg) as engine:
+            return _ratify(engine, claim_id, agent_id)
+
+    @server.tool()
+    def closecheck(
+        task_id: str,
+        evidence: dict[str, Any] | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Verify submitted close evidence mechanically (plane-only). The agent runs the gate command and submits the verbatim output, diff and excerpts; the app never runs project code."""
+        with _engine(cfg) as engine:
+            return _closecheck(engine, task_id, evidence, agent_id)
+
+    @server.tool()
+    def transition(
+        task_id: str,
+        phase: str | None = None,
+        evidence: str | None = None,
+        to_status: str | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Move a task to its next phase (plane-only). The status is set to the target phase's declared status (decision #14); to_status alone cancels the task."""
+        with _engine(cfg) as engine:
+            return _transition(engine, task_id, phase, evidence, to_status, agent_id)
+
+    @server.tool()
+    def request_review(
+        task_id: str,
+        phase: str,
+        reviewer: str | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Reserve a review slot and notify the reviewer (plane-only)."""
+        with _engine(cfg) as engine:
+            return _request_review(engine, task_id, phase, reviewer, agent_id)
+
+    @server.tool()
+    def prepare_delivery(
+        task_id: str,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Compute the cherry-pick list and run the §3.3 pre-flight (plane-only)."""
+        with _engine(cfg) as engine:
+            return _prepare_delivery(engine, task_id, agent_id)
+
+    # -- Worker tools (Phase 4) ---------------------------------------------
+    @server.tool()
+    def claim(
+        task_id: str,
+        phase: str,
+        resource_tokens: list[str] | None = None,
+        reason: str | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Claim one phase of one task (worker-only). The DECLARE: granted atomically (DECLARED) or DENIED with a reason."""
+        with _engine(cfg) as engine:
+            return _claim(engine, task_id, phase, resource_tokens, reason, agent_id)
+
+    @server.tool()
+    def submit_artifact(
+        task_id: str,
+        name: str,
+        phase: str | None = None,
+        content_ref: str | list[str] | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Submit a document artifact for a phase (worker-only). The worker must hold a claim for the task + phase. Commit-list artifacts (impl-commits, fix-commits, TEST_-commits) take the SHAs as a list or as a JSON array string."""
+        # The MCP SDK pre-parses a JSON-looking string into a list for any
+        # field whose annotation is not exactly `str` (pre_parse_json), so
+        # a commit list sent as '["abc123"]' arrives as ['abc123'] — accept
+        # the list and normalise it back to the JSON array string the
+        # worker tool takes.
+        if isinstance(content_ref, list):
+            content_ref = json.dumps(content_ref)
+        with _engine(cfg) as engine:
+            return _submit_artifact(engine, task_id, name, phase, content_ref, agent_id)
+
+    @server.tool()
+    def log_work(
+        task_id: str,
+        entry: str,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Append a worklog entry (worker-only). The entry is the second liveness signal."""
+        with _engine(cfg) as engine:
+            return _log_work(engine, task_id, entry, agent_id)
+
+    @server.tool()
+    def send_inbox(
+        task_id: str,
+        recipient_role: str,
+        message_type: str,
+        body: dict[str, Any] | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Send an inbox message (worker-only). The entry starts HELD."""
+        with _engine(cfg) as engine:
+            return _send_inbox(engine, task_id, recipient_role, message_type, body, agent_id)
+
+    @server.tool()
+    def ask_qa(
+        task_id: str,
+        question: str,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Ask a question (worker-only). The entry starts OPEN, answer NULL."""
+        with _engine(cfg) as engine:
+            return _ask_qa(engine, task_id, question, agent_id)
+
+    @server.tool()
+    def record_review(
+        review_id: int,
+        verdict: str,
+        findings: list[dict[str, Any]] | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Record a review verdict (worker-only — the reviewer). The verdict is the gate verdict for the review phase."""
+        with _engine(cfg) as engine:
+            return _record_review(engine, review_id, verdict, findings, agent_id)
+
+    @server.tool()
+    def heartbeat(
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Record a heartbeat (any registered agent)."""
+        with _engine(cfg) as engine:
+            return _heartbeat(engine, agent_id)
+
+    @server.tool()
+    def liveness(
+        agent_id: str | None = None,
+        task_id: str | None = None,
+        caller_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Check an agent's liveness (plane + worker). Two signals: heartbeat age and worklog time."""
+        with _engine(cfg) as engine:
+            return _liveness(engine, agent_id, task_id, caller_id)
+
+    @server.tool()
+    def ack_decision(
+        inbox_id: int,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Acknowledge a RELEASED inbox entry (worker-only) — it becomes CONSUMED."""
+        with _engine(cfg) as engine:
+            return _ack_decision(engine, inbox_id, agent_id)
+
     return server
 
 
@@ -207,5 +460,5 @@ def serve_stdio(config: Config | None = None) -> None:
 
 def serve_http(config: Config | None = None) -> None:
     """Run the MCP server over streamable HTTP on 127.0.0.1 (the daemon's shape)."""
-    cfg = config or load_config()
+    cfg = config or load_env_config()
     build_server(cfg).run(transport="streamable-http", host=cfg.board_host, port=cfg.mcp_port)
