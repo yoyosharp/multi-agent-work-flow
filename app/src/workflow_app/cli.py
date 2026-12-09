@@ -2,8 +2,9 @@
 
 Design (§4): CLI forms only for guard_check, boot, shutdown, spawn, init,
 migrate — the ones hooks, the harness, or the terminal must invoke. Everything
-else is an MCP tool. Phase 0 ships init / migrate / boot / shutdown; the rest
-land with their phases.
+else is an MCP tool. Phase 0 ships init / migrate / boot / shutdown; Phase 2
+adds mcp (the stdio server the harness spawns per session); the rest land
+with their phases.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from workflow_app import __version__
 from workflow_app.config import load_config
 from workflow_app.daemon import Daemon, shutdown_daemon
 from workflow_app.db import connect
+from workflow_app.mcp_server import serve_http, serve_stdio
 from workflow_app.migrate import apply_migrations
 from workflow_app.seeds import apply_seeds
 
@@ -152,6 +154,15 @@ def cmd_shutdown(_args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mcp(args: argparse.Namespace) -> int:
+    """Serve the MCP server (stdio by default — the harness spawns it per session)."""
+    if args.transport == "stdio":
+        serve_stdio()
+    else:
+        serve_http()
+    return 0
+
+
 def cmd_version(_args: argparse.Namespace) -> int:
     print(f"workflow-app {__version__}")
     return 0
@@ -170,6 +181,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("migrate", help="apply pending migrations, then re-apply the seeds")
     sub.add_parser("boot", help="start the daemon")
     sub.add_parser("shutdown", help="signal the running daemon to stop")
+    mcp_p = sub.add_parser("mcp", help="serve the MCP server (stdio, or streamable-http)")
+    mcp_p.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
     sub.add_parser("version", help="print the version")
     return parser
 
@@ -183,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
         "migrate": cmd_migrate,
         "boot": cmd_boot,
         "shutdown": cmd_shutdown,
+        "mcp": cmd_mcp,
         "version": cmd_version,
     }[args.command]
     return handler(args)

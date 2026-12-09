@@ -38,6 +38,8 @@ class Config:
     # Board / HTTP bind. The board serves 127.0.0.1 only (v6 serve-mode rule).
     board_host: str = "127.0.0.1"
     board_port: int = 8791
+    # MCP over streamable HTTP (the daemon's shape). 127.0.0.1 only, like the board.
+    mcp_port: int = 8792
     # Where the daemon records its pid and run state (local, per node).
     run_dir: str = os.path.expanduser("~/.workflow-app")
     # Ladder constants (defaults; load_config may override them live).
@@ -56,5 +58,6 @@ def load_config() -> Config:
         db_dsn=os.environ.get("WORKFLOW_DB_DSN", Config.db_dsn),
         board_host=os.environ.get("WORKFLOW_BOARD_HOST", Config.board_host),
         board_port=int(os.environ.get("WORKFLOW_BOARD_PORT", Config.board_port)),
+        mcp_port=int(os.environ.get("WORKFLOW_MCP_PORT", Config.mcp_port)),
         run_dir=os.environ.get("WORKFLOW_RUN_DIR", Config.run_dir),
     )

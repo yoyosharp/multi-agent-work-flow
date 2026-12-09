@@ -4,7 +4,8 @@ The daemon owns the process lifecycle: it connects to the DB, applies pending
 migrations, records its pid, and runs until asked to stop. The work it does
 (the MCP server, the change feed, the scheduler, the board) lands phase by
 phase; Phase 0 is the lifecycle only — connect, migrate, wait for shutdown,
-exit cleanly.
+exit cleanly. Phase 2 adds the MCP server over streamable HTTP, served in a
+thread on 127.0.0.1 (config.mcp_port); the board lands in Phase 5.
 
 Shutdown is fire-and-forget (v6 rule, carried over): signal the live process
 only, no end-state verification. The daemon records its pid in the run dir so
@@ -27,7 +28,7 @@ DEFAULT_MIGRATIONS_DIR = Path(__file__).resolve().parent.parent.parent / "migrat
 
 
 class Daemon:
-    """A running app process. Phase 0: lifecycle only."""
+    """A running app process. Phase 2: lifecycle + MCP server over HTTP."""
 
     def __init__(self, config: Config | None = None) -> None:
         self.config = config or load_config()
@@ -50,11 +51,22 @@ class Daemon:
         return applied
 
     def run(self) -> None:
-        """Wait until stopped. The MCP server / change feed / scheduler plug in here."""
+        """Serve MCP over streamable HTTP, then wait until stopped.
+
+        The MCP server runs in a daemon thread (it blocks inside anyio); the
+        process exits when the stop event is set and run() returns.
+        """
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: self._stop.set())
+        mcp_thread = threading.Thread(target=self._serve_mcp, name="mcp-server", daemon=True)
+        mcp_thread.start()
         while not self._stop.wait(timeout=1.0):
             time.sleep(0.01)
+
+    def _serve_mcp(self) -> None:
+        from workflow_app.mcp_server import serve_http
+
+        serve_http(self.config)
 
     def stop(self) -> None:
         """Stop cleanly: close the DB, remove the pidfile."""

@@ -128,20 +128,31 @@ def test_seeds_are_idempotent() -> None:
     try:
         apply_migrations(engine, MIGRATIONS_DIR)
         apply_seeds(engine, SEEDS_DIR)
+        # Config counts global rows only: project rows come from init, not
+        # from the seeds, so the total depends on how many projects exist.
         before = {
             "forms": engine.fetchone("SELECT count(*) AS n FROM forms")["n"],
             "transitions": engine.fetchone("SELECT count(*) AS n FROM transitions")["n"],
             "agent_roles": engine.fetchone("SELECT count(*) AS n FROM agent_roles")["n"],
-            "config": engine.fetchone("SELECT count(*) AS n FROM config")["n"],
+            "config_global": engine.fetchone(
+                "SELECT count(*) AS n FROM config WHERE scope = 'global'"
+            )["n"],
         }
         apply_seeds(engine, SEEDS_DIR)
         after = {
             "forms": engine.fetchone("SELECT count(*) AS n FROM forms")["n"],
             "transitions": engine.fetchone("SELECT count(*) AS n FROM transitions")["n"],
             "agent_roles": engine.fetchone("SELECT count(*) AS n FROM agent_roles")["n"],
-            "config": engine.fetchone("SELECT count(*) AS n FROM config")["n"],
+            "config_global": engine.fetchone(
+                "SELECT count(*) AS n FROM config WHERE scope = 'global'"
+            )["n"],
         }
-        assert before == after == {"forms": 3, "transitions": 8, "agent_roles": 4, "config": 7}
+        assert before == after == {
+            "forms": 3,
+            "transitions": 8,
+            "agent_roles": 4,
+            "config_global": 7,
+        }
     finally:
         engine.close()
 

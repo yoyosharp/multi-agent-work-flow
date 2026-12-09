@@ -1,0 +1,273 @@
+"""Assembled-instruction composer — template filled with DB data.
+
+Design (§2.4, sample v7-sample-assembled-instruction.md):
+    assembled instruction = role template
+                          + task's form (form + recorded version)
+                          + transition table (the pipeline order)
+                          + config (global, then project-level overrides)
+                          + task state (status, phase, claim, gate verdicts)
+
+The agent reads the assembled instruction once, at boot, then calls
+declare_role and reads state after that through the compact tools — it does
+not re-read the instruction to learn the state. If the task's form version
+changes (migration) after grant, the instruction does not change: the task
+keeps its recorded form/version.
+
+The plane has no single task, so its assembly is the template + the
+transition table + the config (global only — no project scope), with the task
+state read via the tools after declare_role.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from workflow_app.db import Engine
+from workflow_app.tools import _serialise
+
+# What each role may call (design §4). The tools themselves land phase by
+# phase; the instruction lists the role's set, as the design states it.
+ROLE_TOOLS: dict[str, list[str]] = {
+    "plane": [
+        "create_task(form, goal, ...)",
+        "transition(task, phase, evidence)",
+        "update_task",
+        "spawn(role, task, phase)",
+        "ratify(claim)",
+        "closecheck(task)",
+        "request_review(task, phase)",
+        "prepare_delivery(task-set)",
+        "load_config(source)",
+    ],
+    "worker": [
+        "claim(task, phase, worker)",
+        "submit_artifact(task, name, content)",
+        "log_work",
+        "send_inbox",
+        "ask_qa",
+        "record_review",
+        "heartbeat(task)",
+        "liveness",
+        "ack_decision(decision)",
+    ],
+    "helper": [
+        "init",
+        "migrate",
+        "guard_check(action, role)",
+    ],
+    "scoper": [
+        "— no workflow tools; the scoper reads state and talks to the user —",
+    ],
+}
+
+READ_TOOLS = [
+    "list_tasks(filter) / get_task(task)",
+    "get_notices",
+    "get_inbox",
+    "list_forms / get_form",
+    "declare_role(role, task)",
+    "register_agent(pid, harness, role, task, node)",
+]
+
+MUST_NOT = [
+    "No decide_transition (the plane decides; the tool executes).",
+    "No override_gate or skip_gate.",
+    "No edit_state_direct (no raw DB writes past the tools).",
+    "No worker-side grant.",
+    "No delete_task without human approval.",
+    "Domain guard: no secrets / settings / hooks writes; no rm -rf, force-push, "
+    "or curl except localhost; no raw kill.",
+    "If the app is down: all nodes go stale. Do not act on cached state — no "
+    "claiming, no transitions on stale reads. Discovery reads (codebase, "
+    "evidence, requirements) are fine; workflow reads (tasks, claims, notices, "
+    "inbox, qa, review, gates) are blocked. Go idle and tell the human.",
+]
+
+
+def _template(engine: Engine, role: str) -> str:
+    row = engine.fetchone("SELECT template FROM agent_roles WHERE name = %s", (role,))
+    if row is None:
+        raise ValueError(f"no such role: {role!r}")
+    return row["template"]
+
+
+def _transition_order(engine: Engine) -> list[dict[str, Any]]:
+    """The global pipeline order (form_id NULL rows), in table order."""
+    rows = engine.fetchall(
+        """SELECT from_status, to_status, gate FROM transitions
+           WHERE form_id IS NULL ORDER BY transition_id"""
+    )
+    return [_serialise(row) for row in rows]
+
+
+def _effective_config(engine: Engine, project_id: str | None) -> list[dict[str, Any]]:
+    """Global config, then project-level overrides (same key: project wins)."""
+    rows = engine.fetchall(
+        """SELECT config_key, scope, project_id, config_value FROM config
+           WHERE scope = 'global' OR project_id = %s
+           ORDER BY config_key, scope""",
+        (project_id,),
+    )
+    effective: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        # Global rows sort before project rows for the same key, so the
+        # project row overwrites the global one.
+        effective[row["config_key"]] = _serialise(row)
+    return [effective[key] for key in sorted(effective)]
+
+
+def _format_transition_order(order: list[dict[str, Any]]) -> str:
+    lines = []
+    for row in order:
+        gate = f" (gate: {row['gate']})" if row.get("gate") else ""
+        lines.append(f"- {row['from_status']} → {row['to_status']}{gate}")
+    return "\n".join(lines)
+
+
+def _format_config(config: list[dict[str, Any]]) -> str:
+    lines = []
+    for row in config:
+        scope = f"{row['scope']}" + (f" / {row['project_id']}" if row.get("project_id") else "")
+        lines.append(f"- {row['config_key']} [{scope}]: {row['config_value']}")
+    return "\n".join(lines) if lines else "- (no config rows)"
+
+
+def _format_form(form: dict[str, Any]) -> str:
+    phases = [entry.get("phase") for entry in (form.get("phases") or [])]
+    gates = [
+        f"{gate.get('gate')} ({gate.get('type')}; verdicts: {', '.join(gate.get('verdicts') or [])})"
+        for gate in (form.get("gates") or [])
+    ]
+    artifacts = [
+        f"{art.get('name')} ({art.get('kind')}, phase {art.get('phase')}"
+        + (", required" if art.get("required") else ", optional")
+        + ")"
+        for art in (form.get("artifacts") or [])
+    ]
+    return "\n".join(
+        [
+            f"**Form:** {form['form_id']} (version {form['form_version']}; "
+            "no version currently — versioning starts on the first change via migration)"
+            if form["form_version"] == 0
+            else f"**Form:** {form['form_id']} (version {form['form_version']})",
+            "",
+            "**Charter requirements:**",
+            *[f"- {req}" for req in (form.get("charter_requirements") or [])],
+            "",
+            f"**Phases:** {' → '.join(phases)}",
+            "",
+            "**Gates:**",
+            *[f"- {gate}" for gate in gates],
+            "",
+            "**Artifacts:**",
+            *[f"- {art}" for art in artifacts],
+            "",
+            "**DONE requires:** " + str((form.get("done_criteria") or {}).get("done", "")),
+            "**DELIVERED requires:** " + str((form.get("done_criteria") or {}).get("delivered", "")),
+            "",
+            "**Carve-outs:**",
+            *[f"- {c}" for c in (form.get("carve_outs") or [])],
+        ]
+    )
+
+
+def compose_assembled_instruction(
+    engine: Engine, role: str, task_id: str | None = None
+) -> str:
+    """Compose the assembled instruction for a role, optionally for a task."""
+    template = _template(engine, role)
+    order = _transition_order(engine)
+    parts = [f"# Assembled instruction — {role}", ""]
+    if task_id is not None:
+        task = engine.fetchone(
+            """SELECT task_id, project_id, form_id, form_version, status, phase, goal
+               FROM tasks WHERE task_id = %s""",
+            (task_id,),
+        )
+        if task is None:
+            raise ValueError(f"no such task: {task_id!r}")
+        parts += [f"**Task:** {task['task_id']}", f"**Project:** {task['project_id']}", ""]
+    parts += ["## 1. Your role — " + role, "", template, ""]
+    if task_id is not None:
+        form = engine.fetchone(
+            """SELECT form_id, form_version, schema_version, phases, gates, artifacts,
+                      charter_requirements, done_criteria, carve_outs
+               FROM forms WHERE form_id = %s AND form_version = %s""",
+            (task["form_id"], task["form_version"]),
+        )
+        parts += ["## 2. Your task and form", "", _format_form(form), ""]
+        claim = engine.fetchone(
+            """SELECT worker_id, phase, resource_tokens, status, reason
+               FROM claims WHERE task_id = %s ORDER BY claim_id DESC LIMIT 1""",
+            (task_id,),
+        )
+        decisions = engine.fetchall(
+            "SELECT gate, verdict, decided_by FROM decisions WHERE task_id = %s ORDER BY decision_id",
+            (task_id,),
+        )
+        open_qa = engine.fetchone(
+            "SELECT count(*) AS n FROM qa WHERE task_id = %s AND status = 'OPEN'", (task_id,)
+        )
+        reviews = engine.fetchall(
+            "SELECT phase, reviewer, verdict FROM reviews WHERE task_id = %s ORDER BY review_id",
+            (task_id,),
+        )
+        next_steps = [row for row in order if row["from_status"] == task["status"]]
+        state_lines = [
+            f"- **Status:** {task['status']}. **Phase:** {task['phase']}.",
+            f"- **Goal:** {task['goal'] or '(none recorded)'}",
+            "- **Claim:** "
+            + (
+                f"{claim['status']} to {claim['worker_id']}, phase {claim['phase']}"
+                if claim is not None
+                else "none"
+            ),
+            "- **Next step:** "
+            + (
+                "; ".join(
+                    f"{row['to_status']}" + (f" (gate: {row['gate']})" if row.get("gate") else "")
+                    for row in next_steps
+                )
+                if next_steps
+                else "(terminal — no transition out of this status)"
+            ),
+            "- **Gate verdicts so far:** "
+            + (
+                "; ".join(f"{d['gate']} = {d['verdict']} (by {d['decided_by']})" for d in decisions)
+                if decisions
+                else "none recorded"
+            ),
+            f"- **Open questions (qa):** {open_qa['n']}.",
+            "- **Review verdicts:** "
+            + (
+                "; ".join(f"{r['phase']}: {r['verdict']} (by {r['reviewer']})" for r in reviews)
+                if reviews
+                else "none recorded"
+            ),
+        ]
+        parts += ["## 3. Where the task is right now", "", *state_lines, ""]
+        config = _effective_config(engine, task["project_id"])
+    else:
+        config = _effective_config(engine, None)
+    parts += [
+        "## 4. Transition table (the pipeline order)",
+        "",
+        _format_transition_order(order),
+        "",
+        "## 5. Config (global, then project-level overrides)",
+        "",
+        _format_config(config),
+        "",
+        "## 6. What you may call",
+        "",
+        *[f"- `{tool}`" for tool in ROLE_TOOLS.get(role, [])],
+        "",
+        "**Read tools (every agent):**",
+        *[f"- `{tool}`" for tool in READ_TOOLS],
+        "",
+        "## 7. What you must not do",
+        "",
+        *[f"- {line}" for line in MUST_NOT],
+        "",
+    ]
+    return "\n".join(parts)
