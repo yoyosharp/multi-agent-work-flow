@@ -92,6 +92,7 @@ def test_seeds_load() -> None:
         assert seeded["transitions"] == 8
         assert seeded["agent_roles"] == 4
         assert seeded["config"] == 7
+        assert seeded["guard_policy"] == 1
         forms = engine.fetchall("SELECT form_id, form_version FROM forms ORDER BY form_id")
         assert [(row["form_id"], row["form_version"]) for row in forms] == [
             ("bugfix", 0),
@@ -105,7 +106,7 @@ def test_seeds_load() -> None:
         )
         assert ("PLANNED", "IN_PROGRESS") in [(r["from_status"], r["to_status"]) for r in transitions]
         assert ("DONE", "IN_PROGRESS") in [(r["from_status"], r["to_status"]) for r in transitions]  # reopen
-        assert ("IN_REVIEW", "CANCELLED") in [(r["from_status"], r["to_status"]) for r in transitions]
+        assert ("IN_REVIEW", "CANCEL") in [(r["from_status"], r["to_status"]) for r in transitions]
         config = engine.fetchall(
             "SELECT config_key FROM config WHERE scope = 'global' ORDER BY config_key"
         )
@@ -215,18 +216,22 @@ def test_config_global_key_is_unique() -> None:
 
 @requires_db
 def test_migrations_roll_forward_and_back() -> None:
-    # Last: it rolls the whole chain back (0004, 0003, 0002), drops the
-    # tables, then re-applies, leaving the DB usable. (Was
+    # Last: it rolls the whole chain back (0007, 0006, 0005, 0004, 0003, 0002),
+    # drops the tables, then re-applies, leaving the DB usable. (Was
     # test_migration_0002_rolls_forward_and_back, when 0002 was the only
     # migration after the scaffold. Rolling back 0002 alone would drop the
-    # tables while 0003/0004 stayed recorded as applied — their effects
-    # would be gone without being re-applied — so the chain rolls back
-    # together.)
+    # tables while 0003/0004/0005/0006/0007 stayed recorded as applied — their
+    # effects would be gone without being re-applied — so the chain rolls
+    # back together.)
     engine = connect(load_config().db_dsn)
     try:
         apply_migrations(engine, MIGRATIONS_DIR)
         assert "0002_schema" in applied_migrations(engine)
-        assert "0004_decision_release" in applied_migrations(engine)
+        assert "0006_status_cancel" in applied_migrations(engine)
+        assert "0007_guard_policy" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0007_guard_policy")
+        rollback_migration(engine, MIGRATIONS_DIR, "0006_status_cancel")
+        rollback_migration(engine, MIGRATIONS_DIR, "0005_watcher_template")
         rollback_migration(engine, MIGRATIONS_DIR, "0004_decision_release")
         rollback_migration(engine, MIGRATIONS_DIR, "0003_phase_status")
         rollback_migration(engine, MIGRATIONS_DIR, "0002_schema")
@@ -234,6 +239,7 @@ def test_migrations_roll_forward_and_back() -> None:
         assert EXPECTED_TABLES.isdisjoint(_tables(engine))
         assert apply_migrations(engine, MIGRATIONS_DIR) == [
             "0002_schema", "0003_phase_status", "0004_decision_release",
+            "0005_watcher_template", "0006_status_cancel", "0007_guard_policy",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)

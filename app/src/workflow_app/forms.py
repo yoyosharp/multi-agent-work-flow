@@ -63,7 +63,7 @@ L1_VERDICTS = {"PASS", "FAIL", "WAIVE", "APPROVE", "REJECT", "CAMPAIGN"}
 L1_DECISION_STATES = {"HELD", "RELEASED"}
 
 # The statuses a phase may declare (decision #14: each phase carries the
-# status the task holds during that phase). CANCELLED is not a phase status
+# status the task holds during that phase). CANCEL is not a phase status
 # — a task reaches it by human order from PLANNED / IN_PROGRESS / IN_REVIEW,
 # not by a phase move.
 PHASE_STATUSES = {"PLANNED", "IN_PROGRESS", "IN_REVIEW", "DONE", "DELIVERED"}

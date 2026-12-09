@@ -189,7 +189,7 @@ def test_release_refuses_expired_superseded_and_terminal() -> None:
         released = release_decision(engine, new["decision_id"])
         assert released["status"] == "RELEASED"
         # Terminal: cancel the task, then a decision for it is not releasable.
-        transition(engine, "test-phase5-refusals", to_status="CANCELLED",
+        transition(engine, "test-phase5-refusals", to_status="CANCEL",
                    evidence="human: drop it")
         late = fill_decision(engine, "test-phase5-refusals", "charter-gate", "proceed")
         with pytest.raises(ValueError, match="terminal"):

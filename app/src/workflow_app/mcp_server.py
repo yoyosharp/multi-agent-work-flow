@@ -95,6 +95,15 @@ from workflow_app.worker import (
 )
 from workflow_app.roles import declare_role as _declare_role
 from workflow_app.roles import register_agent as _register_agent
+from workflow_app.health import (
+    health_check as _health_check,
+)
+from workflow_app.health import (
+    metrics as _metrics,
+)
+from workflow_app.health import (
+    status as _status,
+)
 from workflow_app.human import (
     fill_decision as _fill_decision,
 )
@@ -197,6 +206,32 @@ def build_server(config: Config | None = None) -> MCPServer:
         """List tasks, filtered by status / form / project, cursor-paginated."""
         with _engine(cfg) as engine:
             return _list_tasks(engine, status, form_id, project_id, after_id, since, limit)
+
+    @server.tool()
+    def health_check() -> dict[str, Any]:
+        """Server health: app + DB alive, last sync, queue depth. Any
+        agent/node may call it — no role requirement (it is the allowance
+        the plane-side watcher uses when the app may be down)."""
+        with _engine(cfg) as engine:
+            return _health_check(engine)
+
+    @server.tool()
+    def status(
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Live counts: tasks by status, agents by role, pending notices,
+        HELD decisions, HELD inbox entries. The operator's view (plane-only)."""
+        with _engine(cfg) as engine:
+            return _status(engine, agent_id)
+
+    @server.tool()
+    def metrics(
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Token / phase / gate metrics computed from the DB (claims, reviews,
+        decisions, tasks, the audit trail). The operator's view (plane-only)."""
+        with _engine(cfg) as engine:
+            return _metrics(engine, agent_id)
 
     @server.tool()
     def get_task(task_id: str) -> dict[str, Any]:

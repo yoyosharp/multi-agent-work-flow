@@ -93,7 +93,7 @@ def _next_action(engine: Engine, task: dict[str, Any]) -> str:
     """The task's next action, from the form's order and the release state."""
     if task["status"] == "DELIVERED":
         return "delivered — nothing further"
-    if task["status"] == "CANCELLED":
+    if task["status"] == "CANCEL":
         return "cancelled — nothing further"
     held = engine.fetchone(
         """SELECT gate FROM decisions WHERE task_id = %s AND status = 'HELD'

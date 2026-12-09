@@ -880,13 +880,13 @@ def transition(
     exist and its gate must be satisfied. The previous phase's holding
     claims are RELEASED. The phase + status write is atomic.
     A status-only move (phase None, to_status given) is allowed only for
-    CANCELLED (human-ordered, evidence = the order / reason required); the
+    CANCEL (human-ordered, evidence = the order / reason required); the
     phase is unchanged and the task becomes terminal. No transition is
-    allowed from a terminal status (CANCELLED / DELIVERED).
+    allowed from a terminal status (CANCEL / DELIVERED).
     """
     require_role(engine, agent_id, "plane")
     task = _task_or_raise(engine, task_id)
-    if task["status"] in ("CANCELLED", "DELIVERED"):
+    if task["status"] in ("CANCEL", "DELIVERED"):
         raise ValueError(
             f"task {task_id!r} is {task['status']!r} (terminal); no transition"
         )
@@ -896,22 +896,22 @@ def transition(
     if phase is None and to_status is None:
         raise ValueError("transition needs a target phase or a to_status")
     if phase is None:
-        # Status-only move: only CANCELLED.
-        if to_status != "CANCELLED":
+        # Status-only move: only CANCEL.
+        if to_status != "CANCEL":
             raise ValueError(
-                f"a status-only move is allowed only for CANCELLED, not {to_status!r}"
+                f"a status-only move is allowed only for CANCEL, not {to_status!r}"
             )
         if not (evidence or "").strip():
             raise ValueError(
                 "cancelling a task needs evidence (the human's order / reason)"
             )
-        if not _status_change_legal(engine, task, task["status"], "CANCELLED"):
+        if not _status_change_legal(engine, task, task["status"], "CANCEL"):
             raise ValueError(
-                f"no transition-table row {task['status']!r} -> 'CANCELLED'"
+                f"no transition-table row {task['status']!r} -> 'CANCEL'"
             )
         with engine.transaction():
             engine.execute(
-                "UPDATE tasks SET status = 'CANCELLED', updated_at = now() "
+                "UPDATE tasks SET status = 'CANCEL', updated_at = now() "
                 "WHERE task_id = %s",
                 (task_id,),
             )

@@ -50,6 +50,10 @@ class Config:
     stale_after: int = STALE_AFTER
     challenge_window: int = CHALLENGE_WINDOW
     lock_stale_seconds: int = LOCK_STALE_SECONDS
+    # Spawn (Phase 7): which harness this node spawns with, and how often
+    # the daemon's spawn-consumer polls pending spawn notices.
+    harness: str = "codex"
+    spawn_poll_seconds: float = 5.0
 
 
 def load_config() -> Config:
@@ -60,4 +64,8 @@ def load_config() -> Config:
         board_port=int(os.environ.get("WORKFLOW_BOARD_PORT", Config.board_port)),
         mcp_port=int(os.environ.get("WORKFLOW_MCP_PORT", Config.mcp_port)),
         run_dir=os.environ.get("WORKFLOW_RUN_DIR", Config.run_dir),
+        harness=os.environ.get("WORKFLOW_HARNESS", Config.harness),
+        spawn_poll_seconds=float(
+            os.environ.get("WORKFLOW_SPAWN_POLL_SECONDS", Config.spawn_poll_seconds)
+        ),
     )

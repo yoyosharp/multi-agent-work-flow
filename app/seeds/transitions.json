@@ -34,21 +34,21 @@
       "form_version": null,
       "from_status": "PLANNED",
       "gate": "human-order",
-      "to_status": "CANCELLED"
+      "to_status": "CANCEL"
     },
     {
       "form_id": null,
       "form_version": null,
       "from_status": "IN_PROGRESS",
       "gate": "human-order",
-      "to_status": "CANCELLED"
+      "to_status": "CANCEL"
     },
     {
       "form_id": null,
       "form_version": null,
       "from_status": "IN_REVIEW",
       "gate": "human-order",
-      "to_status": "CANCELLED"
+      "to_status": "CANCEL"
     },
     {
       "form_id": null,

@@ -95,6 +95,20 @@ def seed_config(engine: Engine, seeds_dir: Path) -> int:
     return count
 
 
+def seed_guard_policy(engine: Engine, seeds_dir: Path) -> int:
+    data = _load_json(seeds_dir / "guard_policy.json")
+    count = 0
+    for row in data["guard_policy"]:
+        engine.execute(
+            """INSERT INTO guard_policy (name, rule, changed_by)
+               SELECT %s, %s::jsonb, %s
+               WHERE NOT EXISTS (SELECT 1 FROM guard_policy WHERE name = %s)""",
+            (row["name"], json.dumps(row["rule"]), row.get("changed_by", "human"), row["name"]),
+        )
+        count += 1
+    return count
+
+
 def apply_seeds(engine: Engine, seeds_dir: Path | None = None) -> dict[str, int]:
     """Apply all seed files in dependency order. Returns {kind: rows attempted}.
 
@@ -108,6 +122,7 @@ def apply_seeds(engine: Engine, seeds_dir: Path | None = None) -> dict[str, int]
         "transitions": seed_transitions(engine, seeds_dir),
         "agent_roles": seed_agent_roles(engine, seeds_dir),
         "config": seed_config(engine, seeds_dir),
+        "guard_policy": seed_guard_policy(engine, seeds_dir),
     }
     data = _load_json(seeds_dir / "forms.json")
     for form in data["forms"]:

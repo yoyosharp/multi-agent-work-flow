@@ -139,6 +139,46 @@ def _ladder_value(engine: Engine, key: str, default: int) -> int:
         return default
 
 
+def _worker_stale(engine: Engine, worker_id: str, stale_after: int) -> bool:
+    """True when a worker is stale by BOTH liveness signals — the same
+    two-signal rule liveness() reports (heartbeat age and worklog time,
+    live = either within stale_after). No signal at all counts as stale:
+    a worker that never heartbeated and never logged work is not live."""
+    agent = engine.fetchone(
+        "SELECT last_heartbeat FROM agents WHERE agent_id = %s", (worker_id,)
+    )
+    hb_age = engine.fetchone(
+        "SELECT EXTRACT(EPOCH FROM (now() - %s)) / 60 AS minutes",
+        (agent["last_heartbeat"],),
+    ) if agent is not None and agent.get("last_heartbeat") is not None else None
+    wl = engine.fetchone(
+        """SELECT MAX(created_at) AS at,
+                  EXTRACT(EPOCH FROM (now() - MAX(created_at))) / 60 AS minutes
+           FROM worklog WHERE agent_id = %s""",
+        (worker_id,),
+    )
+    hb_minutes = float(hb_age["minutes"]) if hb_age is not None else None
+    wl_minutes = (
+        float(wl["minutes"])
+        if wl is not None and wl.get("at") is not None else None
+    )
+    live = (
+        (hb_minutes is not None and hb_minutes <= stale_after)
+        or (wl_minutes is not None and wl_minutes <= stale_after)
+    )
+    return not live
+
+
+def _take_over_stale(engine: Engine, claim_id: int, worker_id: str) -> None:
+    """Mark a holding claim STALE (its worker is stale by both signals) and
+    audit the takeover. The plane may then spawn a replacement for the dead
+    worker; the stale claim no longer blocks a new claim."""
+    engine.execute(
+        "UPDATE claims SET status = 'STALE' WHERE claim_id = %s", (claim_id,)
+    )
+    record_audit(engine, "claim", str(claim_id), "claim:stale", worker_id)
+
+
 def _holding_claim(engine: Engine, task_id: str, phase: str) -> dict[str, Any] | None:
     """A holding claim (DECLARED / EXECUTING) for the task + phase, if any."""
     return engine.fetchone(
@@ -169,6 +209,10 @@ def claim(
     phase or the resource tokens overlap a holding claim on the same task.
     A refused DECLARE is recorded as a DENIED claim row. The claim's phase
     must be the task's current phase (ratify refuses any other phase).
+    Liveness atomic takeover (Phase 6): a holding claim whose worker is
+    stale by BOTH liveness signals goes STALE and does not block a new
+    claim — the plane may spawn a replacement for the dead worker. A live
+    worker's claim still blocks.
     """
     require_role(engine, agent_id, "worker")
     task = _task_or_raise(engine, task_id)
@@ -188,6 +232,7 @@ def claim(
     if not (reason or "").strip():
         raise ValueError("claim needs a reason (the evidence)")
     worker_id = agent_id
+    stale_after = _ladder_value(engine, "stale_after", 30)
     with engine.transaction():
         # Serialise concurrent DECLAREs for this task: the first claim wins.
         engine.execute(
@@ -196,16 +241,24 @@ def claim(
         denied_reason: str | None = None
         holding = _holding_claim(engine, task_id, phase)
         if holding is not None:
-            denied_reason = (
-                f"claim {holding['claim_id']} by {holding['worker_id']} already "
-                f"holds task {task_id!r} phase {phase!r} ({holding['status']})"
-            )
-        else:
+            if _worker_stale(engine, holding["worker_id"], stale_after):
+                # Atomic takeover: the dead worker's claim goes STALE and
+                # no longer blocks.
+                _take_over_stale(engine, holding["claim_id"], holding["worker_id"])
+            else:
+                denied_reason = (
+                    f"claim {holding['claim_id']} by {holding['worker_id']} already "
+                    f"holds task {task_id!r} phase {phase!r} ({holding['status']})"
+                )
+        if denied_reason is None:
             for other in engine.fetchall(
-                """SELECT claim_id, resource_tokens FROM claims
+                """SELECT claim_id, worker_id, resource_tokens FROM claims
                    WHERE task_id = %s AND status = ANY(%s)""",
                 (task_id, list(HOLDING_CLAIM_STATUSES)),
             ):
+                if _worker_stale(engine, other["worker_id"], stale_after):
+                    _take_over_stale(engine, other["claim_id"], other["worker_id"])
+                    continue
                 # Path-prefix overlap (evidence.tokens_overlap): resource
                 # tokens are path prefixes, so ["src/"] and ["src/a.py"]
                 # overlap even though they are not equal strings.

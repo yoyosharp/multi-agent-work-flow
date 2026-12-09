@@ -51,11 +51,12 @@ class Daemon:
         return applied
 
     def run(self) -> None:
-        """Serve MCP over streamable HTTP and the board, then wait until stopped.
+        """Serve MCP over streamable HTTP, the board, and the spawn consumer,
+        then wait until stopped.
 
-        The MCP server and the board each run in a daemon thread (they block
-        inside anyio / serve_forever); the process exits when the stop event
-        is set and run() returns.
+        The MCP server, the board, and the spawn consumer each run in a
+        daemon thread (the first two block inside anyio / serve_forever);
+        the process exits when the stop event is set and run() returns.
         """
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: self._stop.set())
@@ -63,8 +64,23 @@ class Daemon:
         mcp_thread.start()
         board_thread = threading.Thread(target=self._serve_board, name="board", daemon=True)
         board_thread.start()
+        spawn_thread = threading.Thread(target=self._consume_spawns, name="spawn-consumer", daemon=True)
+        spawn_thread.start()
         while not self._stop.wait(timeout=1.0):
             time.sleep(0.01)
+
+    def _consume_spawns(self) -> None:
+        """Poll pending spawn notices and spawn them via the node's harness
+        adapter (Phase 7). A DB outage does not kill the loop."""
+        from workflow_app.adapters import spawn_consumer_loop
+
+        spawn_consumer_loop(
+            lambda: connect(self.config.db_dsn),
+            self.config.harness,
+            str(Path(self.config.run_dir) / "spawns"),
+            self.config.spawn_poll_seconds,
+            self._stop,
+        )
 
     def _serve_mcp(self) -> None:
         from workflow_app.mcp_server import serve_http

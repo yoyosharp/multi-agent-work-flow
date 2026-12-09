@@ -428,15 +428,15 @@ def test_transition_moves_phase_and_derives_status():
             transition(engine, "test-phase3-trans", "nope-phase")
         # Cancel is a status-only move; it needs evidence and is terminal.
         with pytest.raises(ValueError, match="cancelling a task needs evidence"):
-            transition(engine, "test-phase3-trans", to_status="CANCELLED")
+            transition(engine, "test-phase3-trans", to_status="CANCEL")
         cancelled = transition(engine, "test-phase3-trans",
-                               to_status="CANCELLED", evidence="human: drop it")
-        assert cancelled["status"] == "CANCELLED" and cancelled["phase"] == "impl"
+                               to_status="CANCEL", evidence="human: drop it")
+        assert cancelled["status"] == "CANCEL" and cancelled["phase"] == "impl"
         with pytest.raises(ValueError, match="terminal"):
             transition(engine, "test-phase3-trans", "fix")
-        # A status-only move to anything but CANCELLED is refused.
+        # A status-only move to anything but CANCEL is refused.
         _insert_task(engine, "test-phase3-trans2")
-        with pytest.raises(ValueError, match="only for CANCELLED"):
+        with pytest.raises(ValueError, match="only for CANCEL"):
             transition(engine, "test-phase3-trans2", to_status="DONE")
     finally:
         _cleanup_task(engine, "test-phase3-trans")

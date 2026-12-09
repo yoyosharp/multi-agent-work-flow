@@ -242,7 +242,7 @@ def _release_row(
                 "a stale approval cannot be released; fill a fresh decision"
             )
     task = _task_or_raise(engine, decision["task_id"])
-    if task["status"] in ("CANCELLED", "DELIVERED"):
+    if task["status"] in ("CANCEL", "DELIVERED"):
         raise ValueError(
             f"task {decision['task_id']!r} is {task['status']!r} (terminal); "
             "its decisions are no longer releasable"

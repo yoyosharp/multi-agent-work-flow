@@ -102,9 +102,17 @@ def cmd_init(args: argparse.Namespace) -> int:
             f"init: connected ({health.get('engine')}); migrations applied: {applied or 'none pending'}; "
             f"seeded: {seeded}; node: {node_id}"
         )
-        return 0
     finally:
         engine.close()
+    if not args.no_bootstrap:
+        from workflow_app.bootstrap import install_bootstrap
+
+        try:
+            installed = install_bootstrap(args.harness, config.run_dir)
+            print(f"init: bootstrap installed for harness {args.harness!r}: {installed}")
+        except ValueError as exc:
+            print(f"init: bootstrap skipped: {exc}", file=sys.stderr)
+    return 0
 
 
 def cmd_seed(_args: argparse.Namespace) -> int:
@@ -172,6 +180,123 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_guard_check(args: argparse.Namespace) -> int:
+    """Evaluate one tool call against the guard policy (the hook's entry).
+
+    Prints the verdict JSON on stdout; exits 0 (allow) or 2 (deny, the
+    reason also on stderr). Fail closed: a missing policy, an unreachable
+    DB, or any error denies.
+    """
+    from workflow_app.guard import guard_check, resolve_role
+    from workflow_app.roles import compose_agent_id
+
+    try:
+        config = load_config()
+        engine = connect(config.db_dsn)
+    except Exception as exc:  # noqa: BLE001 — fail closed
+        print(json.dumps({"allowed": False, "reason": f"cannot reach the app: {exc}", "rule": None}))
+        print(f"guard-check: cannot reach the app: {exc}", file=sys.stderr)
+        return 2
+    try:
+        role, slug = resolve_role(
+            engine,
+            args.pid,
+            args.harness,
+            cwd=args.cwd,
+            project_root=args.project_root,
+        )
+        role = args.role or role
+        slug = args.slug or slug
+        agent_id = compose_agent_id(args.pid, args.harness) if args.pid and args.harness else None
+        try:
+            verdict = guard_check(
+                engine,
+                tool=args.tool,
+                path=args.path,
+                command=args.shell_command,
+                cwd=args.cwd,
+                project_root=args.project_root,
+                role=role,
+                slug=slug,
+                task_id=slug or None,
+                agent_id=agent_id,
+            )
+        except Exception as exc:  # noqa: BLE001 — fail closed
+            print(json.dumps({"allowed": False, "reason": f"guard check failed: {exc}", "rule": None}))
+            print(f"guard-check: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(verdict))
+        if not verdict.get("allowed"):
+            print(f"guard-check: {verdict.get('reason')}", file=sys.stderr)
+            return 2
+        return 0
+    finally:
+        engine.close()
+
+
+def cmd_wake_check(args: argparse.Namespace) -> int:
+    """Is a wake needed for this agent? (The wake-gate hook's entry.)
+
+    Prints the verdict JSON on stdout; exits 0 (let the wake through) or
+    2 (block the noop wake). If the DB is unreachable, allows the wake
+    (the v6 rule-3 analogue: the agent wakes and checks health).
+    """
+    from workflow_app.guard import resolve_role
+    from workflow_app.wake import wake_needed
+
+    try:
+        config = load_config()
+        engine = connect(config.db_dsn)
+    except Exception as exc:  # noqa: BLE001 — allow on outage
+        print(json.dumps({"needed": True, "reasons": [f"cannot reach the app: {exc}"]}))
+        return 0
+    try:
+        role, slug = resolve_role(
+            engine, args.pid, args.harness, cwd=args.cwd, project_root=args.project_root
+        )
+        role = args.role or role
+        task_id = args.task_id or args.slug or slug or None
+        verdict = wake_needed(engine, role, task_id)
+        print(json.dumps(verdict))
+        return 0 if verdict.get("needed") else 2
+    finally:
+        engine.close()
+
+
+def cmd_spawn(args: argparse.Namespace) -> int:
+    """Spawn a worker for a task phase (the CLI form of the spawn tool).
+
+    The rules half (plane.spawn) validates and records the spawn notice;
+    the harness adapter then spawns the process immediately.
+    """
+    from workflow_app.adapters import consume_spawn_notices
+    from workflow_app.plane import spawn as spawn_tool
+
+    config = load_config()
+    engine = connect(config.db_dsn)
+    try:
+        result = spawn_tool(engine, args.role, args.task_id, args.phase, agent_id=None)
+        spawned = consume_spawn_notices(
+            engine, config.harness, str(Path(config.run_dir) / "spawns")
+        )
+        mine = [r for r in spawned if r.get("task_id") == args.task_id and r.get("phase") == args.phase]
+        print(json.dumps({"spawn": result, "consumed": mine}))
+        return 0 if mine and mine[0].get("spawned") else 1
+    finally:
+        engine.close()
+
+
+def cmd_drift_check(args: argparse.Namespace) -> int:
+    """Compare the installed bootstrap files against the shipped copies
+    (the Layer 6 Q4 drift gate). Exits 0 when clean, 1 when drifted/missing."""
+    from workflow_app.bootstrap import drift_check
+
+    config = load_config()
+    result = drift_check(args.harness or config.harness, config.run_dir)
+    print(json.dumps(result, indent=2))
+    return 0 if not result["drifted"] and not result["missing"] else 1
+
+
 def cmd_version(_args: argparse.Namespace) -> int:
     print(f"workflow-app {__version__}")
     return 0
@@ -186,10 +311,37 @@ def build_parser() -> argparse.ArgumentParser:
     init_p.add_argument("--repo", default=None, help="project repository path / URL")
     init_p.add_argument("--node-id", default=None, help="node id (default: persisted in the run dir)")
     init_p.add_argument("--harness", default="unknown", help="harness this node runs (claude, codex, ...)")
+    init_p.add_argument("--no-bootstrap", action="store_true", help="skip installing the bootstrap files")
     sub.add_parser("seed", help="apply the seed files (idempotent)")
     sub.add_parser("migrate", help="apply pending migrations, then re-apply the seeds")
     sub.add_parser("boot", help="start the daemon")
     sub.add_parser("shutdown", help="signal the running daemon to stop")
+    gc_p = sub.add_parser("guard-check", help="evaluate one tool call against the guard policy (the hook's entry)")
+    gc_p.add_argument("--pid", type=int, default=None, help="agent CLI pid (the hook's parent)")
+    gc_p.add_argument("--harness", default=None, help="harness (claude, codex)")
+    gc_p.add_argument("--role", default=None, help="role (overrides derivation)")
+    gc_p.add_argument("--slug", default=None, help="task slug (overrides derivation)")
+    gc_p.add_argument("--tool", required=True, help="tool name (Edit, Write, Read, Bash)")
+    gc_p.add_argument("--path", default=None, help="file path (Edit/Write/Read)")
+    gc_p.add_argument("--command", dest="shell_command", default=None, help="shell command (Bash)")
+    # (dest is shell_command: a --command option would overwrite the
+    # subparsers' dest="command", so args.command would be None.)
+    gc_p.add_argument("--cwd", default=None, help="session cwd")
+    gc_p.add_argument("--project-root", default=None, help="project root")
+    wc_p = sub.add_parser("wake-check", help="is a wake needed for this agent? (the wake-gate hook's entry)")
+    wc_p.add_argument("--pid", type=int, default=None, help="agent CLI pid (the hook's parent)")
+    wc_p.add_argument("--harness", default=None, help="harness (claude, codex)")
+    wc_p.add_argument("--role", default=None, help="role (overrides derivation)")
+    wc_p.add_argument("--slug", default=None, help="task slug (overrides derivation)")
+    wc_p.add_argument("--task-id", default=None, help="task id (overrides derivation)")
+    wc_p.add_argument("--cwd", default=None, help="session cwd")
+    wc_p.add_argument("--project-root", default=None, help="project root")
+    sp_p = sub.add_parser("spawn", help="spawn a worker for a task phase (the CLI form of the spawn tool)")
+    sp_p.add_argument("--role", default="worker", help="role to spawn (default: worker)")
+    sp_p.add_argument("--task-id", required=True, help="task id")
+    sp_p.add_argument("--phase", required=True, help="phase to work")
+    dc_p = sub.add_parser("drift-check", help="compare the installed bootstrap files against the shipped copies")
+    dc_p.add_argument("--harness", default=None, help="harness (default: the configured one)")
     mcp_p = sub.add_parser("mcp", help="serve the MCP server (stdio, or streamable-http)")
     mcp_p.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
     sub.add_parser("board", help="serve the board only (standalone, for testing the UI)")
@@ -208,6 +360,10 @@ def main(argv: list[str] | None = None) -> int:
         "shutdown": cmd_shutdown,
         "mcp": cmd_mcp,
         "board": cmd_board,
+        "guard-check": cmd_guard_check,
+        "wake-check": cmd_wake_check,
+        "spawn": cmd_spawn,
+        "drift-check": cmd_drift_check,
         "version": cmd_version,
     }[args.command]
     return handler(args)

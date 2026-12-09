@@ -40,7 +40,7 @@ DEFAULT_PER_PAGE = 20
 MAX_PER_PAGE = 100
 
 # Terminal statuses (a migration warning only concerns incomplete tasks).
-TERMINAL_STATUSES = ("DONE", "DELIVERED", "CANCELLED")
+TERMINAL_STATUSES = ("DONE", "DELIVERED", "CANCEL")
 
 
 def _escape(value: Any) -> str:
@@ -97,7 +97,7 @@ def _migration_warning(engine: Engine) -> str:
            FROM tasks t
            JOIN (SELECT form_id, MAX(form_version) AS latest FROM forms
                  GROUP BY form_id) f ON f.form_id = t.form_id
-           WHERE t.status NOT IN ('DONE', 'DELIVERED', 'CANCELLED')
+           WHERE t.status NOT IN ('DONE', 'DELIVERED', 'CANCEL')
            AND t.form_version < f.latest"""
     )
     if not rows:

@@ -1,0 +1,1 @@
+{"hooks":{"PreToolUse":[{"hooks":[{"command":"{{HOOKS_DIR}}/domain-guard.sh","timeout":30,"type":"command"}]}]}}
