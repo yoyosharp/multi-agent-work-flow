@@ -392,6 +392,76 @@ def cmd_drift_check(args: argparse.Namespace) -> int:
     return 0 if not result["drifted"] and not result["missing"] else 1
 
 
+def cmd_backup(args: argparse.Namespace) -> int:
+    """Create the mandatory backup (DB snapshot + instruction files).
+
+    Prints the manifest JSON on stdout. Take this after `migrate` and
+    before `import-history` (decision #6: backups before migrate are
+    mandatory, not advisable).
+    """
+    from workflow_app.backup import create_backup
+
+    config = load_config()
+    engine = connect(config.db_dsn)
+    try:
+        manifest = create_backup(engine, config, Path(args.out))
+        print(json.dumps(manifest, indent=2))
+        print(f"backup: written to {args.out}", file=sys.stderr)
+        return 0
+    except (ValueError, RuntimeError) as exc:
+        print(f"backup: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        engine.close()
+
+
+def cmd_import_history(args: argparse.Namespace) -> int:
+    """Import a .history/ directory into the DB, once, for one project.
+
+    Refuses without a valid backup (--backup) or when the project was
+    already imported (one-time only). Prints the report JSON on stdout.
+    Reads the .history/ files; never writes them.
+    """
+    from workflow_app.history_import import import_history
+
+    config = load_config()
+    engine = connect(config.db_dsn)
+    try:
+        report = import_history(engine, Path(args.history), args.project_id, Path(args.backup))
+        print(json.dumps(report, indent=2, default=str))
+        print(
+            f"import-history: {report['counts']['tasks']} tasks imported, "
+            f"{len(report['skipped'])} skipped, {len(report['missing'])} missing artifacts "
+            f"(receipt {report['receipt_id']})",
+            file=sys.stderr,
+        )
+        return 0
+    except (ValueError, RuntimeError) as exc:
+        print(f"import-history: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        engine.close()
+
+
+def cmd_restore(args: argparse.Namespace) -> int:
+    """Restore the DB and the instruction files from a backup.
+
+    Refuses without --confirm (it replaces the database). After a
+    restore the import receipt is gone, so a re-import is possible.
+    """
+    from workflow_app.backup import restore_backup
+
+    config = load_config()
+    try:
+        report = restore_backup(config, Path(args.backup), confirm=args.confirm)
+        print(json.dumps(report, indent=2))
+        print(f"restore: database restored from {args.backup}", file=sys.stderr)
+        return 0
+    except (ValueError, RuntimeError) as exc:
+        print(f"restore: {exc}", file=sys.stderr)
+        return 1
+
+
 def cmd_version(_args: argparse.Namespace) -> int:
     print(f"workflow-app {__version__}")
     return 0
@@ -439,6 +509,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp_p.add_argument("--phase", required=True, help="phase to work")
     dc_p = sub.add_parser("drift-check", help="compare the installed bootstrap files against the shipped copies")
     dc_p.add_argument("--harness", default=None, help="harness (default: the configured one)")
+    bk_p = sub.add_parser("backup", help="create the mandatory backup (DB snapshot + instruction files)")
+    bk_p.add_argument("--out", required=True, help="backup directory to create")
+    ih_p = sub.add_parser("import-history", help="import a .history/ directory into the DB, once, for one project")
+    ih_p.add_argument("--history", required=True, help="the .history/ directory to read (never written)")
+    ih_p.add_argument("--project-id", required=True, help="project id to import into")
+    ih_p.add_argument("--backup", required=True, help="backup directory (must hold a valid manifest)")
+    rs_p = sub.add_parser("restore", help="restore the DB and instruction files from a backup")
+    rs_p.add_argument("--backup", required=True, help="backup directory to restore from")
+    rs_p.add_argument("--confirm", action="store_true", help="required: restore replaces the database")
     mcp_p = sub.add_parser("mcp", help="serve the MCP server (stdio, or streamable-http)")
     mcp_p.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
     sub.add_parser("board", help="serve the board only (standalone, for testing the UI)")
@@ -463,6 +542,9 @@ def main(argv: list[str] | None = None) -> int:
         "wake-check": cmd_wake_check,
         "spawn": cmd_spawn,
         "drift-check": cmd_drift_check,
+        "backup": cmd_backup,
+        "import-history": cmd_import_history,
+        "restore": cmd_restore,
         "version": cmd_version,
     }[args.command]
     return handler(args)
