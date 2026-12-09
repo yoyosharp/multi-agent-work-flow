@@ -109,6 +109,13 @@ def seed_guard_policy(engine: Engine, seeds_dir: Path) -> int:
     return count
 
 
+def seed_scenarios(engine: Engine, seeds_dir: Path) -> int:
+    """Load seeds/scenarios.json (idempotent)."""
+    from workflow_app.eval import seed_scenarios as _seed_scenarios
+
+    return _seed_scenarios(engine, seeds_dir)
+
+
 def apply_seeds(engine: Engine, seeds_dir: Path | None = None) -> dict[str, int]:
     """Apply all seed files in dependency order. Returns {kind: rows attempted}.
 
@@ -123,6 +130,7 @@ def apply_seeds(engine: Engine, seeds_dir: Path | None = None) -> dict[str, int]
         "agent_roles": seed_agent_roles(engine, seeds_dir),
         "config": seed_config(engine, seeds_dir),
         "guard_policy": seed_guard_policy(engine, seeds_dir),
+        "scenarios": seed_scenarios(engine, seeds_dir),
     }
     data = _load_json(seeds_dir / "forms.json")
     for form in data["forms"]:

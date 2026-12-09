@@ -936,7 +936,20 @@ def transition(
             f"(form {task['form_id']!r} predates decision #14)"
         )
     current_index = names.index(task["phase"]) if task["phase"] in names else -1
-    target_index = names.index(phase)
+    # A phase may occur twice in a form (test-result-review occurs after
+    # unit-test and again after manual-test, in the feature form). The
+    # target is the NEXT occurrence after the current phase; only if there
+    # is none does it fall back to the first occurrence (which is then a
+    # backward move, refused unless it is the reopen edge). Without this,
+    # the second occurrence is unreachable — names.index always resolves
+    # the first one. (Phase 8 fix, found by the scenario suite: the
+    # feature full-run scenario could not reach the second
+    # test-result-review.) The task row stores the phase name, not the
+    # occurrence, so a re-move to the same name from the second occurrence
+    # is indistinguishable from the advance to it — the gate + artifact
+    # checks still run on the leaving phase, so nothing is skipped.
+    later = [i for i, name in enumerate(names) if name == phase and i > current_index]
+    target_index = later[0] if later else names.index(phase)
     if target_index > current_index:
         pass  # forward move (a skip is allowed; the plane justifies it)
     elif target_index < current_index:

@@ -1,0 +1,524 @@
+{
+  "note": "The scenario suite (Layer 1 Q1): synthetic tasks through the transition tool before any live task runs \u2014 legal transitions allowed, illegal refused \u2014 like v6's eval. Run by `workflow-app eval` and by `migrate` after seeding (the pre-live form validation). A move: phase (target phase, null for a status-only move), to_status (for a status-only move), evidence (the CR for a reopen, the human order for a cancel), expect (allowed/refused), setup (what the runner satisfies on the LEAVING phase: full = gate + required artifacts, none, gate-only, artifacts-only).",
+  "scenarios": [
+    {
+      "description": "The feature form's full arc: intake to delivered, every move allowed. Exercises the second test-result-review (after manual-test) \u2014 the duplicate-phase case.",
+      "form_id": "feature",
+      "moves": [
+        {
+          "expect": "allowed",
+          "note": "intake -> charter",
+          "phase": "charter",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "charter -> plan",
+          "phase": "plan",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "plan -> plan-review",
+          "phase": "plan-review",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "plan-review -> human-approval",
+          "phase": "human-approval",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "human-approval -> impl",
+          "phase": "impl",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "impl -> section-3-1",
+          "phase": "section-3-1",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "section-3-1 -> fix",
+          "phase": "fix",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "fix -> unit-test",
+          "phase": "unit-test",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "unit-test -> test-result-review (first occurrence)",
+          "phase": "test-result-review",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "test-result-review -> manual-test",
+          "phase": "manual-test",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "manual-test -> test-result-review (second occurrence)",
+          "phase": "test-result-review",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "test-result-review -> final-review",
+          "phase": "final-review",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "final-review -> done",
+          "phase": "done",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "done -> delivery-approval",
+          "phase": "delivery-approval",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "delivery-approval -> delivered",
+          "phase": "delivered",
+          "setup": "full"
+        }
+      ],
+      "scenario_id": "feature-legal-full-run"
+    },
+    {
+      "description": "The bugfix form's full arc: charter to delivered, every move allowed. No plan phase, no test-result-review phase.",
+      "form_id": "bugfix",
+      "moves": [
+        {
+          "expect": "allowed",
+          "note": "charter -> impl",
+          "phase": "impl",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "impl -> section-3-1",
+          "phase": "section-3-1",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "section-3-1 -> fix",
+          "phase": "fix",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "fix -> unit-test",
+          "phase": "unit-test",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "unit-test -> manual-test",
+          "phase": "manual-test",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "manual-test -> final-review",
+          "phase": "final-review",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "final-review -> done",
+          "phase": "done",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "done -> delivery-approval",
+          "phase": "delivery-approval",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "delivery-approval -> delivered",
+          "phase": "delivered",
+          "setup": "full"
+        }
+      ],
+      "scenario_id": "bugfix-legal-full-run"
+    },
+    {
+      "description": "The snippet-review form's full arc: charter to delivered, every move allowed. Status path PLANNED -> IN_PROGRESS -> IN_REVIEW -> DONE -> DELIVERED.",
+      "form_id": "snippet-review",
+      "moves": [
+        {
+          "expect": "allowed",
+          "note": "charter -> review-pass-1",
+          "phase": "review-pass-1",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "review-pass-1 -> adjudication",
+          "phase": "adjudication",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "adjudication -> fix-handling",
+          "phase": "fix-handling",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "fix-handling -> done",
+          "phase": "done",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "done -> delivered",
+          "phase": "delivered",
+          "setup": "full"
+        }
+      ],
+      "scenario_id": "snippet-review-legal-full-run"
+    },
+    {
+      "description": "A backward move that is not the reopen edge is refused.",
+      "form_id": "feature",
+      "moves": [
+        {
+          "expect": "allowed",
+          "note": "intake -> charter",
+          "phase": "charter",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "charter -> plan",
+          "phase": "plan",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "plan -> plan-review",
+          "phase": "plan-review",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "plan-review -> human-approval",
+          "phase": "human-approval",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "human-approval -> impl",
+          "phase": "impl",
+          "setup": "full"
+        },
+        {
+          "expect": "refused",
+          "note": "impl -> charter is backward and not the reopen edge",
+          "phase": "charter",
+          "setup": "none"
+        }
+      ],
+      "scenario_id": "feature-backward-refused"
+    },
+    {
+      "description": "Leaving intake with no charter-gate decision and nothing satisfied is refused. (The feature task starts at intake, the form first phase; intake carries the charter-gate.)",
+      "form_id": "feature",
+      "moves": [
+        {
+          "expect": "refused",
+          "note": "intake -> charter with nothing satisfied",
+          "phase": "charter",
+          "setup": "none"
+        }
+      ],
+      "scenario_id": "feature-gate-unsatisfied-refused"
+    },
+    {
+      "description": "Leaving charter with the gate satisfied but the required brief-impl.md missing is refused. The task reaches charter first (intake -> charter, gate satisfied at intake; intake has no required artifact), so the second move tests charter artifact leg with the gate already satisfied.",
+      "form_id": "feature",
+      "moves": [
+        {
+          "expect": "allowed",
+          "note": "intake -> charter, gate satisfied, no required artifact at intake",
+          "phase": "charter",
+          "setup": "gate-only"
+        },
+        {
+          "expect": "refused",
+          "note": "charter -> plan, gate satisfied at intake, brief-impl.md missing",
+          "phase": "plan",
+          "setup": "none"
+        }
+      ],
+      "scenario_id": "feature-artifact-missing-refused"
+    },
+    {
+      "description": "Leaving intake with the artifacts satisfied but the charter-gate decision missing is refused. (The feature task starts at intake; intake has no required artifact, so the artifacts leg is vacuous here and the gate is what refuses.)",
+      "form_id": "feature",
+      "moves": [
+        {
+          "expect": "refused",
+          "note": "intake -> charter, artifacts satisfied, gate missing",
+          "phase": "charter",
+          "setup": "artifacts-only"
+        }
+      ],
+      "scenario_id": "feature-gate-missing-refused"
+    },
+    {
+      "description": "Reopening a DONE task needs the CR as evidence; with it, the reopen edge DONE -> IN_PROGRESS is allowed.",
+      "form_id": "feature",
+      "moves": [
+        {
+          "expect": "allowed",
+          "note": "intake -> charter",
+          "phase": "charter",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "charter -> plan",
+          "phase": "plan",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "plan -> plan-review",
+          "phase": "plan-review",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "plan-review -> human-approval",
+          "phase": "human-approval",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "human-approval -> impl",
+          "phase": "impl",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "impl -> section-3-1",
+          "phase": "section-3-1",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "section-3-1 -> fix",
+          "phase": "fix",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "fix -> unit-test",
+          "phase": "unit-test",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "unit-test -> test-result-review",
+          "phase": "test-result-review",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "test-result-review -> manual-test",
+          "phase": "manual-test",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "manual-test -> test-result-review",
+          "phase": "test-result-review",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "test-result-review -> final-review",
+          "phase": "final-review",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "final-review -> done",
+          "phase": "done",
+          "setup": "full"
+        },
+        {
+          "evidence": null,
+          "expect": "refused",
+          "note": "done -> impl without the CR is refused",
+          "phase": "impl",
+          "setup": "none"
+        },
+        {
+          "evidence": "CR-123: rework the login flow",
+          "expect": "allowed",
+          "note": "done -> impl with the CR reopens the task",
+          "phase": "impl",
+          "setup": "full"
+        }
+      ],
+      "scenario_id": "feature-reopen"
+    },
+    {
+      "description": "Cancelling needs the human order as evidence; once CANCEL, the task is terminal.",
+      "form_id": "feature",
+      "moves": [
+        {
+          "evidence": null,
+          "expect": "refused",
+          "note": "cancel without evidence is refused",
+          "phase": null,
+          "setup": "none",
+          "to_status": "CANCEL"
+        },
+        {
+          "evidence": "human order: task going wrong",
+          "expect": "allowed",
+          "note": "cancel with the human order is allowed",
+          "phase": null,
+          "setup": "none",
+          "to_status": "CANCEL"
+        },
+        {
+          "expect": "refused",
+          "note": "no transition out of CANCEL",
+          "phase": "plan",
+          "setup": "none"
+        }
+      ],
+      "scenario_id": "feature-cancel"
+    },
+    {
+      "description": "A move to a phase that is not in the form is refused.",
+      "form_id": "feature",
+      "moves": [
+        {
+          "expect": "refused",
+          "note": "intake -> deploy: deploy is not a feature phase",
+          "phase": "deploy",
+          "setup": "none"
+        }
+      ],
+      "scenario_id": "feature-unknown-phase-refused"
+    },
+    {
+      "description": "The bugfix form has no plan phase; a move to plan is refused.",
+      "form_id": "bugfix",
+      "moves": [
+        {
+          "expect": "refused",
+          "note": "charter -> plan: plan is not a bugfix phase",
+          "phase": "plan",
+          "setup": "none"
+        }
+      ],
+      "scenario_id": "bugfix-plan-refused"
+    },
+    {
+      "description": "Leaving charter with no adjudication-gate decision and no brief-review.md is refused.",
+      "form_id": "snippet-review",
+      "moves": [
+        {
+          "expect": "refused",
+          "note": "charter -> review-pass-1 with nothing satisfied",
+          "phase": "review-pass-1",
+          "setup": "none"
+        }
+      ],
+      "scenario_id": "snippet-review-gate-refused"
+    },
+    {
+      "description": "No transition is allowed from DELIVERED.",
+      "form_id": "bugfix",
+      "moves": [
+        {
+          "expect": "allowed",
+          "note": "charter -> impl",
+          "phase": "impl",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "impl -> section-3-1",
+          "phase": "section-3-1",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "section-3-1 -> fix",
+          "phase": "fix",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "fix -> unit-test",
+          "phase": "unit-test",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "unit-test -> manual-test",
+          "phase": "manual-test",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "manual-test -> final-review",
+          "phase": "final-review",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "final-review -> done",
+          "phase": "done",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "done -> delivery-approval",
+          "phase": "delivery-approval",
+          "setup": "full"
+        },
+        {
+          "expect": "allowed",
+          "note": "delivery-approval -> delivered",
+          "phase": "delivered",
+          "setup": "full"
+        },
+        {
+          "evidence": "human order",
+          "expect": "refused",
+          "note": "no transition out of DELIVERED",
+          "phase": null,
+          "setup": "none",
+          "to_status": "CANCEL"
+        }
+      ],
+      "scenario_id": "delivered-terminal-refused"
+    }
+  ]
+}

@@ -1,0 +1,298 @@
+"""Selftest — Layer 4 Q4 (selftest scope, decided at build time).
+
+The v7 equivalent of v6's selftest + eval. Scope, decided here inside the
+decided contract (selftest is the proof-it-fails discipline; a failing
+suite blocks the version transition — draft Layer 4 brief):
+
+- pytest: the full test suite (all phases), run on a SCRATCH database
+  (``workflow_selftest``), never on the live DB — the suite includes the
+  migration-chain test, which drops and re-creates the schema, so running
+  it against a live DB would destroy live state.
+- MCP contract: the tool list equals the decided list (31 tools, each with
+  an inputSchema), and the role-instruction + assembled-instruction
+  resources serve for every role (and for a task).
+- eval: the scenario suite (the pre-live form validation).
+
+``workflow-app selftest`` runs all three and exits 0 only if all pass.
+Results are recorded in the latest init receipt's ``verification`` jsonb
+(best effort — the DBML's designated place for selftest/eval results).
+
+``migrate`` (and ``init``) run only the eval after seeding — the pre-live
+form validation the design requires at migrate time. The full selftest is
+a separate operator command; making every migrate create a scratch DB and
+run the whole suite would make migration slow and fragile. A failing eval
+at migrate time blocks the version transition: migrate exits non-zero and
+does not record the version as verified — the operator restores from the
+mandatory backup (decision #6) instead of running live tasks on it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+from workflow_app.config import Config, load_config
+from workflow_app.db import connect
+from workflow_app.migrate import apply_migrations
+from workflow_app.seeds import apply_seeds
+
+# The decided MCP tool list (design §3, 31 tools). The contract check
+# asserts the server serves exactly this set — a missing or extra tool is
+# a contract break, not a silent drift.
+EXPECTED_TOOLS = [
+    "ack_decision",
+    "ask_qa",
+    "claim",
+    "closecheck",
+    "create_task",
+    "declare_role",
+    "fill_decision",
+    "get_form",
+    "get_inbox",
+    "get_notices",
+    "get_task",
+    "health_check",
+    "heartbeat",
+    "list_forms",
+    "list_tasks",
+    "liveness",
+    "load_config",
+    "log_work",
+    "metrics",
+    "prepare_delivery",
+    "ratify",
+    "record_review",
+    "register_agent",
+    "release_decision",
+    "request_review",
+    "send_inbox",
+    "spawn",
+    "status",
+    "submit_artifact",
+    "transition",
+    "update_task",
+]
+
+SCRATCH_DB = "workflow_selftest"
+
+
+def _scratch_dsn(config: Config) -> str:
+    """The DSN with the database replaced by the scratch DB."""
+    dsn = config.db_dsn
+    if "/" in dsn:
+        return dsn.rsplit("/", 1)[0] + "/" + SCRATCH_DB
+    return dsn + "/" + SCRATCH_DB
+
+
+def _create_scratch_db() -> None:
+    """Create the scratch DB (owned by the workflow role). Needs passwordless
+    sudo to the postgres superuser (the dev install has it)."""
+    subprocess.run(
+        ["sudo", "-n", "-u", "postgres", "dropdb", "--if-exists", SCRATCH_DB],
+        check=True, capture_output=True, timeout=60,
+    )
+    subprocess.run(
+        ["sudo", "-n", "-u", "postgres", "createdb", "-O", "workflow", SCRATCH_DB],
+        check=True, capture_output=True, timeout=60,
+    )
+
+
+def _drop_scratch_db() -> None:
+    subprocess.run(
+        ["sudo", "-n", "-u", "postgres", "dropdb", "--if-exists", SCRATCH_DB],
+        check=False, capture_output=True, timeout=60,
+    )
+
+
+def _parse_pytest_tail(output: str) -> dict[str, Any]:
+    passed = re.search(r"(\d+) passed", output)
+    failed = re.search(r"(\d+) failed", output)
+    skipped = re.search(r"(\d+) skipped", output)
+    return {
+        "passed": int(passed.group(1)) if passed else 0,
+        "failed": int(failed.group(1)) if failed else 0,
+        "skipped": int(skipped.group(1)) if skipped else 0,
+        "tail": output.strip().splitlines()[-5:] if output.strip() else [],
+    }
+
+
+def _run_pytest(app_dir: Path, scratch_dsn: str) -> dict[str, Any]:
+    """The full pytest suite, on the scratch DB, in a subprocess."""
+    import os
+
+    env = dict(os.environ)
+    env["WORKFLOW_DB_DSN"] = scratch_dsn
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", str(app_dir / "tests"), "-q"],
+        cwd=str(app_dir), env=env, capture_output=True, text=True, timeout=600,
+    )
+    result = _parse_pytest_tail(proc.stdout + proc.stderr)
+    result["returncode"] = proc.returncode
+    result["ok"] = proc.returncode == 0
+    return result
+
+
+async def _mcp_contract_async(config: Config) -> dict[str, Any]:
+    """The MCP contract: the decided tool list, each with an inputSchema,
+    and the role-instruction + assembled-instruction resources serving."""
+    from mcp.client import Client
+
+    from workflow_app.mcp_server import build_server
+    from workflow_app.plane import create_task
+    from workflow_app.roles import declare_role
+
+    failures: list[str] = []
+    server = build_server(config)
+    async with Client(server) as client:
+        tools = await client.list_tools()
+        names = sorted(t.name for t in tools.tools)
+        if names != EXPECTED_TOOLS:
+            failures.append(
+                f"tool list mismatch: missing {sorted(set(EXPECTED_TOOLS) - set(names))}, "
+                f"extra {sorted(set(names) - set(EXPECTED_TOOLS))}"
+            )
+        for tool in tools.tools:
+            schema = getattr(tool, "input_schema", None)
+            if not isinstance(schema, dict) or schema.get("type") != "object":
+                failures.append(f"tool {tool.name!r} has no object input_schema")
+        for role in ("plane", "worker", "helper", "scoper"):
+            res = await client.read_resource(f"workflow://instructions/{role}")
+            text = res.contents[0].text if res.contents else ""
+            if not text.strip():
+                failures.append(f"resource workflow://instructions/{role} is empty")
+            asm = await client.read_resource(f"workflow://assembled/{role}")
+            text = asm.contents[0].text if asm.contents else ""
+            if not text.strip():
+                failures.append(f"resource workflow://assembled/{role} is empty")
+        # The task-scoped assembled resource, for a real task.
+        from workflow_app.db import connect as _connect
+        from workflow_app.eval import _cleanup_task
+
+        engine = _connect(config.db_dsn)
+        task_id = "selftest-contract-task"
+        try:
+            plane = declare_role(engine, "plane", pid=999993, harness="selftest")
+            engine.execute(
+                "INSERT INTO projects (project_id, name) VALUES ('selftest', 'selftest') "
+                "ON CONFLICT (project_id) DO NOTHING"
+            )
+            create_task(engine, "bugfix", "selftest contract check", "selftest",
+                        task_id=task_id, agent_id=plane["agent_id"])
+            asm = await client.read_resource(f"workflow://assembled/worker/{task_id}")
+            text = asm.contents[0].text if asm.contents else ""
+            if not text.strip() or task_id not in text:
+                failures.append(
+                    "resource workflow://assembled/worker/<task_id> did not "
+                    "carry the task"
+                )
+        finally:
+            _cleanup_task(engine, task_id)
+            engine.close()
+    return {
+        "tools": len(names),
+        "resources_checked": 9,
+        "failures": failures,
+    }
+
+
+def _mcp_contract(config: Config) -> dict[str, Any]:
+    return asyncio.run(_mcp_contract_async(config))
+
+
+def compact_eval(result: dict[str, Any]) -> dict[str, Any]:
+    """The eval summary without the per-scenario detail (for recording in
+    an init receipt's verification jsonb)."""
+    return {
+        "scenarios": result.get("scenarios"),
+        "passed": result.get("passed"),
+        "failed": result.get("failed"),
+        "moves_checked": result.get("moves_checked"),
+        "failures": result.get("failures"),
+    }
+
+
+def _node_id(config: Config) -> str | None:
+    node_file = Path(config.run_dir) / "node_id"
+    if node_file.exists():
+        return node_file.read_text(encoding="utf-8").strip()
+    return None
+
+
+def record_verification(config: Config, kind: str, result: dict[str, Any]) -> bool:
+    """Record a selftest/eval result in the latest init receipt's
+    verification jsonb (the DBML's designated place). Best effort: returns
+    False when there is no receipt to update (e.g. selftest ran before any
+    init) instead of failing the caller."""
+    node_id = _node_id(config)
+    if node_id is None:
+        return False
+    try:
+        engine = connect(config.db_dsn)
+        try:
+            row = engine.fetchone(
+                "SELECT receipt_id FROM init_receipts WHERE node_id = %s "
+                "ORDER BY receipt_id DESC LIMIT 1",
+                (node_id,),
+            )
+            if row is None:
+                return False
+            engine.execute(
+                "UPDATE init_receipts SET verification = verification || %s::jsonb "
+                "WHERE receipt_id = %s",
+                (json.dumps({kind: result}), row["receipt_id"]),
+            )
+            return True
+        finally:
+            engine.close()
+    except Exception:
+        return False
+
+
+def run_selftest(config: Config | None = None, app_dir: Path | None = None) -> dict[str, Any]:
+    """Run the full selftest on a scratch DB. Returns the summary."""
+    from workflow_app.eval import run_eval
+
+    config = config or load_config()
+    app_dir = app_dir or Path(__file__).resolve().parent.parent.parent
+    scratch_dsn = _scratch_dsn(config)
+    summary: dict[str, Any] = {"pytest": None, "mcp_contract": None, "eval": None}
+    try:
+        _create_scratch_db()
+        engine = connect(scratch_dsn)
+        try:
+            apply_migrations(engine, app_dir / "migrations")
+            apply_seeds(engine, app_dir / "seeds")
+            summary["pytest"] = _run_pytest(app_dir, scratch_dsn)
+            summary["mcp_contract"] = _mcp_contract(Config(db_dsn=scratch_dsn))
+            summary["eval"] = run_eval(engine)
+        finally:
+            engine.close()
+    finally:
+        _drop_scratch_db()
+    overall = bool(
+        summary["pytest"]
+        and summary["pytest"].get("returncode") == 0
+        and summary["mcp_contract"]
+        and not summary["mcp_contract"].get("failures")
+        and summary["eval"]
+        and summary["eval"].get("failed", 1) == 0
+    )
+    summary["overall"] = "pass" if overall else "fail"
+    record_verification(config, "selftest", {
+        "overall": summary["overall"],
+        "pytest": summary["pytest"],
+        "mcp_contract": summary["mcp_contract"],
+        "eval": {
+            "scenarios": summary["eval"].get("scenarios"),
+            "passed": summary["eval"].get("passed"),
+            "failed": summary["eval"].get("failed"),
+            "moves_checked": summary["eval"].get("moves_checked"),
+            "failures": summary["eval"].get("failures"),
+        },
+    })
+    return summary

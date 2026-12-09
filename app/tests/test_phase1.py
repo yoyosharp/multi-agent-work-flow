@@ -216,11 +216,11 @@ def test_config_global_key_is_unique() -> None:
 
 @requires_db
 def test_migrations_roll_forward_and_back() -> None:
-    # Last: it rolls the whole chain back (0007, 0006, 0005, 0004, 0003, 0002),
+    # Last: it rolls the whole chain back (0008, 0007, 0006, 0005, 0004, 0003, 0002),
     # drops the tables, then re-applies, leaving the DB usable. (Was
     # test_migration_0002_rolls_forward_and_back, when 0002 was the only
     # migration after the scaffold. Rolling back 0002 alone would drop the
-    # tables while 0003/0004/0005/0006/0007 stayed recorded as applied — their
+    # tables while 0003/0004/0005/0006/0007/0008 stayed recorded as applied — their
     # effects would be gone without being re-applied — so the chain rolls
     # back together.)
     engine = connect(load_config().db_dsn)
@@ -229,6 +229,8 @@ def test_migrations_roll_forward_and_back() -> None:
         assert "0002_schema" in applied_migrations(engine)
         assert "0006_status_cancel" in applied_migrations(engine)
         assert "0007_guard_policy" in applied_migrations(engine)
+        assert "0008_scenarios" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0008_scenarios")
         rollback_migration(engine, MIGRATIONS_DIR, "0007_guard_policy")
         rollback_migration(engine, MIGRATIONS_DIR, "0006_status_cancel")
         rollback_migration(engine, MIGRATIONS_DIR, "0005_watcher_template")
@@ -240,6 +242,7 @@ def test_migrations_roll_forward_and_back() -> None:
         assert apply_migrations(engine, MIGRATIONS_DIR) == [
             "0002_schema", "0003_phase_status", "0004_decision_release",
             "0005_watcher_template", "0006_status_cancel", "0007_guard_policy",
+            "0008_scenarios",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)

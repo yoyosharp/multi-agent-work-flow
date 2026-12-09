@@ -336,7 +336,10 @@ def test_text_normalisation_for_json_looking_strings() -> None:
 @requires_db
 def test_board_serves_pages_and_the_submit_releases() -> None:
     engine = connect(load_config().db_dsn)
-    cfg = Config(board_port=BOARD_PORT)
+    # The board must read the DB the test is using, not the Config default
+    # (the live dev DB): on a scratch DB (the selftest run) the default
+    # points elsewhere and the board page comes up empty.
+    cfg = Config(board_port=BOARD_PORT, db_dsn=load_config().db_dsn)
     BoardHandler.config = cfg
     server = ThreadingHTTPServer(("127.0.0.1", BOARD_PORT), BoardHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)

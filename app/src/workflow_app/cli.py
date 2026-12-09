@@ -49,8 +49,12 @@ def _node_id(config) -> str:
     return node
 
 
-def _register_node(engine, config, node_id: str, harness: str, applied: list[str]) -> None:
+def _register_node(engine, config, node_id: str, harness: str, applied: list[str],
+                   eval_result: dict[str, Any] | None = None) -> None:
     """Record the init run (init receipt, keyed by node id, harness, version)."""
+    verification: dict[str, Any] = {"migrations_applied": applied}
+    if eval_result is not None:
+        verification["eval"] = eval_result
     engine.execute(
         """INSERT INTO init_receipts
            (node_id, harness, version, platform, adaptations, verification)
@@ -61,7 +65,7 @@ def _register_node(engine, config, node_id: str, harness: str, applied: list[str
             config.app_version,
             f"{platform.system()} {platform.release()}",
             json.dumps({}),
-            json.dumps({"migrations_applied": applied}),
+            json.dumps(verification),
         ),
     )
 
@@ -83,6 +87,75 @@ def _create_project(engine, project_id: str, name: str | None, repo: str | None)
     )
 
 
+def cmd_eval(_args: argparse.Namespace) -> int:
+    """Run the scenario suite (the pre-live form validation). Exits 0 only
+    if every scenario passes."""
+    from workflow_app.eval import run_eval
+
+    config = load_config()
+    engine = connect(config.db_dsn)
+    try:
+        result = run_eval(engine)
+        print(json.dumps(result, indent=2))
+        if result["failed"]:
+            print(
+                f"eval: FAILED — {result['failed']} of {result['scenarios']} scenarios failed",
+                file=sys.stderr,
+            )
+            return 1
+        # The PASS line goes to stderr so stdout stays pure JSON.
+        print(
+            f"eval: PASS — {result['passed']}/{result['scenarios']} scenarios, "
+            f"{result['moves_checked']} moves checked",
+            file=sys.stderr,
+        )
+        return 0
+    finally:
+        engine.close()
+
+
+def cmd_selftest(_args: argparse.Namespace) -> int:
+    """Run the full selftest (pytest on a scratch DB + MCP contract + eval).
+    Exits 0 only if all three pass."""
+    from workflow_app.selftest import run_selftest
+
+    result = run_selftest()
+    print(json.dumps(result, indent=2, default=str))
+    if result["overall"] != "pass":
+        print("selftest: FAILED", file=sys.stderr)
+        return 1
+    # The PASS line goes to stderr so stdout stays pure JSON.
+    print("selftest: PASS", file=sys.stderr)
+    return 0
+
+
+def _eval_or_fail(engine, config) -> dict[str, Any] | None:
+    """Run the scenario suite and report it. Returns the compact result for
+    recording, or None when the eval itself could not run."""
+    from workflow_app.eval import run_eval
+    from workflow_app.selftest import compact_eval, record_verification
+
+    try:
+        result = run_eval(engine)
+    except Exception as exc:  # noqa: BLE001 — the eval failing to run is a failure
+        print(f"eval: could not run: {exc}", file=sys.stderr)
+        return None
+    compact = compact_eval(result)
+    record_verification(config, "eval", compact)
+    if result["failed"]:
+        print(
+            f"eval: FAILED — {result['failed']} of {result['scenarios']} scenarios failed: "
+            + "; ".join(result["failures"]),
+            file=sys.stderr,
+        )
+    else:
+        print(
+            f"eval: PASS — {result['passed']}/{result['scenarios']} scenarios, "
+            f"{result['moves_checked']} moves checked"
+        )
+    return compact
+
+
 def cmd_init(args: argparse.Namespace) -> int:
     """Connect, create the schema, run migrations, register the node, seed, add the project."""
     config = load_config()
@@ -94,8 +167,19 @@ def cmd_init(args: argparse.Namespace) -> int:
             return 1
         applied = apply_migrations(engine, _migrations_dir())
         seeded = apply_seeds(engine, _seeds_dir())
+        # The pre-live form validation, before the node is adopted: a
+        # failing eval blocks the version transition (the node is not
+        # registered, so no live task runs on an unverified version).
+        eval_result = _eval_or_fail(engine, config)
+        if eval_result is None or eval_result.get("failed"):
+            print(
+                "init: the scenario suite failed — the node is NOT registered. "
+                "Fix the forms/scenarios, or restore from the backup, and re-run init.",
+                file=sys.stderr,
+            )
+            return 1
         node_id = args.node_id or _node_id(config)
-        _register_node(engine, config, node_id, args.harness, applied)
+        _register_node(engine, config, node_id, args.harness, applied, eval_result)
         if args.project_id:
             _create_project(engine, args.project_id, args.project_name, args.repo)
         print(
@@ -128,13 +212,24 @@ def cmd_seed(_args: argparse.Namespace) -> int:
 
 
 def cmd_migrate(_args: argparse.Namespace) -> int:
-    """Apply pending migrations, then re-apply the seeds (idempotent)."""
+    """Apply pending migrations, then re-apply the seeds (idempotent), then
+    run the scenario suite. A failing eval blocks the version transition:
+    migrate exits non-zero and the version is not recorded as verified —
+    restore from the mandatory backup instead of running live tasks on it."""
     config = load_config()
     engine = connect(config.db_dsn)
     try:
         applied = apply_migrations(engine, _migrations_dir())
         seeded = apply_seeds(engine, _seeds_dir())
         print(f"migrate: applied: {applied or 'none pending'}; seeded: {seeded}")
+        eval_result = _eval_or_fail(engine, config)
+        if eval_result is None or eval_result.get("failed"):
+            print(
+                "migrate: the scenario suite failed — the version is NOT verified. "
+                "Restore from the backup (decision #6) and fix the forms/scenarios.",
+                file=sys.stderr,
+            )
+            return 1
         return 0
     finally:
         engine.close()
@@ -313,7 +408,9 @@ def build_parser() -> argparse.ArgumentParser:
     init_p.add_argument("--harness", default="unknown", help="harness this node runs (claude, codex, ...)")
     init_p.add_argument("--no-bootstrap", action="store_true", help="skip installing the bootstrap files")
     sub.add_parser("seed", help="apply the seed files (idempotent)")
-    sub.add_parser("migrate", help="apply pending migrations, then re-apply the seeds")
+    sub.add_parser("migrate", help="apply pending migrations, then re-apply the seeds, then run the scenario suite")
+    sub.add_parser("eval", help="run the scenario suite (the pre-live form validation)")
+    sub.add_parser("selftest", help="run the full selftest (pytest on a scratch DB + MCP contract + eval)")
     sub.add_parser("boot", help="start the daemon")
     sub.add_parser("shutdown", help="signal the running daemon to stop")
     gc_p = sub.add_parser("guard-check", help="evaluate one tool call against the guard policy (the hook's entry)")
@@ -356,6 +453,8 @@ def main(argv: list[str] | None = None) -> int:
         "init": cmd_init,
         "seed": cmd_seed,
         "migrate": cmd_migrate,
+        "eval": cmd_eval,
+        "selftest": cmd_selftest,
         "boot": cmd_boot,
         "shutdown": cmd_shutdown,
         "mcp": cmd_mcp,
