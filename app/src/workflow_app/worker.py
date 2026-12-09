@@ -655,6 +655,17 @@ def ack_decision(
         engine.execute(
             "UPDATE inbox SET status = 'CONSUMED' WHERE inbox_id = %s", (inbox_id,)
         )
+        # The release machine, completed: a gate-decision inbox entry
+        # carries its decision_id, so acking it also consumes the decision
+        # itself (HELD -> RELEASED -> CONSUMED, Phase 5).
+        body = row.get("body") or {}
+        decision_id = body.get("decision_id") if isinstance(body, dict) else None
+        if decision_id is not None:
+            engine.execute(
+                """UPDATE decisions SET status = 'CONSUMED'
+                   WHERE decision_id = %s AND status = 'RELEASED'""",
+                (decision_id,),
+            )
         record_audit(engine, "inbox", str(inbox_id), "ack:consumed",
                      agent_id or "worker")
     updated = engine.fetchone(

@@ -66,6 +66,7 @@ from workflow_app.assembly import _effective_config
 from workflow_app.audit import record_audit
 from workflow_app.db import Engine
 from workflow_app.evidence import verify_close_evidence
+from workflow_app.human import defer_covered
 from workflow_app.roles import ROLES, RoleError, require_role
 
 # Row-kind artifacts (form artifacts[] kind "row") and the table that holds
@@ -437,9 +438,12 @@ def _required_artifacts_for_phase(
                 uncheckable.append(name)
                 continue
             if table == "decisions":
+                # A HELD decision does not satisfy the artifact — the human
+                # must release it explicitly (the release machine, Phase 5).
                 row = engine.fetchone(
                     """SELECT 1 AS ok FROM decisions WHERE task_id = %s
-                       AND (gate = 'manual-test-question' OR verdict = ANY(%s))""",
+                       AND (gate = 'manual-test-question' OR verdict = ANY(%s))
+                       AND status IN ('RELEASED', 'CONSUMED')""",
                     (task_id, ["PASS", "WAIVE"]),
                 )
             else:
@@ -634,16 +638,20 @@ def _phase_gate_check(
     gate_type = gate.get("type")
     verdicts = gate.get("verdicts") or []
     if gate_type == "human decision":
+        # Only a RELEASED / CONSUMED decision satisfies the gate — a HELD
+        # decision is filled but not yet released by the human (Phase 5:
+        # the plane reads the release state, it never interprets release).
         row = engine.fetchone(
             """SELECT 1 AS ok FROM decisions WHERE task_id = %s AND gate = %s
-               AND verdict NOT IN ('REJECT', 'FAIL')""",
+               AND verdict NOT IN ('REJECT', 'FAIL')
+               AND status IN ('RELEASED', 'CONSUMED')""",
             (task_id, gate_name),
         )
         if row is not None:
             return {"ok": True}
         return {
             "ok": False,
-            "reason": f"no decision recorded for human gate {gate_name!r}",
+            "reason": f"no RELEASED decision recorded for human gate {gate_name!r}",
         }
     if gate_type == "plane check" and "PASS" in verdicts and "FAIL" in verdicts:
         row = engine.fetchone(
@@ -1067,22 +1075,37 @@ def prepare_delivery(
         )
     verdict = engine.fetchone(
         """SELECT 1 AS ok FROM decisions WHERE task_id = %s
-           AND gate = 'human-review' AND verdict = 'PASS'""",
+           AND gate = 'human-review' AND verdict = 'PASS'
+           AND status IN ('RELEASED', 'CONSUMED')""",
         (task_id,),
     )
     deferred: list[dict[str, Any]] = []
+    covered: list[dict[str, Any]] = []
     for review in engine.fetchall(
         "SELECT review_id, findings FROM reviews WHERE task_id = %s", (task_id,)
     ):
-        for finding in review.get("findings") or []:
+        for index, finding in enumerate(review.get("findings") or []):
             if isinstance(finding, dict) and finding.get("verdict") == "DEFER":
-                deferred.append({"review_id": review["review_id"], "finding": finding})
+                finding_ref = (
+                    str(finding["finding"])
+                    if finding.get("finding") else str(index)
+                )
+                item = {"review_id": review["review_id"],
+                        "finding": finding, "finding_ref": finding_ref}
+                # Phase 5: a deferred item is covered by a RELEASED /
+                # CONSUMED waiver decision for that one finding
+                # (gate "waive:<review_id>:<finding>", verdict WAIVE).
+                if defer_covered(engine, task_id, review["review_id"], finding_ref):
+                    covered.append(item)
+                else:
+                    deferred.append(item)
     impl_shas = _commit_list(engine, task_id, "impl-commits")
     test_shas = set(_commit_list(engine, task_id, "TEST_-commits"))
     cherry_pick = [sha for sha in impl_shas if sha not in test_shas]
     preflight = {
         "human_review_pass": verdict is not None,
         "deferred_items": deferred,
+        "deferred_waived": covered,
         "deferred_covered": not deferred,
         "impl_commits_recorded": len(impl_shas),
         "ok": verdict is not None and not deferred and bool(impl_shas),

@@ -80,12 +80,13 @@ def _role(engine, role: str, pid: int, task_id: str | None = None) -> str:
 
 
 def _decide(engine, task_id: str, gate: str, verdict: str) -> None:
-    """A human-gate decision, as fill_decision (Phase 5) will record it."""
-    engine.execute(
-        """INSERT INTO decisions (task_id, gate, verdict, decided_by)
-           VALUES (%s, %s, %s, 'human')""",
-        (task_id, gate, verdict),
-    )
+    """A human-gate decision, via the production path (Phase 5):
+    fill_decision + release_decision — the decision is RELEASED, so the
+    gate check accepts it."""
+    from workflow_app.human import fill_decision, release_decision
+
+    filled = fill_decision(engine, task_id, gate, verdict, decided_by="human")
+    release_decision(engine, filled["decision_id"])
 
 
 def _evidence(command: str, files: list[str], excerpt_path: str | None = None,

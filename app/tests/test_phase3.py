@@ -407,11 +407,11 @@ def test_transition_moves_phase_and_derives_status():
             """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref)
                VALUES (%s, 'brief-impl.md', 'charter', 'document', true, '')""",
             ("test-phase3-trans",))
-        with pytest.raises(ValueError, match="no decision recorded for human gate"):
+        with pytest.raises(ValueError, match="no RELEASED decision recorded for human gate"):
             transition(engine, "test-phase3-trans", "impl")
         engine.execute(
-            """INSERT INTO decisions (task_id, gate, verdict, decided_by)
-               VALUES (%s, 'charter-gate', 'proceed', 'human')""",
+            """INSERT INTO decisions (task_id, gate, verdict, decided_by, status)
+               VALUES (%s, 'charter-gate', 'proceed', 'human', 'RELEASED')""",
             ("test-phase3-trans",))
         moved = transition(engine, "test-phase3-trans", "impl")
         assert moved["phase"] == "impl" and moved["status"] == "IN_PROGRESS"
@@ -458,8 +458,8 @@ def test_transition_reopen_edge_needs_a_cr():
                VALUES (%s, 'manual-testing.md', 'done', 'document', true, '')""",
             ("test-phase3-reopen",))
         engine.execute(
-            """INSERT INTO decisions (task_id, gate, verdict, decided_by)
-               VALUES (%s, 'human-review', 'PASS', 'human')""",
+            """INSERT INTO decisions (task_id, gate, verdict, decided_by, status)
+               VALUES (%s, 'human-review', 'PASS', 'human', 'RELEASED')""",
             ("test-phase3-reopen",))
         with pytest.raises(ValueError, match="reopening a DONE task needs evidence"):
             transition(engine, "test-phase3-reopen", "impl")
@@ -534,8 +534,8 @@ def test_prepare_delivery_preflight_and_cherry_pick_list():
         with pytest.raises(ValueError, match="no human-review PASS"):
             prepare_delivery(engine, "test-phase3-deliver")
         engine.execute(
-            """INSERT INTO decisions (task_id, gate, verdict, decided_by)
-               VALUES (%s, 'human-review', 'PASS', 'human')""",
+            """INSERT INTO decisions (task_id, gate, verdict, decided_by, status)
+               VALUES (%s, 'human-review', 'PASS', 'human', 'RELEASED')""",
             ("test-phase3-deliver",))
         # No impl commits recorded yet -> pre-flight fails.
         with pytest.raises(ValueError, match="no impl commits recorded"):

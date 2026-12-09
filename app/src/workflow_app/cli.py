@@ -154,6 +154,15 @@ def cmd_shutdown(_args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_board(_args: argparse.Namespace) -> int:
+    """Serve the board only (standalone, for testing the UI)."""
+    from workflow_app.board import serve_board
+
+    print(f"board: serving on 127.0.0.1:{load_config().board_port} (Ctrl-C to stop)")
+    serve_board()
+    return 0
+
+
 def cmd_mcp(args: argparse.Namespace) -> int:
     """Serve the MCP server (stdio by default — the harness spawns it per session)."""
     if args.transport == "stdio":
@@ -183,6 +192,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("shutdown", help="signal the running daemon to stop")
     mcp_p = sub.add_parser("mcp", help="serve the MCP server (stdio, or streamable-http)")
     mcp_p.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
+    sub.add_parser("board", help="serve the board only (standalone, for testing the UI)")
     sub.add_parser("version", help="print the version")
     return parser
 
@@ -197,6 +207,7 @@ def main(argv: list[str] | None = None) -> int:
         "boot": cmd_boot,
         "shutdown": cmd_shutdown,
         "mcp": cmd_mcp,
+        "board": cmd_board,
         "version": cmd_version,
     }[args.command]
     return handler(args)

@@ -1,0 +1,380 @@
+"""Human / UI tools — the human decides, the app enforces the release machine.
+
+Design (§5.4, feature 14): the release machine is a state machine in the
+app: fill_decision (HELD) -> human action in the UI (RELEASED, with expiry
++ re-check before execution) -> worker ack (CONSUMED). The plane never
+interprets release — it reads the state. v7 rule (user, 2026-12-07): the
+app acts only on an explicit UI Submit or explicit human confirmation; no
+inferred release from a natural confirm.
+
+The board's gate form Submit is fill+release in one step (fill_decision
+with release=True, one transaction). A decision filled without release
+stays HELD until the human releases it explicitly (release_decision).
+A HELD decision does not satisfy a gate — transition's gate check and
+prepare_delivery's pre-flight only accept RELEASED / CONSUMED decisions
+(the tightening lives in plane.py; this module is the write side).
+
+Role enforcement: fill_decision / release_decision are plane-only on the
+MCP side. The human acts through the board, which calls these functions
+as an unregistered caller — and an unregistered caller counts as the plane
+(roles.require_role). A worker may never fill or release a human gate
+decision (it would pass its own gate).
+
+Waiver convention (implementation choice inside the decided contract):
+a deferred review finding is waived individually by a decision whose gate
+is "waive:<review_id>:<finding>" and whose verdict is WAIVE, where
+<finding> is the finding's "finding" value (e.g. "F1") or its index in the
+findings list. prepare_delivery treats such a RELEASED / CONSUMED decision
+as covering that one finding (design: "deferred items individually
+waived/covered"). The gate is not in any form's gates[] — it is the
+waiver's own address, validated against the review row, not the form.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Any
+
+from workflow_app.audit import record_audit
+from workflow_app.db import Engine
+from workflow_app.roles import require_role
+
+# Release states (design §5.4).
+DECISION_STATUSES = ("HELD", "RELEASED", "CONSUMED")
+
+# Gate names that are not in any form's gates[] but are real gates: the
+# transition table's human-order gate (cancel is human-ordered).
+NON_FORM_GATES = ("human-order",)
+
+# A waiver decision's gate: "waive:<review_id>:<finding>".
+WAIVE_GATE_PREFIX = "waive:"
+
+
+def _serialise(row: dict[str, Any]) -> dict[str, Any]:
+    """Make a DB row JSON-serializable (datetimes -> ISO strings)."""
+    out: dict[str, Any] = {}
+    for key, value in row.items():
+        if isinstance(value, datetime):
+            out[key] = value.isoformat()
+        else:
+            out[key] = value
+    return out
+
+
+def _task_or_raise(engine: Engine, task_id: str) -> dict[str, Any]:
+    task = engine.fetchone(
+        """SELECT task_id, project_id, form_id, form_version, status, phase, goal
+           FROM tasks WHERE task_id = %s""",
+        (task_id,),
+    )
+    if task is None:
+        raise ValueError(f"no such task: {task_id!r}")
+    return task
+
+
+def _recorded_form(engine: Engine, task: dict[str, Any]) -> dict[str, Any]:
+    """The task's recorded form version — never the registry's latest."""
+    row = engine.fetchone(
+        """SELECT form_id, form_version, phases, gates, artifacts
+           FROM forms WHERE form_id = %s AND form_version = %s""",
+        (task["form_id"], task["form_version"]),
+    )
+    if row is None:
+        raise ValueError(
+            f"no such form: {task['form_id']!r} (version {task['form_version']})"
+        )
+    return row
+
+
+def _parse_waive_gate(gate: str) -> tuple[int, str] | None:
+    """Parse "waive:<review_id>:<finding>" into (review_id, finding), or None."""
+    if not gate.startswith(WAIVE_GATE_PREFIX):
+        return None
+    rest = gate[len(WAIVE_GATE_PREFIX):]
+    review_id, sep, finding = rest.partition(":")
+    if not sep or not finding:
+        return None
+    try:
+        return int(review_id), finding
+    except ValueError:
+        return None
+
+
+def _finding_ref(finding: Any, index: int) -> str:
+    """A finding's reference: its "finding" value (e.g. "F1"), else its index."""
+    if isinstance(finding, dict) and finding.get("finding"):
+        return str(finding["finding"])
+    return str(index)
+
+
+def _waiver_finding(engine: Engine, task_id: str, gate: str) -> dict[str, Any]:
+    """Validate a waiver gate against the review row; return the finding.
+
+    The gate must name a review of this task and a finding in it whose
+    verdict is DEFER — a waiver only covers a deferred finding.
+    """
+    parsed = _parse_waive_gate(gate)
+    if parsed is None:
+        raise ValueError(
+            f"gate {gate!r} is not a waiver gate (expected 'waive:<review_id>:<finding>')"
+        )
+    review_id, finding_ref = parsed
+    review = engine.fetchone(
+        """SELECT review_id, task_id, findings FROM reviews WHERE review_id = %s""",
+        (review_id,),
+    )
+    if review is None:
+        raise ValueError(f"no such review slot: {review_id}")
+    if review["task_id"] != task_id:
+        raise ValueError(
+            f"review {review_id} belongs to task {review['task_id']!r}, "
+            f"not {task_id!r}"
+        )
+    for index, finding in enumerate(review.get("findings") or []):
+        if isinstance(finding, dict) and finding.get("verdict") == "DEFER":
+            if _finding_ref(finding, index) == finding_ref:
+                return {"review_id": review_id, "finding_ref": finding_ref,
+                        "finding": finding}
+    raise ValueError(
+        f"no DEFER finding {finding_ref!r} in review {review_id}"
+    )
+
+
+def defer_covered(engine: Engine, task_id: str, review_id: int, finding_ref: str) -> bool:
+    """A deferred finding is covered by a RELEASED / CONSUMED waiver decision.
+
+    Read by prepare_delivery (plane.py). A HELD waiver does not cover —
+    the human must release it explicitly.
+    """
+    row = engine.fetchone(
+        """SELECT 1 AS ok FROM decisions WHERE task_id = %s AND gate = %s
+           AND verdict = 'WAIVE' AND status IN ('RELEASED', 'CONSUMED')""",
+        (task_id, f"{WAIVE_GATE_PREFIX}{review_id}:{finding_ref}"),
+    )
+    return row is not None
+
+
+def _validate_gate_and_verdict(
+    engine: Engine, task: dict[str, Any], gate: str, verdict: str
+) -> None:
+    """The gate must be a gate the task's form declares (with a verdict it
+    declares), a waiver gate naming a DEFER finding, or "human-order"."""
+    if not (gate or "").strip():
+        raise ValueError("fill_decision needs a gate")
+    if not (verdict or "").strip():
+        raise ValueError("fill_decision needs a verdict")
+    if gate.startswith(WAIVE_GATE_PREFIX):
+        if verdict != "WAIVE":
+            raise ValueError(
+                f"a waiver decision's verdict must be WAIVE, not {verdict!r}"
+            )
+        _waiver_finding(engine, task["task_id"], gate)
+        return
+    if gate in NON_FORM_GATES:
+        return
+    form = _recorded_form(engine, task)
+    declared = next(
+        (item for item in form.get("gates") or [] if item.get("gate") == gate),
+        None,
+    )
+    if declared is None:
+        raise ValueError(
+            f"gate {gate!r} is not declared in form {task['form_id']!r}'s "
+            "gates[] (and is not a waiver gate or 'human-order')"
+        )
+    verdicts = declared.get("verdicts") or []
+    if verdicts and verdict not in verdicts:
+        raise ValueError(
+            f"gate {gate!r} declares verdicts {verdicts}, not {verdict!r}"
+        )
+
+
+def _parse_expires_at(expires_at: str | None) -> datetime | None:
+    """An ISO timestamp, or None. A past expiry is refused by release, not here."""
+    if expires_at is None or not str(expires_at).strip():
+        return None
+    text = str(expires_at).strip()
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        raise ValueError(
+            f"expires_at must be an ISO timestamp, got {expires_at!r}"
+        ) from None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _linked_inbox(engine: Engine, decision_id: int) -> dict[str, Any] | None:
+    """The inbox entry fill_decision created for this decision, if any."""
+    return engine.fetchone(
+        """SELECT inbox_id, status FROM inbox
+           WHERE body->>'decision_id' = %s
+           ORDER BY inbox_id DESC LIMIT 1""",
+        (str(decision_id),),
+    )
+
+
+def _release_row(
+    engine: Engine, decision: dict[str, Any], agent_id: str | None
+) -> dict[str, Any]:
+    """Flip a HELD decision (and its linked inbox entry) to RELEASED.
+
+    Expiry + re-check before execution: an expired decision is refused;
+    a task in a terminal status is refused; a decision superseded by a
+    newer decision for the same task + gate is refused. Caller holds the
+    transaction.
+    """
+    decision_id = decision["decision_id"]
+    if decision["status"] != "HELD":
+        raise ValueError(
+            f"decision {decision_id} is {decision['status']!r}, not HELD — "
+            "only a HELD decision can be released"
+        )
+    expires_at = decision.get("expires_at")
+    if expires_at is not None:
+        now = datetime.now(timezone.utc)
+        moment = expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=timezone.utc)
+        if moment < now:
+            raise ValueError(
+                f"decision {decision_id} expired at {expires_at.isoformat()} — "
+                "a stale approval cannot be released; fill a fresh decision"
+            )
+    task = _task_or_raise(engine, decision["task_id"])
+    if task["status"] in ("CANCELLED", "DELIVERED"):
+        raise ValueError(
+            f"task {decision['task_id']!r} is {task['status']!r} (terminal); "
+            "its decisions are no longer releasable"
+        )
+    newer = engine.fetchone(
+        """SELECT decision_id FROM decisions
+           WHERE task_id = %s AND gate = %s AND decision_id > %s
+           ORDER BY decision_id DESC LIMIT 1""",
+        (decision["task_id"], decision["gate"], decision_id),
+    )
+    if newer is not None:
+        raise ValueError(
+            f"decision {decision_id} is superseded by decision "
+            f"{newer['decision_id']} for the same task + gate — release the "
+            "newer one instead"
+        )
+    engine.execute(
+        "UPDATE decisions SET status = 'RELEASED' WHERE decision_id = %s",
+        (decision_id,),
+    )
+    linked = _linked_inbox(engine, decision_id)
+    if linked is not None and linked["status"] == "HELD":
+        engine.execute(
+            "UPDATE inbox SET status = 'RELEASED' WHERE inbox_id = %s",
+            (linked["inbox_id"],),
+        )
+    record_audit(engine, "decision", str(decision_id), "decision:release",
+                 agent_id or "human")
+    row = engine.fetchone(
+        """SELECT decision_id, task_id, gate, verdict, decided_by, status,
+                  expires_at, created_at FROM decisions WHERE decision_id = %s""",
+        (decision_id,),
+    )
+    assert row is not None
+    return _serialise(row)
+
+
+# ---------------------------------------------------------------------------
+# fill_decision / release_decision
+# ---------------------------------------------------------------------------
+
+
+def fill_decision(
+    engine: Engine,
+    task_id: str,
+    gate: str,
+    verdict: str,
+    decided_by: str | None = None,
+    expires_at: str | None = None,
+    release: bool = False,
+    agent_id: str | None = None,
+) -> dict[str, Any]:
+    """Fill a human gate decision (plane-only on the MCP side).
+
+    The decision is recorded HELD, and the worker is notified with a HELD
+    inbox entry (message_type "gate_decision") — the worker reads it only
+    once it is RELEASED (ack_decision refuses a HELD entry). With
+    release=True the decision is filled AND released in one transaction:
+    the board's gate form Submit (fill+release in one step, on explicit
+    Submit only — no autosave, no inferred release).
+    """
+    require_role(engine, agent_id, "plane")
+    task = _task_or_raise(engine, task_id)
+    _validate_gate_and_verdict(engine, task, gate, verdict)
+    expiry = _parse_expires_at(expires_at)
+    with engine.transaction():
+        row = engine.fetchone(
+            """INSERT INTO decisions (task_id, gate, verdict, decided_by, expires_at, status)
+               VALUES (%s, %s, %s, %s, %s, 'HELD')
+               RETURNING decision_id, task_id, gate, verdict, decided_by, status,
+                         expires_at, created_at""",
+            (task_id, gate, verdict, decided_by or "human", expiry),
+        )
+        assert row is not None
+        engine.execute(
+            """INSERT INTO inbox (task_id, sender, recipient_role, message_type, body, status)
+               VALUES (%s, %s, 'worker', 'gate_decision', %s::jsonb, 'HELD')""",
+            (task_id, decided_by or "human",
+             json.dumps({"decision_id": row["decision_id"], "gate": gate,
+                         "verdict": verdict})),
+        )
+        record_audit(engine, "decision", str(row["decision_id"]), "decision:fill",
+                     agent_id or "human")
+        if release:
+            # The raw row (datetimes as datetimes) — _release_row reads
+            # expires_at.tzinfo and returns the serialised row itself.
+            return _release_row(engine, row, agent_id)
+    return _serialise(row)
+
+
+def release_decision(
+    engine: Engine, decision_id: int, agent_id: str | None = None
+) -> dict[str, Any]:
+    """Release a HELD decision (plane-only on the MCP side).
+
+    The human's explicit action in the UI. Expiry + re-check before
+    execution: an expired decision, a decision for a terminal task, or a
+    decision superseded by a newer one for the same task + gate is refused.
+    The decision and its linked inbox entry both become RELEASED, so the
+    worker can read and ack it (CONSUMED via ack_decision).
+    """
+    require_role(engine, agent_id, "plane")
+    decision = engine.fetchone(
+        """SELECT decision_id, task_id, gate, verdict, decided_by, status,
+                  expires_at, created_at FROM decisions WHERE decision_id = %s""",
+        (decision_id,),
+    )
+    if decision is None:
+        raise ValueError(f"no such decision: {decision_id}")
+    with engine.transaction():
+        return _release_row(engine, decision, agent_id)
+
+
+def pending_gates(
+    engine: Engine,
+    task_id: str | None = None,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """The gates waiting for a human decision: HELD decisions with context.
+
+    The board's pending-gates view (use case 4). Each row carries the
+    task, the gate, the verdict filled, who filled it, and when it expires.
+    """
+    rows = engine.fetchall(
+        """SELECT d.decision_id, d.task_id, d.gate, d.verdict, d.decided_by,
+                  d.status, d.expires_at, d.created_at, t.status AS task_status,
+                  t.phase AS task_phase, t.goal AS task_goal, t.form_id
+           FROM decisions d JOIN tasks t ON t.task_id = d.task_id
+           WHERE d.status = 'HELD'
+           """ + ("AND d.task_id = %s " if task_id is not None else "") + """
+           ORDER BY d.created_at ASC
+           LIMIT %s""",
+        ([task_id] if task_id is not None else []) + [limit or 50],
+    )
+    return [_serialise(row) for row in rows]

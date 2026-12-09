@@ -51,15 +51,18 @@ class Daemon:
         return applied
 
     def run(self) -> None:
-        """Serve MCP over streamable HTTP, then wait until stopped.
+        """Serve MCP over streamable HTTP and the board, then wait until stopped.
 
-        The MCP server runs in a daemon thread (it blocks inside anyio); the
-        process exits when the stop event is set and run() returns.
+        The MCP server and the board each run in a daemon thread (they block
+        inside anyio / serve_forever); the process exits when the stop event
+        is set and run() returns.
         """
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: self._stop.set())
         mcp_thread = threading.Thread(target=self._serve_mcp, name="mcp-server", daemon=True)
         mcp_thread.start()
+        board_thread = threading.Thread(target=self._serve_board, name="board", daemon=True)
+        board_thread.start()
         while not self._stop.wait(timeout=1.0):
             time.sleep(0.01)
 
@@ -67,6 +70,11 @@ class Daemon:
         from workflow_app.mcp_server import serve_http
 
         serve_http(self.config)
+
+    def _serve_board(self) -> None:
+        from workflow_app.board import serve_board
+
+        serve_board(self.config)
 
     def stop(self) -> None:
         """Stop cleanly: close the DB, remove the pidfile."""

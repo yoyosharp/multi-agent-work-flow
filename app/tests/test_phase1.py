@@ -214,16 +214,27 @@ def test_config_global_key_is_unique() -> None:
 
 
 @requires_db
-def test_migration_0002_rolls_forward_and_back() -> None:
-    # Last: it drops the tables, then re-applies, leaving the DB usable.
+def test_migrations_roll_forward_and_back() -> None:
+    # Last: it rolls the whole chain back (0004, 0003, 0002), drops the
+    # tables, then re-applies, leaving the DB usable. (Was
+    # test_migration_0002_rolls_forward_and_back, when 0002 was the only
+    # migration after the scaffold. Rolling back 0002 alone would drop the
+    # tables while 0003/0004 stayed recorded as applied — their effects
+    # would be gone without being re-applied — so the chain rolls back
+    # together.)
     engine = connect(load_config().db_dsn)
     try:
         apply_migrations(engine, MIGRATIONS_DIR)
         assert "0002_schema" in applied_migrations(engine)
+        assert "0004_decision_release" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0004_decision_release")
+        rollback_migration(engine, MIGRATIONS_DIR, "0003_phase_status")
         rollback_migration(engine, MIGRATIONS_DIR, "0002_schema")
         assert "0002_schema" not in applied_migrations(engine)
         assert EXPECTED_TABLES.isdisjoint(_tables(engine))
-        assert apply_migrations(engine, MIGRATIONS_DIR) == ["0002_schema"]
+        assert apply_migrations(engine, MIGRATIONS_DIR) == [
+            "0002_schema", "0003_phase_status", "0004_decision_release",
+        ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)
     finally:

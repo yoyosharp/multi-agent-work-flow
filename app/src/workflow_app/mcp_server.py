@@ -95,6 +95,12 @@ from workflow_app.worker import (
 )
 from workflow_app.roles import declare_role as _declare_role
 from workflow_app.roles import register_agent as _register_agent
+from workflow_app.human import (
+    fill_decision as _fill_decision,
+)
+from workflow_app.human import (
+    release_decision as _release_decision,
+)
 from workflow_app.tools import (
     get_form as _get_form,
 )
@@ -113,6 +119,22 @@ from workflow_app.tools import (
 from workflow_app.tools import (
     list_tasks as _list_tasks,
 )
+
+
+def _text(value: str | list[str] | dict[str, Any] | None) -> str | None:
+    """Normalise a free-text param the MCP SDK may have pre-parsed.
+
+    The server's pre_parse_json coerces a JSON-looking string into a
+    list/dict for any field whose annotation is not exactly `str`, so a
+    JSON-looking value arrives as a list/dict — normalise it back to the
+    JSON string the tool takes (the submit_artifact content_ref fix,
+    Phase 4). Applies to every Optional[str] free-text param (transition
+    evidence, claim reason, update_task goal, request_review reviewer,
+    fill_decision decided_by / expires_at).
+    """
+    if value is None or isinstance(value, str):
+        return value
+    return json.dumps(value)
 
 
 @contextmanager
@@ -262,12 +284,12 @@ def build_server(config: Config | None = None) -> MCPServer:
     @server.tool()
     def update_task(
         task_id: str,
-        goal: str | None = None,
+        goal: str | list[str] | dict[str, Any] | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Plane-only update of a task row (goal only; status/phase go through transition)."""
         with _engine(cfg) as engine:
-            return _update_task(engine, task_id, goal, agent_id)
+            return _update_task(engine, task_id, _text(goal), agent_id)
 
     @server.tool()
     def load_config(
@@ -314,24 +336,24 @@ def build_server(config: Config | None = None) -> MCPServer:
     def transition(
         task_id: str,
         phase: str | None = None,
-        evidence: str | None = None,
+        evidence: str | list[str] | dict[str, Any] | None = None,
         to_status: str | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Move a task to its next phase (plane-only). The status is set to the target phase's declared status (decision #14); to_status alone cancels the task."""
         with _engine(cfg) as engine:
-            return _transition(engine, task_id, phase, evidence, to_status, agent_id)
+            return _transition(engine, task_id, phase, _text(evidence), to_status, agent_id)
 
     @server.tool()
     def request_review(
         task_id: str,
         phase: str,
-        reviewer: str | None = None,
+        reviewer: str | list[str] | dict[str, Any] | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Reserve a review slot and notify the reviewer (plane-only)."""
         with _engine(cfg) as engine:
-            return _request_review(engine, task_id, phase, reviewer, agent_id)
+            return _request_review(engine, task_id, phase, _text(reviewer), agent_id)
 
     @server.tool()
     def prepare_delivery(
@@ -342,18 +364,45 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _prepare_delivery(engine, task_id, agent_id)
 
+    # -- Human / UI tools (Phase 5) -----------------------------------------
+    @server.tool()
+    def fill_decision(
+        task_id: str,
+        gate: str,
+        verdict: str,
+        decided_by: str | list[str] | dict[str, Any] | None = None,
+        expires_at: str | list[str] | dict[str, Any] | None = None,
+        release: bool = False,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Fill a human gate decision (plane-only on the MCP side; the board calls it as an unregistered caller). The decision starts HELD; with release=True it is filled AND released in one step (the board's Submit)."""
+        with _engine(cfg) as engine:
+            return _fill_decision(engine, task_id, gate, verdict,
+                                  decided_by=_text(decided_by),
+                                  expires_at=_text(expires_at),
+                                  release=release, agent_id=agent_id)
+
+    @server.tool()
+    def release_decision(
+        decision_id: int,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Release a HELD decision (plane-only on the MCP side). Expiry + re-check before execution; the decision and its linked inbox entry both become RELEASED."""
+        with _engine(cfg) as engine:
+            return _release_decision(engine, decision_id, agent_id)
+
     # -- Worker tools (Phase 4) ---------------------------------------------
     @server.tool()
     def claim(
         task_id: str,
         phase: str,
         resource_tokens: list[str] | None = None,
-        reason: str | None = None,
+        reason: str | list[str] | dict[str, Any] | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Claim one phase of one task (worker-only). The DECLARE: granted atomically (DECLARED) or DENIED with a reason."""
         with _engine(cfg) as engine:
-            return _claim(engine, task_id, phase, resource_tokens, reason, agent_id)
+            return _claim(engine, task_id, phase, resource_tokens, _text(reason), agent_id)
 
     @server.tool()
     def submit_artifact(
