@@ -7,4 +7,4 @@ decides; the tool executes and reports back.
 Design: ~/workspace/v7-design.md. Build plan: ~/workspace/v7-build-plan.md.
 """
 
-__version__ = "7.0.0a0"
+__version__ = "7.0.1"

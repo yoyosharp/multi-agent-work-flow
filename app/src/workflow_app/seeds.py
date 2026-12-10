@@ -1,6 +1,6 @@
-"""Seed applier — loads the seed data at init (and re-applies it on upgrade).
+"""Seed applier — loads the seed data at install (and re-applies it on upgrade).
 
-Design (§2.1): the init function connects, creates the schema, runs
+Design (§2.1): the install command connects, creates the schema, runs
 migrations, registers the node, and seeds (form registry, etc.). Seeds are
 idempotent: re-applying them changes nothing (INSERT ... ON CONFLICT DO
 NOTHING), so a live-tuned value is never overwritten by a re-seed.

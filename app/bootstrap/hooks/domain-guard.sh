@@ -2,8 +2,8 @@
 # domain-guard.sh — PreToolUse hook for the v7 workflow app (Claude).
 #
 # Contract: Claude Code runs this before every matched tool call
-# (matcher: Edit|Write|Read|Bash, wired in .claude/settings.json by
-# `workflow-app init`). Input: PreToolUse JSON on stdin (tool_name,
+# (matcher: Edit|Write|Read|Bash, wired in the project's
+# .claude/settings.json by the board settings install). Input: PreToolUse JSON on stdin (tool_name,
 # tool_input.file_path / tool_input.command, cwd). Output: exit 0 = allow,
 # exit 2 = block (reason on stderr — the agent sees it and must not retry).
 #

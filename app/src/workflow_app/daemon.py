@@ -22,7 +22,7 @@ from pathlib import Path
 
 from workflow_app.config import Config, load_config
 from workflow_app.db import Engine, connect
-from workflow_app.migrate import apply_migrations
+from workflow_app.update import apply_migrations
 
 DEFAULT_MIGRATIONS_DIR = Path(__file__).resolve().parent.parent.parent / "migrations"
 
@@ -101,6 +101,28 @@ class Daemon:
         if self._pidfile is not None and self._pidfile.exists():
             self._pidfile.unlink()
             self._pidfile = None
+
+
+def is_daemon_running(config: Config | None = None) -> bool:
+    """True when the daemon is running: the pidfile exists and its pid is
+    alive. A stale pidfile (a dead pid) means the daemon is not running.
+    Used by `migrate`'s fail-fast tree (the app must be stopped for the
+    quiet migration window)."""
+    cfg = config or load_config()
+    pidfile = Path(cfg.run_dir) / "daemon.pid"
+    if not pidfile.exists():
+        return False
+    try:
+        pid = int(pidfile.read_text(encoding="utf-8").strip())
+    except ValueError:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # the pid exists but is not ours — treat as running
+    return True
 
 
 def shutdown_daemon(config: Config | None = None) -> bool:

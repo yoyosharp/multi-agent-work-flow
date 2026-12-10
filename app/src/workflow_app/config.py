@@ -1,8 +1,11 @@
 """Configuration for the v7 workflow app.
 
-Loaded from the environment, with defaults for a local dev install. Nothing
-here is a secret: the DB DSN comes from WORKFLOW_DB_DSN (or the individual
-WORKFLOW_DB_* parts) and must never be committed to the repo.
+Loaded from a `.env` file in the app folder, then the environment — an
+environment variable set in the shell wins over the same key in `.env`.
+Nothing here is a secret to the app, but the DSN is one: the `.env` file
+holds the DB credentials, so it is gitignored and must never be committed
+to the repo. Only `WORKFLOW_*` keys are read from `.env`.
+`WORKFLOW_DOTENV_PATH` overrides the `.env` location (tests use it).
 
 Ladder constants are the v6 values (core-spec): HOT 3 / WATCH 10 / IDLE_CAP 30
 minutes, BACKOFF_AFTER 3, STALE_AFTER 30, CHALLENGE_WINDOW 20, LOCK_STALE 3600s.
@@ -13,8 +16,100 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
 from workflow_app import __version__
+
+# Ladder / liveness constants (v6 values, carried over).
+HOT = 3
+WATCH = 10
+IDLE_CAP_MINUTES = 30
+BACKOFF_AFTER = 3
+STALE_AFTER = 30
+CHALLENGE_WINDOW = 20
+LOCK_STALE_SECONDS = 3600
+
+# The .env file lives next to the package (the app folder: the directory
+# holding pyproject.toml). It is read once, at load_config() time.
+DOTENV_PATH = Path(__file__).resolve().parent.parent.parent / ".env"
+
+
+def _parse_dotenv(path: Path) -> dict[str, str]:
+    """Parse a minimal .env file: KEY=VALUE lines, # comments, optional
+    `export ` prefix, single/double quotes stripped. No variable
+    expansion, no inline comments — keep it predictable. Returns {} when
+    the file is absent."""
+    values: dict[str, str] = {}
+    if not path.is_file():
+        return values
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        if key:
+            values[key] = value
+    return values
+
+
+def load_dotenv(path: Path = DOTENV_PATH) -> dict[str, str]:
+    """Load WORKFLOW_* keys from the .env file into the process
+    environment — only keys not already set (the shell wins). Returns the
+    keys it set, so callers/tests can see what came from the file."""
+    applied: dict[str, str] = {}
+    for key, value in _parse_dotenv(path).items():
+        if not key.startswith("WORKFLOW_"):
+            continue
+        if key not in os.environ:
+            os.environ[key] = value
+            applied[key] = value
+    return applied
+
+
+def _dotenv_path() -> Path:
+    """The .env file to read/write: WORKFLOW_DOTENV_PATH overrides the
+    app-folder default (tests use it to avoid touching the real file)."""
+    return Path(os.environ.get("WORKFLOW_DOTENV_PATH", str(DOTENV_PATH)))
+
+
+def write_dotenv_values(path: Path, values: dict[str, str]) -> list[str]:
+    """Write KEY=VALUE pairs into the .env file (creating it if absent):
+    a line for an existing key is replaced in place, a new key is
+    appended; every other line (comments, other keys) is kept verbatim.
+    Only WORKFLOW_* keys are written — anything else raises ValueError.
+    Returns the keys written."""
+    for key in values:
+        if not key.startswith("WORKFLOW_"):
+            raise ValueError(f"only WORKFLOW_* keys go in the .env file: {key!r}")
+    lines: list[str] = []
+    if path.is_file():
+        lines = path.read_text(encoding="utf-8").splitlines()
+    remaining = dict(values)
+    out: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        key = None
+        if stripped and not stripped.startswith("#"):
+            body = stripped[len("export "):].strip() if stripped.startswith("export ") else stripped
+            if "=" in body:
+                key = body.split("=", 1)[0].strip()
+        if key in remaining:
+            out.append(f"{key}={remaining.pop(key)}")
+        else:
+            out.append(line)
+    for key, value in remaining.items():
+        out.append(f"{key}={value}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(out) + "\n", encoding="utf-8")
+    return list(values)
 
 # Ladder / liveness constants (v6 values, carried over).
 HOT = 3
@@ -33,7 +128,8 @@ class Config:
     app_version: str = __version__
     # DB connection. Default is a local Postgres on the standard port; the
     # database/role are created by the setup (see README). Override with
-    # WORKFLOW_DB_DSN, e.g. postgresql://workflow@localhost:5432/workflow
+    # WORKFLOW_DB_DSN in the .env file or the environment, e.g.
+    # postgresql://workflow@localhost:5432/workflow
     db_dsn: str = "postgresql://workflow@localhost:5432/workflow"
     # Board / HTTP bind. The board serves 127.0.0.1 only (v6 serve-mode rule).
     board_host: str = "127.0.0.1"
@@ -57,7 +153,9 @@ class Config:
 
 
 def load_config() -> Config:
-    """Load the config from the environment."""
+    """Load the config: the .env file first, then the environment (the
+    shell wins over the file for the same key)."""
+    load_dotenv(_dotenv_path())
     return Config(
         db_dsn=os.environ.get("WORKFLOW_DB_DSN", Config.db_dsn),
         board_host=os.environ.get("WORKFLOW_BOARD_HOST", Config.board_host),

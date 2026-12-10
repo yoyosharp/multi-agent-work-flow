@@ -15,7 +15,7 @@ import pytest
 from workflow_app import __version__
 from workflow_app.config import load_config
 from workflow_app.db import connect
-from workflow_app.migrate import (
+from workflow_app.update import (
     applied_migrations,
     apply_migrations,
     pending_migrations,
@@ -75,6 +75,15 @@ def test_migrations_apply_and_roll_back() -> None:
         rollback_migration(engine, MIGRATIONS_DIR, "0001_init")
         assert "0001_init" not in applied_migrations(engine)
         assert apply_migrations(engine, MIGRATIONS_DIR) == ["0001_init"]
+        # Re-applying 0001 recreates app_meta with the version hard-coded
+        # in 0001 (7.0.0a0); the current version is set by 0010. Restore
+        # it so the shared dev DB is left at the current version for the
+        # next run (otherwise the app_version assertion above fails next
+        # time, and the DB looks like a pre-7.0.1 DB).
+        engine.execute(
+            "UPDATE app_meta SET meta_value = %s WHERE meta_key = 'app_version'",
+            (__version__,),
+        )
     finally:
         engine.close()
 

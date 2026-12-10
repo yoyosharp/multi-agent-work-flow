@@ -1,28 +1,58 @@
 """The minimal bootstrap — the static local pieces that must exist before
 the app (Phase 7, Layer 2 Q2 / Layer 6).
 
-The bootstrap is static and local, per node and per harness:
-  (a) MCP registration (Claude .mcp.json, Codex config.toml fragment);
-  (b) a minimal boot instruction — the short local file that says only:
-      connect via MCP, load the role instructions as a resource,
-      declare_role, then work through tools — and if the connect fails, do
-      nothing on cached state, start the plane-side watcher, tell the human;
-  (c) the per-harness domain-guard hook adapter (it guards non-MCP calls
-      too, and must exist before the app does).
+PROJECT-SCOPED ONLY for the static resources (user decision 2026-12-09):
+the hook scripts and the static skill (the minimal boot instruction) are
+installed into the adopted project's directory, never into the user's home
+(~/.claude, ~/.codex). There is no global install path and no fallback to
+one: a piece with no project-scoped mechanism is REFUSED with a clear
+message, not installed globally. This closes the known gap where the old
+`init --harness claude` installed the domain-guard hook globally into
+~/.claude/ and it fired for every Claude session on the machine.
+
+The MCP registration is GLOBAL (user correction 2026-12-09): one workflow
+MCP server serves all projects, so the harness registers it once, in the
+harness's global config (Claude ``~/.claude.json`` ``mcpServers``; Codex
+``~/.codex/config.toml`` ``[mcp_servers.workflow]``). The project-scoped
+part is the guard/hooks (installed per-project into the repo dir, firing
+only for that project). ``register_mcp_global`` does the global part;
+``install_static_resources`` does the project-scoped part. Neither `init`
+nor `install` registers the MCP server — that is a board Settings action.
+
+The bootstrap is static and local, per project and per harness:
+  (a) the per-harness domain-guard hook adapter (it guards non-MCP calls
+      too, and must exist before the app does);
+  (b) the wake-gate hook (Claude UserPromptSubmit);
+  (c) the static skill / minimal boot instruction (``.workflow/
+      boot-instruction.md`` in the project).
 
 The bootstrap must NOT do: no state reads, no claims, no transitions, no
 form loading — all of those need the live app.
 
+The normalization instruction (``bootstrap/normalization-instruction.md``)
+is a versioned static resource shipped with the app, served into the
+project by `migrate` when the data is not normalized yet — it is not
+installed by `init` and is not in the static manifest.
+
 One source of truth: BOOT_INSTRUCTION below is the text. The shipped file
-app/bootstrap/boot-instruction.md must match it (a test asserts this), and
-`init` writes it to the node's run dir from this constant.
+app/bootstrap/boot-instruction.md must match it (a test asserts this).
+The boot instruction is installed into the project by
+install_static_resources (``.workflow/boot-instruction.md``); the app uses
+the constant when it spawns a worker, and a human-launched agent reads
+the project's copy itself.
+
+Codex note: Codex loads a project .codex/config.toml only for trusted
+projects. If the project is not trusted, Codex silently ignores the
+project config, hooks, and rules — the install cannot check trust (it
+lives in Codex's trust store), so the install says so in its notes and
+the board shows it.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -34,8 +64,15 @@ BOOT_INSTRUCTION = (
     "state, start the plane-side watcher, tell the human."
 )
 
-# The shipped bootstrap files, relative to app/bootstrap/.
-BOOTSTRAP_DIR = Path(__file__).resolve().parent.parent.parent / "bootstrap"
+from workflow_app.static_manifest import BOOTSTRAP_DIR, apply_static_files
+
+# The shipped bootstrap files, relative to app/bootstrap/. BOOTSTRAP_DIR is
+# defined in static_manifest.py (re-exported here so existing imports keep
+# working) to avoid a circular import: static_manifest owns the manifest,
+# this module owns the install/merge.
+
+# The only harnesses the board settings offers (user decision 2026-12-09).
+HARNESSES = ("claude", "codex")
 
 
 def bootstrap_files() -> list[Path]:
@@ -49,75 +86,145 @@ def _file_hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def installed_locations(harness: str, run_dir: str) -> dict[str, Path]:
-    """Where each bootstrap file is installed on a node, per harness.
+def _project_dir(project_dir: str) -> Path:
+    """Validate the project dir: it must exist and be a directory. The
+    install writes into it, so a missing dir is a refusal, not a mkdir."""
+    path = Path(project_dir)
+    if not path.is_dir():
+        raise ValueError(
+            f"project directory {str(path)!r} does not exist — install into an "
+            "existing project directory, never a fresh path"
+        )
+    return path
 
-    Returns {shipped relative path: installed absolute path}. The Codex
-    MCP fragment (codex/mcp-servers.toml) is not a standalone file — it is
-    merged into ~/.codex/config.toml by install_bootstrap, so it is not
-    listed here and drift-check does not cover it (the merged config.toml
-    is user-owned).
+
+def installed_locations(harness: str, project_dir: str) -> dict[str, Path]:
+    """Where each standalone bootstrap file is installed, per harness.
+
+    Only standalone files are listed (the hook scripts). The merged
+    configs — Claude .claude/settings.json, Codex .codex/hooks.json —
+    are not standalone files: install_static_resources merges the
+    workflow entries into them, and drift_check verifies those entries
+    are present. Everything returned here is under the project dir;
+    nothing is ever installed under the user's home.
     """
-    home = Path.home()
-    run = Path(run_dir)
+    project = _project_dir(project_dir)
     if harness == "claude":
-        base = home / ".claude"
+        hooks = project / ".claude" / "hooks"
         return {
-            "boot-instruction.md": run / "boot-instruction.md",
-            "claude/mcp.json": base / "mcp.json",
-            "hooks/domain-guard.sh": base / "hooks" / "domain-guard.sh",
-            "hooks/wake-gate.sh": base / "hooks" / "wake-gate.sh",
+            "hooks/domain-guard.sh": hooks / "domain-guard.sh",
+            "hooks/wake-gate.sh": hooks / "wake-gate.sh",
         }
     if harness == "codex":
-        base = home / ".codex"
+        hooks = project / ".codex" / "hooks"
         return {
-            "boot-instruction.md": run / "boot-instruction.md",
-            "codex/hooks.json": base / "hooks.json",
-            "hooks/domain-guard-codex.sh": base / "hooks" / "domain-guard.sh",
+            "hooks/domain-guard-codex.sh": hooks / "domain-guard.sh",
         }
     raise ValueError(f"no bootstrap layout for harness {harness!r} (known: claude, codex)")
 
 
-def install_bootstrap(harness: str, run_dir: str, mcp_command: str = "workflow-app") -> list[str]:
-    """Install the bootstrap files for a harness, then merge the harness
-    config (Claude settings.json hooks; Codex config.toml MCP server).
+def _hooks_dir(harness: str, project_dir: str) -> Path:
+    return _project_dir(project_dir) / (".claude" if harness == "claude" else ".codex") / "hooks"
+
+
+def install_static_resources(harness: str, project_dir: str, mcp_command: str = "workflow-app") -> list[str]:
+    """Install the static resources for a harness, project-scoped: the hook
+    scripts and the static skill (boot instruction) via the static
+    manifest, plus the hook settings merges (Claude
+    ``.claude/settings.json`` hooks; Codex ``.codex/hooks.json`` and the
+    ``[features] hooks = true`` flag that enables the hook runtime).
     Returns the installed paths + merge notes.
 
     The hook scripts are written executable. The merges only touch their
-    own keys (the Claude hooks key; the Codex [mcp_servers.workflow]
-    table); the rest of the user's config is preserved.
+    own keys; the rest of the project's config is preserved. Nothing is
+    written outside the project dir, and no MCP registration is done here
+    — the MCP server is registered globally (see register_mcp_global).
     """
-    locations = installed_locations(harness, run_dir)
-    installed: list[str] = []
-    hooks_dir = str(Path.home() / (".claude" if harness == "claude" else ".codex") / "hooks")
-    for rel, dest in locations.items():
-        src = BOOTSTRAP_DIR / rel
-        if not src.is_file():
-            continue
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        text = src.read_text(encoding="utf-8")
-        text = text.replace("{{MCP_COMMAND}}", mcp_command).replace("{{HOOKS_DIR}}", hooks_dir)
-        dest.write_text(text, encoding="utf-8")
-        if dest.suffix == ".sh":
-            dest.chmod(0o755)
-        installed.append(str(dest))
+    if harness not in HARNESSES:
+        raise ValueError(f"no bootstrap layout for harness {harness!r} (known: claude, codex)")
+    project = _project_dir(project_dir)
+    hooks_dir = _hooks_dir(harness, project_dir)
+    report = apply_static_files(project, harness, mcp_command)
+    installed: list[str] = list(report["installed"])
+    installed.append(f"installed manifest: {report['manifest']}")
     if harness == "claude":
-        settings_path = str(Path.home() / ".claude" / "settings.json")
-        merge_claude_settings(settings_path, hooks_dir)
-        installed.append(f"merged hooks into {settings_path}")
+        merge_claude_settings(str(project / ".claude" / "settings.json"), str(hooks_dir))
+        installed.append(f"merged hooks into {project / '.claude' / 'settings.json'}")
     elif harness == "codex":
-        config_path = Path.home() / ".codex" / "config.toml"
-        fragment = (BOOTSTRAP_DIR / "codex" / "mcp-servers.toml").read_text(encoding="utf-8")
-        fragment = fragment.replace("{{MCP_COMMAND}}", mcp_command)
-        existing = config_path.read_text(encoding="utf-8") if config_path.is_file() else ""
-        if "[mcp_servers.workflow]" not in existing:
-            config_path.parent.mkdir(parents=True, exist_ok=True)
-            with config_path.open("a", encoding="utf-8") as f:
-                f.write("\n" + fragment)
-            installed.append(f"appended [mcp_servers.workflow] to {config_path}")
-        else:
-            installed.append(f"[mcp_servers.workflow] already in {config_path}")
+        installed.append(merge_codex_features(project / ".codex" / "config.toml"))
+        installed.append(merge_codex_hooks(project / ".codex" / "hooks.json", str(hooks_dir)))
+        installed.append(
+            "NOTE: Codex loads a project .codex/config.toml only for trusted "
+            "projects — trust this project in Codex or the hooks are silently ignored."
+        )
     return installed
+
+
+def _global_config_path(harness: str) -> Path:
+    """The harness's global config file — the MCP registration lives here
+    (once, for all projects). Claude: ~/.claude.json; Codex:
+    ~/.codex/config.toml."""
+    if harness == "claude":
+        return Path.home() / ".claude.json"
+    if harness == "codex":
+        return Path.home() / ".codex" / "config.toml"
+    raise ValueError(f"no bootstrap layout for harness {harness!r} (known: claude, codex)")
+
+
+def register_mcp_global(harness: str, mcp_command: str = "workflow-app") -> str:
+    """Register the workflow MCP server globally for a harness (once — one
+    server serves all projects). Claude: merge ``mcpServers.workflow``
+    into ``~/.claude.json``. Codex: append ``[mcp_servers.workflow]`` to
+    ``~/.codex/config.toml``. Only the MCP entry is touched; the rest of
+    the global config is preserved. Returns a note."""
+    if harness not in HARNESSES:
+        raise ValueError(f"no bootstrap layout for harness {harness!r} (known: claude, codex)")
+    if harness == "claude":
+        return merge_claude_mcp(_global_config_path("claude"), mcp_command)
+    return merge_codex_mcp(_global_config_path("codex"), mcp_command)
+
+
+def mcp_registration_present(harness: str) -> bool:
+    """True when the workflow MCP server is registered globally for the harness."""
+    if harness == "claude":
+        try:
+            data = json.loads(_global_config_path("claude").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(data, dict) and "workflow" in (data.get("mcpServers") or {})
+    if harness == "codex":
+        try:
+            data = _parse_toml(_global_config_path("codex"))
+        except ValueError:
+            return False
+        return "workflow" in (data.get("mcp_servers") or {})
+    raise ValueError(f"no bootstrap layout for harness {harness!r} (known: claude, codex)")
+
+
+# The versioned normalization instruction (v7.0.1), shipped with the app.
+NORMALIZATION_INSTRUCTION_FILE = BOOTSTRAP_DIR / "normalization-instruction.md"
+
+
+def normalization_instruction_text(source_history_dir: str, normalized_dir: str) -> str:
+    """The shipped normalization instruction with the source/output paths
+    substituted (the `migrate` command fills them in when it serves it)."""
+    text = NORMALIZATION_INSTRUCTION_FILE.read_text(encoding="utf-8")
+    return text.replace("{{SOURCE_HISTORY_DIR}}", source_history_dir).replace(
+        "{{NORMALIZED_HISTORY_DIR}}", normalized_dir
+    )
+
+
+def serve_normalization_instruction(project_dir: str, source_history_dir: str,
+                                    normalized_dir: str) -> str:
+    """Write the normalization instruction into the project dir
+    (``.workflow/normalization-instruction.md``). Returns the path."""
+    project = _project_dir(project_dir)
+    dest = project / ".workflow" / "normalization-instruction.md"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(
+        normalization_instruction_text(source_history_dir, normalized_dir), encoding="utf-8"
+    )
+    return str(dest)
 
 
 def _hook_present(entries: list, script: str) -> bool:
@@ -131,9 +238,32 @@ def _hook_present(entries: list, script: str) -> bool:
     return False
 
 
+def merge_claude_mcp(mcp_path: Path, mcp_command: str = "workflow-app") -> str:
+    """Merge the workflow MCP server into a project .mcp.json (only the
+    mcpServers.workflow entry is touched; other servers are preserved).
+    Creates the file when none exists. Returns a note."""
+    data: dict[str, Any] = {}
+    if mcp_path.is_file():
+        try:
+            data = json.loads(mcp_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"cannot merge {mcp_path}: invalid JSON: {exc}")
+        if not isinstance(data, dict):
+            raise ValueError(f"cannot merge {mcp_path}: top level is not an object")
+    servers = data.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        raise ValueError(f"cannot merge {mcp_path}: mcpServers is not an object")
+    if servers.get("workflow") == {"command": mcp_command, "args": ["mcp"]}:
+        return f"mcpServers.workflow already in {mcp_path}"
+    servers["workflow"] = {"command": mcp_command, "args": ["mcp"]}
+    mcp_path.parent.mkdir(parents=True, exist_ok=True)
+    mcp_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return f"merged mcpServers.workflow into {mcp_path}"
+
+
 def merge_claude_settings(settings_path: str, hooks_dir: str) -> dict[str, Any]:
-    """Merge the hook entries into an existing Claude settings.json (only
-    the hooks key is touched; the rest is preserved). Returns the settings.
+    """Merge the hook entries into a Claude settings.json (only the hooks
+    key is touched; the rest is preserved). Returns the settings.
     Creates a minimal settings file when none exists."""
     path = Path(settings_path)
     settings: dict[str, Any] = {}
@@ -163,32 +293,160 @@ def merge_claude_settings(settings_path: str, hooks_dir: str) -> dict[str, Any]:
     return settings
 
 
-def drift_check(harness: str, run_dir: str) -> dict[str, Any]:
-    """Compare the installed bootstrap files against the shipped copies
-    (Layer 6 Q4 drift gate). Returns {drifted: [...], missing: [...], ok: N}.
-    The known-good state is the shipped files in the app repo."""
-    locations = installed_locations(harness, run_dir)
-    drifted: list[str] = []
-    missing: list[str] = []
-    ok = 0
-    for rel, dest in locations.items():
-        src = BOOTSTRAP_DIR / rel
-        if not src.is_file():
-            continue
-        if not dest.is_file():
-            missing.append(str(dest))
-            continue
-        # The shipped file carries {{MCP_COMMAND}} / {{HOOKS_DIR}}; the
-        # installed file has them substituted, so compare after substituting
-        # the same values.
-        hooks_dir = str(Path.home() / (".claude" if harness == "claude" else ".codex") / "hooks")
-        shipped = (
-            src.read_text(encoding="utf-8")
-            .replace("{{MCP_COMMAND}}", "workflow-app")
-            .replace("{{HOOKS_DIR}}", hooks_dir)
+def _parse_toml(config_path: Path) -> dict[str, Any]:
+    """Parse a TOML file (stdlib tomllib). {} when absent; ValueError on
+    invalid TOML — a broken config is a refusal, never a clobber."""
+    if not config_path.is_file():
+        return {}
+    try:
+        return tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"cannot merge {config_path}: invalid TOML: {exc}")
+
+
+def merge_codex_mcp(config_path: Path, mcp_command: str = "workflow-app") -> str:
+    """Merge ``[mcp_servers.workflow]`` into a Codex config file (only that
+    table is touched; the rest is preserved). Used for the GLOBAL config
+    (``~/.codex/config.toml``) — the MCP registration is global, never
+    project-scoped. Creates the file when none exists. Returns a note."""
+    data = _parse_toml(config_path)
+    servers = data.get("mcp_servers") or {}
+    if not isinstance(servers, dict):
+        raise ValueError(f"cannot merge {config_path}: mcp_servers is not a table")
+    text = config_path.read_text(encoding="utf-8") if config_path.is_file() else ""
+    if "workflow" in servers:
+        return f"[mcp_servers.workflow] already in {config_path}"
+    fragment = (BOOTSTRAP_DIR / "codex" / "mcp-servers.toml").read_text(encoding="utf-8")
+    fragment = fragment.replace("{{MCP_COMMAND}}", mcp_command)
+    text = (text.rstrip("\n") + "\n" + fragment) if text.strip() else fragment
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+    return f"appended [mcp_servers.workflow] to {config_path}"
+
+
+def merge_codex_features(config_path: Path) -> str:
+    """Set ``[features] hooks = true`` in a Codex config file (only that
+    flag is touched; the rest is preserved). Used for the PROJECT config —
+    the flag enables the hook runtime for the project's hooks. An
+    explicitly false hooks flag is left alone and reported, not
+    overridden. Creates the file when none exists. Returns a note."""
+    data = _parse_toml(config_path)
+    features = data.get("features") or {}
+    if not isinstance(features, dict):
+        raise ValueError(f"cannot merge {config_path}: features is not a table")
+    text = config_path.read_text(encoding="utf-8") if config_path.is_file() else ""
+    if features.get("hooks") is True:
+        return f"[features] hooks already true in {config_path}"
+    if "hooks" in features:
+        return (
+            f"REFUSED: [features] hooks is explicitly {features['hooks']!r} in "
+            f"{config_path} — set it true yourself to enable the guard hooks"
         )
-        if dest.read_text(encoding="utf-8", errors="replace") != shipped:
-            drifted.append(str(dest))
-        else:
-            ok += 1
-    return {"drifted": drifted, "missing": missing, "ok": ok}
+    if "features" in data:
+        lines = text.split("\n")
+        for i, line in enumerate(lines):
+            if line.strip() == "[features]":
+                lines.insert(i + 1, "hooks = true")
+                break
+        text = "\n".join(lines)
+    else:
+        text = (text.rstrip("\n") + "\n\n[features]\nhooks = true\n") if text.strip() else "[features]\nhooks = true\n"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+    return f"set [features] hooks = true in {config_path}"
+
+
+def merge_codex_hooks(hooks_path: Path, hooks_dir: str) -> str:
+    """Merge the domain-guard PreToolUse entry into a project
+    .codex/hooks.json (only that entry is touched; other hooks are
+    preserved). Creates the file when none exists. Returns a note."""
+    data: dict[str, Any] = {}
+    if hooks_path.is_file():
+        try:
+            data = json.loads(hooks_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"cannot merge {hooks_path}: invalid JSON: {exc}")
+        if not isinstance(data, dict):
+            raise ValueError(f"cannot merge {hooks_path}: top level is not an object")
+    hooks = data.setdefault("hooks", {})
+    pre_tool_use = hooks.setdefault("PreToolUse", [])
+    if _hook_present(pre_tool_use, "domain-guard.sh"):
+        return f"domain-guard hook already in {hooks_path}"
+    pre_tool_use.append(
+        {"hooks": [{"command": f"{hooks_dir}/domain-guard.sh", "timeout": 30, "type": "command"}]}
+    )
+    hooks_path.parent.mkdir(parents=True, exist_ok=True)
+    hooks_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return f"merged domain-guard hook into {hooks_path}"
+
+
+def _merged_entries_present(harness: str, project: Path) -> list[str]:
+    """The hook entries that must be present in the merged hook configs.
+    Returns the ones that are missing (empty = all present). The MCP
+    registration is global, not a project entry, so it is NOT checked here
+    (see mcp_registration_present)."""
+    missing: list[str] = []
+    if harness == "claude":
+        try:
+            settings = json.loads((project / ".claude" / "settings.json").read_text(encoding="utf-8"))
+            hooks = settings.get("hooks") or {}
+            if not _hook_present(hooks.get("PreToolUse") or [], "domain-guard.sh"):
+                missing.append(str(project / ".claude" / "settings.json") + " (PreToolUse domain-guard)")
+            if not _hook_present(hooks.get("UserPromptSubmit") or [], "wake-gate.sh"):
+                missing.append(str(project / ".claude" / "settings.json") + " (UserPromptSubmit wake-gate)")
+        except (OSError, ValueError):
+            missing.append(str(project / ".claude" / "settings.json") + " (hooks)")
+    elif harness == "codex":
+        try:
+            hooks = json.loads((project / ".codex" / "hooks.json").read_text(encoding="utf-8"))
+            if not _hook_present((hooks.get("hooks") or {}).get("PreToolUse") or [], "domain-guard.sh"):
+                missing.append(str(project / ".codex" / "hooks.json") + " (PreToolUse domain-guard)")
+        except (OSError, ValueError):
+            missing.append(str(project / ".codex" / "hooks.json") + " (PreToolUse domain-guard)")
+    return missing
+
+
+def drift_check(harness: str, project_dir: str) -> dict[str, Any]:
+    """Compare the installed static files against the shipped manifest
+    (Layer 6 Q4 drift gate), and verify the hook settings entries are
+    present. Returns {drifted: [...], missing: [...], ok: N}. The
+    known-good state is the shipped manifest. All paths are under the
+    project dir. The MCP registration is global, so it is NOT checked
+    here (see mcp_registration_present).
+
+    missing = shipped files not present in the project + hook settings
+    entries not present. drifted = shipped files present but with
+    different content + stale files present that are not in the shipped
+    manifest (the old path of a rename counts as drifted)."""
+    from workflow_app.static_manifest import compute_diff, load_shipped_manifest, read_installed_manifest
+
+    if harness not in HARNESSES:
+        raise ValueError(f"no bootstrap layout for harness {harness!r} (known: claude, codex)")
+    project = _project_dir(project_dir)
+    shipped = load_shipped_manifest()
+    installed = read_installed_manifest(project)
+    diff = compute_diff(installed, shipped, harness, project)
+    drifted = [str(project / dest) for dest in diff["modified"]]
+    drifted += [str(project / old) for old, _new in diff["renamed"]]
+    drifted += [str(project / dest) for dest in diff["deleted"]]
+    missing = [str(project / dest) for dest in diff["added"]]
+    missing.extend(_merged_entries_present(harness, project))
+    return {"drifted": drifted, "missing": missing, "ok": len(diff["ok"])}
+
+
+def repair_static_files(harness: str, project_dir: str, mcp_command: str = "workflow-app") -> dict[str, Any]:
+    """The drift-check repair: apply the static manifest (add/delete/
+    modify/rename the static files) and re-merge the hook settings
+    entries. Returns the apply report. Used by `drift-check --repair`
+    and by the post-v7 `migrate` (replace the static files)."""
+    if harness not in HARNESSES:
+        raise ValueError(f"no bootstrap layout for harness {harness!r} (known: claude, codex)")
+    project = _project_dir(project_dir)
+    report = apply_static_files(project, harness, mcp_command)
+    hooks_dir = _hooks_dir(harness, project_dir)
+    if harness == "claude":
+        merge_claude_settings(str(project / ".claude" / "settings.json"), str(hooks_dir))
+    elif harness == "codex":
+        merge_codex_features(project / ".codex" / "config.toml")
+        merge_codex_hooks(project / ".codex" / "hooks.json", str(hooks_dir))
+    return report

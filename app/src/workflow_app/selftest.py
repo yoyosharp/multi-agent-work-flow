@@ -17,11 +17,11 @@ suite blocks the version transition — draft Layer 4 brief):
 Results are recorded in the latest init receipt's ``verification`` jsonb
 (best effort — the DBML's designated place for selftest/eval results).
 
-``migrate`` (and ``init``) run only the eval after seeding — the pre-live
-form validation the design requires at migrate time. The full selftest is
-a separate operator command; making every migrate create a scratch DB and
+``update`` (and ``install``) run only the eval after seeding — the pre-live
+form validation the design requires at update time. The full selftest is
+a separate operator command; making every update create a scratch DB and
 run the whole suite would make migration slow and fragile. A failing eval
-at migrate time blocks the version transition: migrate exits non-zero and
+at update time blocks the version transition: update exits non-zero and
 does not record the version as verified — the operator restores from the
 mandatory backup (decision #6) instead of running live tasks on it.
 """
@@ -38,7 +38,7 @@ from typing import Any
 
 from workflow_app.config import Config, load_config
 from workflow_app.db import connect
-from workflow_app.migrate import apply_migrations
+from workflow_app.update import apply_migrations
 from workflow_app.seeds import apply_seeds
 
 # The decided MCP tool list (design §3, 31 tools). The contract check
@@ -227,7 +227,7 @@ def record_verification(config: Config, kind: str, result: dict[str, Any]) -> bo
     """Record a selftest/eval result in the latest init receipt's
     verification jsonb (the DBML's designated place). Best effort: returns
     False when there is no receipt to update (e.g. selftest ran before any
-    init) instead of failing the caller."""
+    install) instead of failing the caller."""
     node_id = _node_id(config)
     if node_id is None:
         return False

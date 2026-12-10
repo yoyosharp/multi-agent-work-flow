@@ -2,7 +2,8 @@
 # wake-gate.sh — UserPromptSubmit hook for the v7 workflow app (Claude).
 #
 # Contract: Claude Code runs this before a prompt reaches the model
-# (wired in .claude/settings.json by `workflow-app init`). Input:
+# (wired in the project's .claude/settings.json by the board settings
+# install). Input:
 # UserPromptSubmit JSON on stdin (wakeupSource / source, session_id,
 # prompt, cwd). Output: exit 0 = let the prompt through; exit 2 = block
 # it (reason on stderr — the user sees it, not the model; keep it minimal).

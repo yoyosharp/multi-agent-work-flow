@@ -37,8 +37,10 @@ from workflow_app.bootstrap import (
     BOOT_INSTRUCTION,
     BOOTSTRAP_DIR,
     drift_check,
-    install_bootstrap,
+    install_static_resources,
     merge_claude_settings,
+    register_mcp_global,
+    repair_static_files,
 )
 from workflow_app.config import load_config
 from workflow_app.db import connect
@@ -546,29 +548,79 @@ def test_bootstrap_files_exist_and_hooks_executable() -> None:
 
 
 def test_bootstrap_install_and_drift(tmp_path: Path, monkeypatch) -> None:
+    """The static install is project-scoped: every file lands under the
+    project dir, nothing under HOME, and drift-check covers the hook
+    scripts plus the merged hook settings entries. The MCP registration
+    is global (register_mcp_global writes into the harness's global
+    config under HOME), never into the project dir."""
     home = tmp_path / "home"
-    run_dir = tmp_path / "run"
+    project = tmp_path / "project"
     home.mkdir()
-    run_dir.mkdir()
+    project.mkdir()
     monkeypatch.setenv("HOME", str(home))
     for harness in ("claude", "codex"):
-        installed = install_bootstrap(harness, str(run_dir))
+        installed = install_static_resources(harness, str(project))
         assert installed, harness
-        result = drift_check(harness, str(run_dir))
+        # Nothing under HOME from the static install.
+        assert not (home / ".claude").exists(), harness
+        assert not (home / ".codex").exists(), harness
+        if harness == "claude":
+            assert not (home / ".claude.json").exists(), harness
+        else:
+            assert not (home / ".codex" / "config.toml").exists(), harness
+        # No MCP registration in the project dir — that is global.
+        assert not (project / ".mcp.json").exists(), harness
+        # The merged configs carry the hook entries (not the MCP entry).
+        if harness == "claude":
+            settings = json.loads(
+                (project / ".claude" / "settings.json").read_text(encoding="utf-8")
+            )
+            assert "PreToolUse" in settings["hooks"] and "UserPromptSubmit" in settings["hooks"]
+            assert (project / ".claude" / "hooks" / "domain-guard.sh").exists()
+            assert (project / ".claude" / "hooks" / "wake-gate.sh").exists()
+            assert (project / ".workflow" / "boot-instruction.md").exists()
+        else:
+            config = (project / ".codex" / "config.toml").read_text(encoding="utf-8")
+            assert "[mcp_servers.workflow]" not in config
+            assert "hooks = true" in config
+            hooks = json.loads((project / ".codex" / "hooks.json").read_text(encoding="utf-8"))
+            assert hooks["hooks"]["PreToolUse"]
+            assert (project / ".codex" / "hooks" / "domain-guard.sh").exists()
+            assert (project / ".workflow" / "boot-instruction.md").exists()
+        result = drift_check(harness, str(project))
         assert not result["drifted"] and not result["missing"], result
+        # The MCP registration is global: register_mcp_global writes it
+        # into the harness's global config under HOME.
+        mcp_note = register_mcp_global(harness)
+        if harness == "claude":
+            mcp = json.loads((home / ".claude.json").read_text(encoding="utf-8"))
+            assert mcp["mcpServers"]["workflow"]["command"] == "workflow-app"
+        else:
+            config = (home / ".codex" / "config.toml").read_text(encoding="utf-8")
+            assert "[mcp_servers.workflow]" in config
+        assert "workflow" in mcp_note
         # Drift: modify one installed file.
         from workflow_app.bootstrap import installed_locations
 
-        victim = Path(next(iter(installed_locations(harness, str(run_dir)).values())))
+        victim = Path(next(iter(installed_locations(harness, str(project)).values())))
         victim.write_text(victim.read_text(encoding="utf-8") + "\n# drift\n", encoding="utf-8")
-        result = drift_check(harness, str(run_dir))
+        result = drift_check(harness, str(project))
         assert result["drifted"] and str(victim) in result["drifted"], result
         victim.write_text(victim.read_text(encoding="utf-8").replace("\n# drift\n", ""), encoding="utf-8")
         # Missing: delete one installed file.
         victim.unlink()
-        result = drift_check(harness, str(run_dir))
+        result = drift_check(harness, str(project))
         assert result["missing"] and str(victim) in result["missing"], result
-        install_bootstrap(harness, str(run_dir))  # repair
+        repair_static_files(harness, str(project))  # repair
+        result = drift_check(harness, str(project))
+        assert not result["drifted"] and not result["missing"], result
+        # Refusals, never a global fallback: unknown harness, missing dir.
+        with pytest.raises(ValueError, match="no bootstrap layout"):
+            install_static_resources("gemini", str(project))
+        with pytest.raises(ValueError, match="does not exist"):
+            install_static_resources(harness, str(tmp_path / "no-such-project"))
+        with pytest.raises(ValueError, match="no bootstrap layout"):
+            register_mcp_global("gemini")
 
 
 def test_merge_claude_settings(tmp_path: Path) -> None:
@@ -587,17 +639,28 @@ def test_merge_claude_settings(tmp_path: Path) -> None:
 @requires_db
 def test_drift_check_cli(tmp_path: Path, monkeypatch) -> None:
     home = tmp_path / "home"
-    run_dir = tmp_path / "run"
+    project = tmp_path / "project"
     home.mkdir()
-    run_dir.mkdir()
+    project.mkdir()
     monkeypatch.setenv("HOME", str(home))
-    env = dict(os.environ, HOME=str(home), WORKFLOW_RUN_DIR=str(run_dir))
-    install_bootstrap("codex", str(run_dir))
-    r = subprocess.run([str(VENV_BIN), "drift-check", "--harness", "codex"],
+    env = dict(os.environ, HOME=str(home))
+    install_static_resources("codex", str(project))
+    r = subprocess.run([str(VENV_BIN), "drift-check", "--harness", "codex",
+                        "--project-dir", str(project)],
                        capture_output=True, text=True, timeout=30, env=env)
     assert r.returncode == 0, r.stdout + r.stderr
-    # Drift it, then the CLI exits 1.
-    (home / ".codex" / "hooks.json").write_text("{}\n", encoding="utf-8")
-    r = subprocess.run([str(VENV_BIN), "drift-check", "--harness", "codex"],
+    # Drift it (wipe the merged hooks entry), then the CLI exits 1.
+    (project / ".codex" / "hooks.json").write_text("{}\n", encoding="utf-8")
+    r = subprocess.run([str(VENV_BIN), "drift-check", "--harness", "codex",
+                        "--project-dir", str(project)],
                        capture_output=True, text=True, timeout=30, env=env)
     assert r.returncode == 1, r.stdout + r.stderr
+    # --repair restores it, and the CLI is clean again.
+    r = subprocess.run([str(VENV_BIN), "drift-check", "--harness", "codex",
+                        "--project-dir", str(project), "--repair"],
+                       capture_output=True, text=True, timeout=30, env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = subprocess.run([str(VENV_BIN), "drift-check", "--harness", "codex",
+                        "--project-dir", str(project)],
+                       capture_output=True, text=True, timeout=30, env=env)
+    assert r.returncode == 0, r.stdout + r.stderr

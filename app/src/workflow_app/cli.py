@@ -1,10 +1,12 @@
 """CLI — the terminal entry for lifecycle tools.
 
 Design (§4): CLI forms only for guard_check, boot, shutdown, spawn, init,
-migrate — the ones hooks, the harness, or the terminal must invoke. Everything
-else is an MCP tool. Phase 0 ships init / migrate / boot / shutdown; Phase 2
-adds mcp (the stdio server the harness spawns per session); the rest land
-with their phases.
+update, migrate — the ones hooks, the harness, or the terminal must
+invoke. Everything else is an MCP tool. Phase 0 ships install / update /
+boot / shutdown; Phase 2 adds mcp (the stdio server the harness spawns
+per session); the rest land with their phases. v7.0.1 renames the
+app-level `migrate` command to `update`; `migrate` is now the
+project-migration command.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from workflow_app.config import load_config
 from workflow_app.daemon import Daemon, shutdown_daemon
 from workflow_app.db import connect
 from workflow_app.mcp_server import serve_http, serve_stdio
-from workflow_app.migrate import apply_migrations
+from workflow_app.update import apply_migrations
 from workflow_app.seeds import apply_seeds
 
 DEFAULT_MIGRATIONS_DIR = Path(__file__).resolve().parent.parent.parent / "migrations"
@@ -51,7 +53,10 @@ def _node_id(config) -> str:
 
 def _register_node(engine, config, node_id: str, harness: str, applied: list[str],
                    eval_result: dict[str, Any] | None = None) -> None:
-    """Record the init run (init receipt, keyed by node id, harness, version)."""
+    """Record the install run (init receipt, keyed by node id, harness, version).
+
+    The DB table stays called `init_receipts` — it is a DB artifact, not
+    the command name; do not rename it."""
     verification: dict[str, Any] = {"migrations_applied": applied}
     if eval_result is not None:
         verification["eval"] = eval_result
@@ -70,14 +75,8 @@ def _register_node(engine, config, node_id: str, harness: str, applied: list[str
     )
 
 
-def _create_project(engine, project_id: str, name: str | None, repo: str | None) -> None:
-    """Create the project row and seed its config from the global defaults."""
-    engine.execute(
-        """INSERT INTO projects (project_id, name, repo)
-           VALUES (%s, %s, %s)
-           ON CONFLICT (project_id) DO NOTHING""",
-        (project_id, name or project_id, repo),
-    )
+def _seed_project_config(engine, project_id: str) -> None:
+    """Seed a project's config rows from the global defaults."""
     engine.execute(
         """INSERT INTO config (config_key, scope, project_id, config_value)
            SELECT config_key, 'project', %s, config_value
@@ -85,6 +84,21 @@ def _create_project(engine, project_id: str, name: str | None, repo: str | None)
            ON CONFLICT DO NOTHING""",
         (project_id,),
     )
+
+
+def _create_project(engine, project_id: str, name: str | None, repo: str | None,
+                    harness: str | None = None, workflow_version: str | None = None) -> None:
+    """Create the project row and seed its config from the global defaults.
+    Idempotent (ON CONFLICT DO NOTHING) — used by `install` for the fixed
+    sample project. `init` checks for an existing id first and fails fast,
+    so it never relies on the conflict path."""
+    engine.execute(
+        """INSERT INTO projects (project_id, name, repo, harness, workflow_version)
+           VALUES (%s, %s, %s, %s, %s)
+           ON CONFLICT (project_id) DO NOTHING""",
+        (project_id, name or project_id, repo, harness, workflow_version),
+    )
+    _seed_project_config(engine, project_id)
 
 
 def cmd_eval(_args: argparse.Namespace) -> int:
@@ -156,8 +170,52 @@ def _eval_or_fail(engine, config) -> dict[str, Any] | None:
     return compact
 
 
-def cmd_init(args: argparse.Namespace) -> int:
-    """Connect, create the schema, run migrations, register the node, seed, add the project."""
+# The sample project `install` creates. Fixed, and NOT the user's real
+# project — the real project is added separately afterwards. The id is
+# chosen so it cannot collide with a real project (real ids are
+# date-prefixed slugs); `repo` is NULL (the column is nullable) because
+# the sample has no repository.
+SAMPLE_PROJECT_ID = "sample"
+SAMPLE_PROJECT_NAME = "Sample project (created by install — not a real project)"
+
+
+def _parse_env_pairs(pairs: list[str] | None) -> dict[str, str]:
+    """Parse --env KEY=VALUE pairs (repeatable). A pair without '=' or
+    with an empty key raises ValueError."""
+    values: dict[str, str] = {}
+    for pair in pairs or []:
+        if "=" not in pair:
+            raise ValueError(f"--env needs KEY=VALUE, got {pair!r}")
+        key, value = pair.split("=", 1)
+        key = key.strip()
+        if not key:
+            raise ValueError(f"--env needs KEY=VALUE, got {pair!r}")
+        values[key] = value
+    return values
+
+
+def cmd_install(args: argparse.Namespace) -> int:
+    """Install the app: write .env, connect, update, seed, register the
+    node, create the sample project, run eval as a gate.
+
+    The install command is the setup entry point (user decision
+    2026-12-09): it installs the app (mostly DB seeding). It does NOT
+    register a real project — that is `init`'s job, alongside install.
+    The node harness recorded in the receipt comes from the config
+    (WORKFLOW_HARNESS, default "codex"). MCP registration is not part of
+    install: it happens from the board Settings page, globally.
+    """
+    from workflow_app.config import _dotenv_path, write_dotenv_values
+
+    try:
+        env_values = _parse_env_pairs(args.env)
+        if env_values:
+            write_dotenv_values(_dotenv_path(), env_values)
+            for key, value in env_values.items():
+                os.environ[key] = value
+    except ValueError as exc:
+        print(f"install: {exc}", file=sys.stderr)
+        return 1
     config = load_config()
     engine = connect(config.db_dsn)
     try:
@@ -173,29 +231,20 @@ def cmd_init(args: argparse.Namespace) -> int:
         eval_result = _eval_or_fail(engine, config)
         if eval_result is None or eval_result.get("failed"):
             print(
-                "init: the scenario suite failed — the node is NOT registered. "
-                "Fix the forms/scenarios, or restore from the backup, and re-run init.",
+                "install: the scenario suite failed — the node is NOT registered. "
+                "Fix the forms/scenarios, or restore from the backup, and re-run install.",
                 file=sys.stderr,
             )
             return 1
         node_id = args.node_id or _node_id(config)
-        _register_node(engine, config, node_id, args.harness, applied, eval_result)
-        if args.project_id:
-            _create_project(engine, args.project_id, args.project_name, args.repo)
+        _register_node(engine, config, node_id, config.harness, applied, eval_result)
+        _create_project(engine, SAMPLE_PROJECT_ID, SAMPLE_PROJECT_NAME, None)
         print(
-            f"init: connected ({health.get('engine')}); migrations applied: {applied or 'none pending'}; "
-            f"seeded: {seeded}; node: {node_id}"
+            f"install: connected ({health.get('engine')}); migrations applied: {applied or 'none pending'}; "
+            f"seeded: {seeded}; node: {node_id}; sample project: {SAMPLE_PROJECT_ID}"
         )
     finally:
         engine.close()
-    if not args.no_bootstrap:
-        from workflow_app.bootstrap import install_bootstrap
-
-        try:
-            installed = install_bootstrap(args.harness, config.run_dir)
-            print(f"init: bootstrap installed for harness {args.harness!r}: {installed}")
-        except ValueError as exc:
-            print(f"init: bootstrap skipped: {exc}", file=sys.stderr)
     return 0
 
 
@@ -211,25 +260,229 @@ def cmd_seed(_args: argparse.Namespace) -> int:
         engine.close()
 
 
-def cmd_migrate(_args: argparse.Namespace) -> int:
+def cmd_update(_args: argparse.Namespace) -> int:
     """Apply pending migrations, then re-apply the seeds (idempotent), then
     run the scenario suite. A failing eval blocks the version transition:
-    migrate exits non-zero and the version is not recorded as verified —
-    restore from the mandatory backup instead of running live tasks on it."""
+    update exits non-zero and the version is not recorded as verified —
+    restore from the mandatory backup instead of running live tasks on it.
+
+    v7.0.1: the app-level `migrate` command is renamed to `update`;
+    `migrate` now means project-migration."""
     config = load_config()
     engine = connect(config.db_dsn)
     try:
         applied = apply_migrations(engine, _migrations_dir())
         seeded = apply_seeds(engine, _seeds_dir())
-        print(f"migrate: applied: {applied or 'none pending'}; seeded: {seeded}")
+        print(f"update: applied: {applied or 'none pending'}; seeded: {seeded}")
         eval_result = _eval_or_fail(engine, config)
         if eval_result is None or eval_result.get("failed"):
             print(
-                "migrate: the scenario suite failed — the version is NOT verified. "
+                "update: the scenario suite failed — the version is NOT verified. "
                 "Restore from the backup (decision #6) and fix the forms/scenarios.",
                 file=sys.stderr,
             )
             return 1
+        return 0
+    finally:
+        engine.close()
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    """Register a new project: create the project row, seed its config
+    from the global defaults, serve the static resources into the
+    project dir, confirm. (v7.0.1: init is the project-registration
+    command, alongside install.)
+
+    Fail-fast: the project id must be given and unique (an existing id
+    refuses); the repo dir must exist; the harness must be claude or
+    codex. Init does NOT run migrations, register the node, install the
+    MCP registration, or import history, and does NOT depend on the MCP
+    registration (either order works).
+
+    The applied workflow version: a fresh project (no .history/ in the
+    repo dir) is post-v7 from birth — the version is set to the app
+    version. A project with .history/ is pre-v7 — the version stays NULL
+    until `migrate` imports the history and marks it.
+    """
+    from workflow_app.bootstrap import HARNESSES, install_static_resources
+
+    project_id = (args.name or "").strip()
+    if not project_id:
+        print("init: --name <project-id> is required", file=sys.stderr)
+        return 1
+    if args.harness not in HARNESSES:
+        print(f"init: unknown harness {args.harness!r} (only claude and codex)", file=sys.stderr)
+        return 1
+    repo = Path(args.location).resolve()
+    if not repo.is_dir():
+        print(f"init: project directory {str(repo)!r} does not exist", file=sys.stderr)
+        return 1
+    config = load_config()
+    engine = connect(config.db_dsn)
+    try:
+        health = engine.health()
+        if not health.get("ok"):
+            print(f"cannot reach the DB: {health.get('error')}", file=sys.stderr)
+            return 1
+        existing = engine.fetchone(
+            "SELECT project_id FROM projects WHERE project_id = %s", (project_id,)
+        )
+        if existing is not None:
+            print(f"init: project {project_id!r} already exists — refusing", file=sys.stderr)
+            return 1
+        has_history = (repo / ".history").is_dir()
+        workflow_version = None if has_history else config.app_version
+        engine.execute(
+            """INSERT INTO projects (project_id, name, repo, harness, workflow_version)
+               VALUES (%s, %s, %s, %s, %s)""",
+            (project_id, project_id, str(repo), args.harness, workflow_version),
+        )
+        _seed_project_config(engine, project_id)
+        installed = install_static_resources(args.harness, str(repo))
+        print(
+            f"init: project {project_id!r} registered "
+            f"(repo: {repo}, harness: {args.harness})"
+        )
+        if workflow_version:
+            print(f"init: workflow version: {workflow_version} (fresh project, post-v7)")
+        else:
+            print("init: workflow version: pre-v7 (.history/ found — run migrate to import it)")
+        for item in installed:
+            print(f"init: {item}")
+        return 0
+    finally:
+        engine.close()
+
+
+def cmd_migrate(args: argparse.Namespace) -> int:
+    """Migrate a project (project-migration, v7.0.1). Checks the project's
+    applied workflow version first: post-v7 → replace the static files
+    via the manifest; pre-v7 → the fail-fast tree (backup, normalized
+    data, app stopped), then run the import on the normalized data. The
+    current rehearsal process is dropped; this command is the process."""
+    from workflow_app.backup import read_manifest
+    from workflow_app.bootstrap import serve_normalization_instruction
+    from workflow_app.daemon import is_daemon_running
+    from workflow_app.history_import import import_history
+    from workflow_app.static_manifest import apply_static_files
+
+    project_id = (args.name or "").strip()
+    if not project_id:
+        print("migrate: --name <project-id> is required", file=sys.stderr)
+        return 1
+    config = load_config()
+    engine = connect(config.db_dsn)
+    try:
+        health = engine.health()
+        if not health.get("ok"):
+            print(f"cannot reach the DB: {health.get('error')}", file=sys.stderr)
+            return 1
+        row = engine.fetchone(
+            "SELECT project_id, name, repo, harness, workflow_version "
+            "FROM projects WHERE project_id = %s",
+            (project_id,),
+        )
+        if row is None:
+            print(f"migrate: no such project: {project_id!r} — run init first", file=sys.stderr)
+            return 1
+        repo = row.get("repo") or ""
+        harness = row.get("harness") or config.harness
+        workflow_version = row.get("workflow_version")
+        # Post-v7: replace the static files via the manifest.
+        if workflow_version:
+            if not repo or not Path(repo).is_dir():
+                print(
+                    f"migrate: project {project_id!r} has no repo directory on this "
+                    f"machine (repo: {repo!r})",
+                    file=sys.stderr,
+                )
+                return 1
+            report = apply_static_files(repo, harness)
+            print(
+                f"migrate: project {project_id!r} is post-v7 (version {workflow_version}) — "
+                "replaced the static files:"
+            )
+            print(
+                f"migrate: added: {report['added'] or 'none'}; "
+                f"deleted: {report['deleted'] or 'none'}; "
+                f"modified: {report['modified'] or 'none'}; "
+                f"renamed: {report['renamed'] or 'none'}; ok: {len(report['ok'])}"
+            )
+            return 0
+        # Pre-v7: the fail-fast tree.
+        # 1. A valid backup must exist.
+        backup_dir = args.backup
+        if not backup_dir:
+            print(
+                "migrate: no valid backup — run `backup` first, then re-run "
+                "migrate with --backup <dir>",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            read_manifest(Path(backup_dir))
+        except (ValueError, RuntimeError) as exc:
+            print(f"migrate: no valid backup: {exc} — run `backup` first", file=sys.stderr)
+            return 1
+        # 2. The data must be normalized.
+        if args.normalized:
+            normalized_path = Path(args.normalized)
+        else:
+            normalized_path = (
+                Path(repo).parent / (Path(repo).name + "-normalized") / ".history"
+            )
+        if not normalized_path.is_dir() or not (normalized_path / "TASK_LIST.md").is_file():
+            source_history = str(Path(repo) / ".history")
+            instruction = serve_normalization_instruction(
+                repo, source_history, str(normalized_path)
+            )
+            print(
+                "migrate: the data is not normalized — normalize it first, using "
+                f"the instruction served into the project: {instruction}",
+                file=sys.stderr,
+            )
+            print(
+                "migrate: stop the app first, then have an agent (the /helper, "
+                "best case) execute the instruction, then re-run migrate",
+                file=sys.stderr,
+            )
+            return 1
+        # 3. The app must be stopped (the quiet migration window).
+        if is_daemon_running(config):
+            print(
+                "migrate: the app is running — stop the app first "
+                "(`workflow-app shutdown`), then re-run migrate",
+                file=sys.stderr,
+            )
+            return 1
+        # All preconditions pass: run the import on the normalized data.
+        try:
+            report = import_history(engine, normalized_path, project_id, Path(backup_dir))
+        except (ValueError, RuntimeError) as exc:
+            print(f"migrate: import refused: {exc}", file=sys.stderr)
+            return 1
+        try:
+            engine.execute(
+                "UPDATE projects SET workflow_version = %s WHERE project_id = %s",
+                (config.app_version, project_id),
+            )
+        except Exception as exc:  # noqa: BLE001 — the import already committed
+            print(
+                f"migrate: the import succeeded (receipt {report['receipt_id']}) but "
+                f"marking the project post-v7 failed: {exc} — set it by hand: "
+                f"UPDATE projects SET workflow_version = '{config.app_version}' "
+                f"WHERE project_id = '{project_id}'",
+                file=sys.stderr,
+            )
+            return 1
+        print(json.dumps(report, indent=2, default=str))
+        print(
+            f"migrate: {report['counts']['tasks']} tasks imported, "
+            f"{len(report['skipped'])} skipped, {len(report['missing'])} missing artifacts "
+            f"(receipt {report['receipt_id']}); project {project_id!r} is now post-v7 "
+            f"(version {config.app_version})",
+            file=sys.stderr,
+        )
         return 0
     finally:
         engine.close()
@@ -382,12 +635,28 @@ def cmd_spawn(args: argparse.Namespace) -> int:
 
 
 def cmd_drift_check(args: argparse.Namespace) -> int:
-    """Compare the installed bootstrap files against the shipped copies
-    (the Layer 6 Q4 drift gate). Exits 0 when clean, 1 when drifted/missing."""
-    from workflow_app.bootstrap import drift_check
+    """Compare the installed static files in a project dir against the
+    shipped manifest (the Layer 6 Q4 drift gate). Exits 0 when clean, 1
+    when drifted/missing. The install is project-scoped, so the check
+    takes the project dir (default: the current directory). With
+    --repair, apply the manifest and re-merge the hook settings
+    (the drift-check repair)."""
+    from workflow_app.bootstrap import drift_check, repair_static_files
 
     config = load_config()
-    result = drift_check(args.harness or config.harness, config.run_dir)
+    if args.repair:
+        try:
+            report = repair_static_files(args.harness or config.harness, args.project_dir)
+        except ValueError as exc:
+            print(f"drift-check: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(report, indent=2))
+        return 0
+    try:
+        result = drift_check(args.harness or config.harness, args.project_dir)
+    except ValueError as exc:
+        print(f"drift-check: {exc}", file=sys.stderr)
+        return 1
     print(json.dumps(result, indent=2))
     return 0 if not result["drifted"] and not result["missing"] else 1
 
@@ -395,7 +664,7 @@ def cmd_drift_check(args: argparse.Namespace) -> int:
 def cmd_backup(args: argparse.Namespace) -> int:
     """Create the mandatory backup (DB snapshot + instruction files).
 
-    Prints the manifest JSON on stdout. Take this after `migrate` and
+    Prints the manifest JSON on stdout. Take this after `update` and
     before `import-history` (decision #6: backups before migrate are
     mandatory, not advisable).
     """
@@ -470,15 +739,22 @@ def cmd_version(_args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="workflow-app", description="v7 workflow application")
     sub = parser.add_subparsers(dest="command", required=True)
-    init_p = sub.add_parser("init", help="connect, create the schema, register the node, seed, add the project")
-    init_p.add_argument("--project-id", default=None, help="project id to register (e.g. national-asset-income-db)")
-    init_p.add_argument("--project-name", default=None, help="project display name")
-    init_p.add_argument("--repo", default=None, help="project repository path / URL")
-    init_p.add_argument("--node-id", default=None, help="node id (default: persisted in the run dir)")
-    init_p.add_argument("--harness", default="unknown", help="harness this node runs (claude, codex, ...)")
-    init_p.add_argument("--no-bootstrap", action="store_true", help="skip installing the bootstrap files")
+    install_p = sub.add_parser("install", help="install the app: write .env, create the schema, seed, register the node, create a sample project")
+    install_p.add_argument("--env", action="append", default=None, metavar="KEY=VALUE",
+                           help="repeatable: write a WORKFLOW_* key into the .env file and use it for this run "
+                                "(e.g. --env WORKFLOW_DB_DSN=postgresql://workflow@localhost:5432/workflow)")
+    install_p.add_argument("--node-id", default=None, help="node id (default: persisted in the run dir)")
+    init_p = sub.add_parser("init", help="register a new project: create the project row, seed its config, serve the static resources")
+    init_p.add_argument("--name", required=True, help="project id (user-defined, unique)")
+    init_p.add_argument("--location", required=True, help="path to the project root directory")
+    init_p.add_argument("--harness", required=True, choices=["claude", "codex"],
+                        help="which harness the project uses")
     sub.add_parser("seed", help="apply the seed files (idempotent)")
-    sub.add_parser("migrate", help="apply pending migrations, then re-apply the seeds, then run the scenario suite")
+    sub.add_parser("update", help="apply pending migrations, then re-apply the seeds, then run the scenario suite")
+    mg_p = sub.add_parser("migrate", help="migrate a project: post-v7 replaces the static files; pre-v7 imports the normalized history (fail-fast on missing backup / unnormalized data / running app)")
+    mg_p.add_argument("--name", required=True, help="project id to migrate")
+    mg_p.add_argument("--backup", default=None, help="backup directory (must hold a valid manifest)")
+    mg_p.add_argument("--normalized", default=None, help="normalized .history/ directory to import (default: <repo>-normalized/.history)")
     sub.add_parser("eval", help="run the scenario suite (the pre-live form validation)")
     sub.add_parser("selftest", help="run the full selftest (pytest on a scratch DB + MCP contract + eval)")
     sub.add_parser("boot", help="start the daemon")
@@ -507,8 +783,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp_p.add_argument("--role", default="worker", help="role to spawn (default: worker)")
     sp_p.add_argument("--task-id", required=True, help="task id")
     sp_p.add_argument("--phase", required=True, help="phase to work")
-    dc_p = sub.add_parser("drift-check", help="compare the installed bootstrap files against the shipped copies")
+    dc_p = sub.add_parser("drift-check", help="compare the installed static files in a project dir against the shipped manifest")
     dc_p.add_argument("--harness", default=None, help="harness (default: the configured one)")
+    dc_p.add_argument("--project-dir", default=".", help="project directory to check (default: the current directory)")
+    dc_p.add_argument("--repair", action="store_true", help="repair: apply the manifest and re-merge the hook settings")
     bk_p = sub.add_parser("backup", help="create the mandatory backup (DB snapshot + instruction files)")
     bk_p.add_argument("--out", required=True, help="backup directory to create")
     ih_p = sub.add_parser("import-history", help="import a .history/ directory into the DB, once, for one project")
@@ -529,8 +807,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     handler = {
+        "install": cmd_install,
         "init": cmd_init,
         "seed": cmd_seed,
+        "update": cmd_update,
         "migrate": cmd_migrate,
         "eval": cmd_eval,
         "selftest": cmd_selftest,

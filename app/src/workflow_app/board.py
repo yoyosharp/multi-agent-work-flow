@@ -26,6 +26,7 @@ from __future__ import annotations
 import html
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -48,23 +49,31 @@ def _escape(value: Any) -> str:
 
 
 def _page(title: str, body: str) -> bytes:
-    """One server-rendered page: nav + content, no JS, no API calls."""
+    """One server-rendered page: left menu bar + content, no JS, no API calls."""
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><title>{_escape(title)} — workflow board</title>
 <style>
 body {{ font-family: sans-serif; margin: 1em 2em; }}
-nav a {{ margin-right: 1em; }}
+.layout {{ display: flex; gap: 2em; }}
+.sidebar {{ width: 160px; flex-shrink: 0; }}
+.sidebar a {{ display: block; margin-bottom: 0.5em; }}
+main {{ flex: 1; min-width: 0; }}
 table {{ border-collapse: collapse; }}
 th, td {{ border: 1px solid #999; padding: 0.3em 0.6em; text-align: left; }}
 .warning {{ background: #fff3cd; border: 1px solid #cc9; padding: 0.5em; }}
 section {{ margin-bottom: 1.5em; }}
 </style></head>
 <body>
-<nav><a href="/">Tasks</a><a href="/decisions">Pending gates</a>
-<a href="/summary">Summary</a><a href="/status">Status</a></nav>
+<div class="layout">
+<nav class="sidebar"><a href="/">Tasks</a><a href="/decisions">Pending gates</a>
+<a href="/summary">Summary</a><a href="/status">Status</a>
+<a href="/settings">Settings</a></nav>
+<main>
 <h1>{_escape(title)}</h1>
 {body}
+</main>
+</div>
 </body>
 </html>""".encode("utf-8")
 
@@ -392,6 +401,54 @@ def _pending_gates_html(engine: Engine) -> str:
     return "\n".join(parts)
 
 
+def _settings_html(engine: Engine) -> str:
+    """The settings page: the MCP registration function. The user picks a
+    project (explicitly — that is the confirmation of which project the
+    hooks target) and a harness (Claude Code or Codex only), then clicks
+    Install. The install splits in two: the MCP server is registered
+    GLOBALLY (once, in the harness's global config — one server serves
+    all projects), and the hooks/guard are installed project-scoped into
+    the project's repo directory only (Claude:
+    <code>.claude/settings.json</code> and hooks; Codex:
+    <code>.codex/config.toml</code> <code>[features]</code> and
+    <code>.codex/hooks.json</code>)."""
+    projects = engine.fetchall(
+        "SELECT project_id, name, repo FROM projects ORDER BY project_id"
+    )
+    parts = [
+        "<p>The MCP server is registered <strong>globally</strong> (once, in "
+        "the harness's global config — Claude <code>~/.claude.json</code>, "
+        "Codex <code>~/.codex/config.toml</code>). One server serves all "
+        "projects. The hooks/guard are installed <strong>project-scoped</strong> "
+        "into the picked project's repo directory only (Claude: "
+        "<code>.claude/settings.json</code> and hooks; Codex: "
+        "<code>.codex/config.toml</code> <code>[features]</code> and "
+        "<code>.codex/hooks.json</code>).</p>"
+        "<p>Codex loads a project <code>.codex/config.toml</code> only for "
+        "trusted projects — trust the project in Codex or the hooks are "
+        "silently ignored.</p>"
+    ]
+    if not projects:
+        parts.append(
+            "<p>No projects registered yet — run "
+            "<code>workflow-app install</code> first.</p>"
+        )
+        return "\n".join(parts)
+    options = "".join(
+        f"<option value=\"{_escape(row['project_id'])}\">{_escape(row['project_id'])} — "
+        f"{_escape(row.get('name') or '')} ({_escape(row.get('repo') or 'no repo dir')})</option>"
+        for row in projects
+    )
+    parts.append(
+        "<form method=\"post\" action=\"/settings/mcp-install\">"
+        "Project <select name=\"project_id\">" + options + "</select> "
+        "Harness <select name=\"harness\"><option value=\"claude\">Claude Code</option>"
+        "<option value=\"codex\">Codex</option></select> "
+        "<input type=\"submit\" value=\"Install\"></form>"
+    )
+    return "\n".join(parts)
+
+
 def _status_html(engine: Engine) -> str:
     """Live counts: tasks by status, running agents, pending notices, HELD decisions."""
     by_status = engine.fetchall(
@@ -476,6 +533,8 @@ class BoardHandler(BaseHTTPRequestHandler):
                 self._send(200, _page("Control-plane summary", render_summary_html(compose_summary(engine))))
             elif parsed.path == "/status":
                 self._send(200, _page("Status", _status_html(engine)))
+            elif parsed.path == "/settings":
+                self._send(200, _page("Settings", _settings_html(engine)))
             else:
                 self._send(404, _page("Not found", f"<p>No such page: {_escape(parsed.path)}</p>"))
         except Exception as exc:  # noqa: BLE001 — a failed read is not a page
@@ -512,6 +571,52 @@ class BoardHandler(BaseHTTPRequestHandler):
                 phase = form.get("phase", "")
                 spawn_tool(engine, "worker", task_id, phase)
                 self._redirect(f"/tasks/{task_id}")
+            elif parsed.path == "/settings/mcp-install":
+                # The MCP registration function, split in two: the MCP
+                # server is registered globally (once, in the harness's
+                # global config), and the hooks/guard are installed
+                # project-scoped into the picked project's repo dir. The
+                # project select IS the confirmation of which project the
+                # hooks target.
+                from workflow_app.bootstrap import (
+                    HARNESSES,
+                    install_static_resources,
+                    register_mcp_global,
+                )
+
+                project_id = form.get("project_id", "")
+                harness = form.get("harness", "")
+                if harness not in HARNESSES:
+                    raise ValueError(
+                        f"unknown harness {harness!r} (only claude and codex)"
+                    )
+                row = engine.fetchone(
+                    "SELECT project_id, name, repo FROM projects WHERE project_id = %s",
+                    (project_id,),
+                )
+                if row is None:
+                    raise ValueError(f"no such project: {project_id!r}")
+                repo = row.get("repo") or ""
+                if not repo or not Path(repo).is_dir():
+                    raise ValueError(
+                        f"project {project_id!r} has no repo directory on this "
+                        f"machine (repo: {repo!r}) — record the repo for the project first, "
+                        "or install by hand"
+                    )
+                mcp_note = register_mcp_global(harness)
+                installed = install_static_resources(harness, repo)
+                body = (
+                    f"<p>Registered the MCP server <strong>globally</strong> "
+                    f"for harness <strong>{_escape(harness)}</strong> "
+                    f"({mcp_note}), and installed the hooks/guard "
+                    f"project-scoped for project "
+                    f"<strong>{_escape(project_id)}</strong> "
+                    f"({_escape(row.get('name') or '')}) into "
+                    f"<code>{_escape(repo)}</code>.</p><ul>"
+                    + "".join(f"<li>{_escape(item)}</li>" for item in installed)
+                    + "</ul><p><a href=\"/settings\">Back to Settings</a></p>"
+                )
+                self._send(200, _page("MCP installed", body))
             else:
                 self._send(404, _page("Not found", f"<p>No such action: {_escape(parsed.path)}</p>"))
         except Exception as exc:  # noqa: BLE001 — show the refusal, don't swallow it

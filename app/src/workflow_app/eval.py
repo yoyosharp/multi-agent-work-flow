@@ -4,7 +4,7 @@ The scenario suite is the pre-live form validation: synthetic tasks driven
 through the transition tool before any live task runs — legal transitions
 allowed, illegal refused — like v6's eval. The scenarios are data in the
 ``scenarios`` table (seeded from ``seeds/scenarios.json``, migration 0008),
-and the suite is run by ``workflow-app eval`` and by ``migrate`` after
+and the suite is run by ``workflow-app eval`` and by ``update`` after
 seeding.
 
 Each scenario creates a synthetic task (slug ``eval-<scenario_id>``) under
@@ -331,7 +331,7 @@ def run_eval(engine: Engine) -> dict[str, Any]:
     if not scenarios:
         return {
             "scenarios": 0, "passed": 0, "failed": 0, "moves_checked": 0,
-            "failures": ["no scenarios seeded — run `workflow-app migrate` first"],
+            "failures": ["no scenarios seeded — run `workflow-app update` first"],
         }
     plane_agent = _ensure_plane_agent(engine)
     results = [run_scenario(engine, scenario, plane_agent) for scenario in scenarios]

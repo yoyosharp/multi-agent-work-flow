@@ -1,4 +1,4 @@
-"""Phase 1 tests: the 22 tables, the seeds, form validation, init idempotence.
+"""Phase 1 tests: the 22 tables, the seeds, form validation, install idempotence.
 
 Needs a live Postgres (the local dev cluster, database `workflow`). Skipped
 when the DB is unreachable — but Phase 1 is only verified when they run.
@@ -14,7 +14,7 @@ import pytest
 from workflow_app.config import load_config
 from workflow_app.db import connect
 from workflow_app.forms import FormValidationError, validate_form
-from workflow_app.migrate import (
+from workflow_app.update import (
     apply_migrations,
     applied_migrations,
     rollback_migration,
@@ -129,7 +129,7 @@ def test_seeds_are_idempotent() -> None:
     try:
         apply_migrations(engine, MIGRATIONS_DIR)
         apply_seeds(engine, SEEDS_DIR)
-        # Config counts global rows only: project rows come from init, not
+        # Config counts global rows only: project rows come from install, not
         # from the seeds, so the total depends on how many projects exist.
         before = {
             "forms": engine.fetchone("SELECT count(*) AS n FROM forms")["n"],
@@ -216,13 +216,13 @@ def test_config_global_key_is_unique() -> None:
 
 @requires_db
 def test_migrations_roll_forward_and_back() -> None:
-    # Last: it rolls the whole chain back (0009, 0008, 0007, 0006, 0005, 0004,
-    # 0003, 0002), drops the tables, then re-applies, leaving the DB usable.
-    # (Was test_migration_0002_rolls_forward_and_back, when 0002 was the only
-    # migration after the scaffold. Rolling back 0002 alone would drop the
-    # tables while 0003/0004/0005/0006/0007/0008/0009 stayed recorded as applied
-    # — their effects would be gone without being re-applied — so the chain
-    # rolls back together.)
+    # Last: it rolls the whole chain back (0010, 0009, 0008, 0007, 0006, 0005,
+    # 0004, 0003, 0002), drops the tables, then re-applies, leaving the DB
+    # usable. (Was test_migration_0002_rolls_forward_and_back, when 0002 was
+    # the only migration after the scaffold. Rolling back 0002 alone would
+    # drop the tables while 0003/0004/0005/0006/0007/0008/0009/0010 stayed
+    # recorded as applied — their effects would be gone without being
+    # re-applied — so the chain rolls back together, newest first.)
     engine = connect(load_config().db_dsn)
     try:
         apply_migrations(engine, MIGRATIONS_DIR)
@@ -231,6 +231,8 @@ def test_migrations_roll_forward_and_back() -> None:
         assert "0007_guard_policy" in applied_migrations(engine)
         assert "0008_scenarios" in applied_migrations(engine)
         assert "0009_import_receipts" in applied_migrations(engine)
+        assert "0010_project_version" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0010_project_version")
         rollback_migration(engine, MIGRATIONS_DIR, "0009_import_receipts")
         rollback_migration(engine, MIGRATIONS_DIR, "0008_scenarios")
         rollback_migration(engine, MIGRATIONS_DIR, "0007_guard_policy")
@@ -244,7 +246,7 @@ def test_migrations_roll_forward_and_back() -> None:
         assert apply_migrations(engine, MIGRATIONS_DIR) == [
             "0002_schema", "0003_phase_status", "0004_decision_release",
             "0005_watcher_template", "0006_status_cancel", "0007_guard_policy",
-            "0008_scenarios", "0009_import_receipts",
+            "0008_scenarios", "0009_import_receipts", "0010_project_version",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)

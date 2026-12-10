@@ -1,0 +1,29 @@
+{
+  "app_version": "7.0.1",
+  "files": [
+    {
+      "src": "hooks/domain-guard.sh",
+      "dest": ".claude/hooks/domain-guard.sh",
+      "harness": "claude",
+      "sha256": "bde37671bedd0a4e7b4cc8ac11203155d65360f15f74f5874ca1e2723eb3549e"
+    },
+    {
+      "src": "hooks/wake-gate.sh",
+      "dest": ".claude/hooks/wake-gate.sh",
+      "harness": "claude",
+      "sha256": "b38a9eb5fccb52f654fc934d11123948e4a52d230899e59c6cd7507436f64d28"
+    },
+    {
+      "src": "hooks/domain-guard-codex.sh",
+      "dest": ".codex/hooks/domain-guard.sh",
+      "harness": "codex",
+      "sha256": "085775139d7270b9b881ac8fbbd1345f76999efa2acd27670bf53afb4eb9bb4e"
+    },
+    {
+      "src": "boot-instruction.md",
+      "dest": ".workflow/boot-instruction.md",
+      "harness": "both",
+      "sha256": "ca3aa9fd82c1ec59fa8d53e3bfe47b8da5f1d60e3312f40298d154468a3dc710"
+    }
+  ]
+}

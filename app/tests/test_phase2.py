@@ -53,7 +53,7 @@ requires_db = pytest.mark.skipif(not _db_available(), reason="no local Postgres"
 
 
 def _ensure_project(engine) -> None:
-    """The project row comes from init, not from the seeds — and Phase 1's
+    """The project row comes from install, not from the seeds — and Phase 1's
     rollback test drops and re-creates the schema, which wipes it. Make sure
     it exists before a test inserts tasks."""
     engine.execute(
@@ -245,7 +245,7 @@ def test_register_agent_idempotent_and_node_check() -> None:
     engine = connect(load_config().db_dsn)
     pid, harness = 999992, "pytest"
     agent_id = f"{harness}:{pid}"
-    # Receipts come from init, not from the seeds — and Phase 1's rollback
+    # Receipts come from install, not from the seeds — and Phase 1's rollback
     # test wipes them. Make sure one exists for the node this test uses.
     node_id = "test-phase2-node"
     try:

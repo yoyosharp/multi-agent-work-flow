@@ -51,7 +51,9 @@ ROLE_TOOLS: dict[str, list[str]] = {
         "ack_decision(decision)",
     ],
     "helper": [
+        "install",
         "init",
+        "update",
         "migrate",
         "guard_check(action, role)",
     ],

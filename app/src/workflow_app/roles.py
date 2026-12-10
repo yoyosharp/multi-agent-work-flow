@@ -9,7 +9,7 @@ server recovery).
 Rules carried over from v6:
 - An unclaimed session is a plane by default; re-declaring a DIFFERENT role
   is blocked.
-- The node must be registered via init before its agents register (Phase 1
+- The node must be registered via install before its agents register (Phase 1
   note: agents.node_id has no DB-level FK, so the app enforces it here).
 - The agent identity is pid + harness (+ cmdline when the caller knows it);
   the registered identity is preferred over a comm check, so node launchers
@@ -50,7 +50,7 @@ def _node_is_registered(engine: Engine, node_id: str) -> bool:
 
 def _check_node(engine: Engine, node_id: str | None) -> None:
     if node_id is not None and not _node_is_registered(engine, node_id):
-        raise RoleError(f"node {node_id!r} is not registered via init")
+        raise RoleError(f"node {node_id!r} is not registered via install")
 
 
 def _upsert_agent(

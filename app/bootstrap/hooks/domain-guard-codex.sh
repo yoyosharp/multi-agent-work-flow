@@ -2,7 +2,7 @@
 # domain-guard-codex.sh — PreToolUse hook for the v7 workflow app (Codex).
 #
 # Contract: Codex runs this before every matched tool call (wired in
-# ~/.codex/hooks.json by `workflow-app init`). Input: hook JSON on stdin
+# the project's .codex/hooks.json by the board settings install). Input: hook JSON on stdin
 # (tool_name, tool_input.file_path / tool_input.command, cwd). Output: a
 # JSON decision on stdout — {"decision": "allow"} or {"decision": "deny",
 # "reason": "..."} — and ALWAYS exit 0 (a non-zero exit is treated by

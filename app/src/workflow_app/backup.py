@@ -23,9 +23,9 @@ to the backup's contents, and the instruction files are copied back. A
 restore predates the import, so the import receipt is gone and a re-import
 is possible afterwards. The restore refuses without ``--confirm`` (it
 replaces the DB). Schema changes made after the backup are not in the
-dump — re-run ``migrate`` after a restore to re-apply them.
+dump — re-run ``update`` after a restore to re-apply them.
 
-The backup is taken AFTER ``migrate`` (so the dump includes the current
+The backup is taken AFTER ``update`` (so the dump includes the current
 schema, including the import_receipts table) and BEFORE ``import-history``.
 The import refuses without a valid backup.
 """
@@ -44,7 +44,7 @@ from urllib.parse import urlparse
 from workflow_app import __version__
 from workflow_app.config import Config
 from workflow_app.db import Engine
-from workflow_app.migrate import applied_migrations
+from workflow_app.update import applied_migrations
 
 APP_DIR = Path(__file__).resolve().parent.parent.parent
 SHIPPED_BOOTSTRAP_DIR = APP_DIR / "bootstrap"

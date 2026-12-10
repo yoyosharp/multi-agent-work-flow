@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "workflow-app"
-version = "7.0.0a0"
+version = "7.0.1"
 description = "v7 workflow application — application-driven orchestration. The plane orchestrates; the app provides the tools."
 requires-python = ">=3.12"
 dependencies = [

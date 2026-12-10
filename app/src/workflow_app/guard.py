@@ -74,7 +74,7 @@ def load_policy(engine: Engine) -> dict[str, Any]:
         (POLICY_NAME,),
     )
     if row is None:
-        raise ValueError(f"no guard policy {POLICY_NAME!r} seeded — run migrate")
+        raise ValueError(f"no guard policy {POLICY_NAME!r} seeded — run update")
     rule = row.get("rule") or {}
     if not isinstance(rule, dict):
         raise ValueError(f"guard policy {POLICY_NAME!r} is not a JSON object")

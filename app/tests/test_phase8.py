@@ -153,14 +153,14 @@ def test_mcp_contract_check() -> None:
 
 
 @requires_db
-def test_migrate_gate_blocks_on_failed_eval(monkeypatch) -> None:
-    """``migrate`` runs the eval after seeding and exits non-zero when it
+def test_update_gate_blocks_on_failed_eval(monkeypatch) -> None:
+    """``update`` runs the eval after seeding and exits non-zero when it
     fails (the version transition is blocked); it exits 0 when it passes.
     The eval itself is monkeypatched here — the real suite is covered by
     test_eval_full_run_passes; this tests the gate, not the scenarios."""
     import workflow_app.eval as eval_module
     import workflow_app.selftest as selftest_module
-    from workflow_app.cli import cmd_migrate
+    from workflow_app.cli import cmd_update
 
     monkeypatch.setattr(selftest_module, "record_verification", lambda *a, **k: False)
 
@@ -171,7 +171,7 @@ def test_migrate_gate_blocks_on_failed_eval(monkeypatch) -> None:
             "failures": ["fake: the gate must block"],
         },
     )
-    assert cmd_migrate(argparse.Namespace()) == 1
+    assert cmd_update(argparse.Namespace()) == 1
 
     monkeypatch.setattr(
         eval_module, "run_eval",
@@ -180,7 +180,7 @@ def test_migrate_gate_blocks_on_failed_eval(monkeypatch) -> None:
             "failures": [],
         },
     )
-    assert cmd_migrate(argparse.Namespace()) == 0
+    assert cmd_update(argparse.Namespace()) == 0
 
 
 @requires_db

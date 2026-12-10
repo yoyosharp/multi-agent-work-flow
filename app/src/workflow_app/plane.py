@@ -171,7 +171,7 @@ def create_task(
     form = _latest_form(engine, form_id)
     project = engine.fetchone("SELECT 1 AS ok FROM projects WHERE project_id = %s", (project_id,))
     if project is None:
-        raise ValueError(f"no such project: {project_id!r} (register it via init first)")
+        raise ValueError(f"no such project: {project_id!r} (add the project first)")
     first_phase = (form.get("phases") or [{}])[0].get("phase")
     if not first_phase:
         raise ValueError(f"form {form_id!r} has no phases")
