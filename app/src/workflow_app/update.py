@@ -17,13 +17,13 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from workflow_app.db import Engine
+from workflow_app.db import Engine, now_epoch
 
 MIGRATIONS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
     migration varchar PRIMARY KEY,
     checksum varchar NOT NULL,
-    applied_at timestamp NOT NULL DEFAULT now()
+    applied_at bigint
 )
 """
 
@@ -77,8 +77,8 @@ def apply_migrations(engine: Engine, migrations_dir: Path) -> list[str]:
         with engine.transaction():
             engine.execute(sql)
             engine.execute(
-                "INSERT INTO schema_migrations (migration, checksum) VALUES (%s, %s)",
-                (name, _checksum(sql)),
+                "INSERT INTO schema_migrations (migration, checksum, applied_at) VALUES (%s, %s, %s)",
+                (name, _checksum(sql), now_epoch()),
             )
         applied.append(name)
     return applied

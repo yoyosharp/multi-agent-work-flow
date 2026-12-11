@@ -109,14 +109,14 @@ def test_duplicate_phase_second_test_result_review_reachable() -> None:
     task_id = "test-phase8-dup-phase"
     try:
         _ensure_project(engine)
-        plane = declare_role(engine, "plane", pid=999992, harness="pytest")
+        plane = declare_role(engine, "plane", pid=999992, harness="pytest", project_id=PROJECT)
         create_task(engine, "feature", "dup phase check", PROJECT,
                     task_id=task_id, agent_id=plane["agent_id"])
         form = engine.fetchone(
             "SELECT phases, gates, artifacts FROM forms WHERE form_id = 'feature'"
         )
-        form = {"phases": form["phases"], "gates": form["gates"],
-                "artifacts": form["artifacts"]}
+        form = {"phases": json.loads(form["phases"]), "gates": json.loads(form["gates"]),
+                "artifacts": json.loads(form["artifacts"])}
         for target in (
             "plan", "plan-review", "human-approval", "impl", "section-3-1", "fix",
             "unit-test", "test-result-review", "manual-test", "test-result-review",

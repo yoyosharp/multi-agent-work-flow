@@ -52,7 +52,7 @@ from pathlib import Path
 from typing import Any
 
 from workflow_app.audit import record_audit
-from workflow_app.db import Engine
+from workflow_app.db import Engine, parse_json
 from workflow_app.roles import ROLES
 
 # The guard policy row this engine reads (seeded by migration 0007).
@@ -75,7 +75,7 @@ def load_policy(engine: Engine) -> dict[str, Any]:
     )
     if row is None:
         raise ValueError(f"no guard policy {POLICY_NAME!r} seeded — run update")
-    rule = row.get("rule") or {}
+    rule = parse_json(row.get("rule")) or {}
     if not isinstance(rule, dict):
         raise ValueError(f"guard policy {POLICY_NAME!r} is not a JSON object")
     return rule
@@ -248,7 +248,7 @@ def _holding_tokens(engine: Engine, task_id: str | None, worker_id: str | None) 
     )
     tokens: list[str] = []
     for row in rows:
-        for tok in row.get("resource_tokens") or []:
+        for tok in parse_json(row.get("resource_tokens")) or []:
             tok = str(tok).strip().rstrip("/").lstrip("./")
             if "/" in tok:
                 tokens.append(tok)

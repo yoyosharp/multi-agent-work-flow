@@ -21,7 +21,7 @@ from pathlib import Path
 import pytest
 
 from workflow_app.config import load_config
-from workflow_app.db import connect
+from workflow_app.db import connect, now_epoch
 from workflow_app.plane import create_task, request_review
 from workflow_app.roles import RoleError, declare_role
 from workflow_app.worker import (
@@ -32,6 +32,7 @@ from workflow_app.worker import (
     liveness,
     log_work,
     record_review,
+    resolve_artifact_ref,
     send_inbox,
     submit_artifact,
 )
@@ -91,7 +92,7 @@ def _worker(engine, pid: int, task_id: str | None = None) -> str:
 
 
 def _plane(engine, pid: int) -> str:
-    row = declare_role(engine, "plane", pid=pid, harness="test")
+    row = declare_role(engine, "plane", pid=pid, harness="test", project_id=PROJECT)
     return row["agent_id"]
 
 
@@ -112,7 +113,7 @@ def test_claim_grants_declared():
     worker_id = None
     try:
         _insert_task(engine, task_id)
-        worker_id = _worker(engine, 99101)
+        worker_id = _worker(engine, 99101, task_id)
         result = _claim_charter(engine, task_id, worker_id)
         assert result["granted"] is True
         assert result["status"] == "DECLARED"
@@ -132,8 +133,8 @@ def test_claim_denied_on_conflict_records_denied_row():
     worker_a = worker_b = None
     try:
         _insert_task(engine, task_id)
-        worker_a = _worker(engine, 99102)
-        worker_b = _worker(engine, 99103)
+        worker_a = _worker(engine, 99102, task_id)
+        worker_b = _worker(engine, 99103, task_id)
         first = _claim_charter(engine, task_id, worker_a)
         assert first["granted"] is True
         second = _claim_charter(engine, task_id, worker_b)
@@ -160,7 +161,7 @@ def test_claim_refuses_wrong_phase_and_empty_evidence():
     worker_id = None
     try:
         _insert_task(engine, task_id)  # phase charter
-        worker_id = _worker(engine, 99104)
+        worker_id = _worker(engine, 99104, task_id)
         with pytest.raises(ValueError, match="not 'impl'"):
             claim(engine, task_id, "impl", ["impl"], "evidence", agent_id=worker_id)
         with pytest.raises(ValueError, match="resource token"):
@@ -203,7 +204,7 @@ def test_submit_artifact_records_document_and_upserts():
     worker_id = None
     try:
         _insert_task(engine, task_id)
-        worker_id = _worker(engine, 99105)
+        worker_id = _worker(engine, 99105, task_id)
         _claim_charter(engine, task_id, worker_id)
         row = submit_artifact(engine, task_id, "brief-impl.md",
                               content_ref="/tmp/brief-impl.md", agent_id=worker_id)
@@ -234,7 +235,7 @@ def test_submit_artifact_validates_commit_lists():
     worker_id = None
     try:
         _insert_task(engine, task_id, phase="impl")
-        worker_id = _worker(engine, 99106)
+        worker_id = _worker(engine, 99106, task_id)
         claim(engine, task_id, "impl", ["impl"], "impl evidence", agent_id=worker_id)
         with pytest.raises(ValueError, match="JSON array of commit SHAs"):
             submit_artifact(engine, task_id, "impl-commits",
@@ -251,14 +252,71 @@ def test_submit_artifact_validates_commit_lists():
 
 
 @requires_db
+def test_submit_artifact_content_ref_resolves_across_nodes(tmp_path: Path) -> None:
+    """Item 8 (task memory, advice only): an absolute path under the repo
+    on node A is stored repo-relative and resolves to node B's repo path;
+    an absolute path outside the repo is refused (it cannot resolve
+    elsewhere)."""
+    engine = connect(load_config().db_dsn)
+    task_id = "test-phase4-artifact-8"
+    node_a, node_b = "test-phase4-node-a", "test-phase4-node-b"
+    repo_a, repo_b = tmp_path / "repo-a", tmp_path / "repo-b"
+    repo_a.mkdir()
+    repo_b.mkdir()
+    (repo_a / "brief-impl.md").write_text("# impl\n", encoding="utf-8")
+    outside = tmp_path / "outside.md"
+    outside.write_text("# outside\n", encoding="utf-8")
+    worker_id = None
+    try:
+        _insert_task(engine, task_id)
+        for node_id, repo in ((node_a, repo_a), (node_b, repo_b)):
+            engine.execute(
+                "INSERT INTO nodes (node_id) VALUES (%s) ON CONFLICT (node_id) DO NOTHING",
+                (node_id,),
+            )
+            engine.execute(
+                """INSERT INTO project_locations (project_id, node_id, repo, harness)
+                   VALUES (%s, %s, %s, 'test')
+                   ON CONFLICT (project_id, node_id) DO UPDATE SET repo = EXCLUDED.repo""",
+                (PROJECT, node_id, str(repo)),
+            )
+        worker_id = declare_role(
+            engine, "worker", task_id=task_id, pid=99122, harness="test",
+            node_id=node_a,
+        )["agent_id"]
+        _claim_charter(engine, task_id, worker_id)
+        row = submit_artifact(engine, task_id, "brief-impl.md",
+                              content_ref=str(repo_a / "brief-impl.md"),
+                              agent_id=worker_id)
+        assert row["content_ref"] == "brief-impl.md"
+        assert resolve_artifact_ref(engine, task_id, "brief-impl.md",
+                                    node_id=node_b) == str(repo_b / "brief-impl.md")
+        with pytest.raises(ValueError, match="cannot resolve from another node"):
+            submit_artifact(engine, task_id, "brief-impl.md",
+                            content_ref=str(outside), agent_id=worker_id)
+    finally:
+        _cleanup_task(engine, task_id)
+        if worker_id:
+            _cleanup_agent(engine, worker_id)
+        engine.execute(
+            "DELETE FROM project_locations WHERE project_id = %s AND node_id IN (%s, %s)",
+            (PROJECT, node_a, node_b),
+        )
+        engine.execute(
+            "DELETE FROM nodes WHERE node_id IN (%s, %s)", (node_a, node_b)
+        )
+        engine.close()
+
+
+@requires_db
 def test_submit_artifact_refuses_row_kind_undeclared_and_unclaimed():
     engine = connect(load_config().db_dsn)
     task_id = "test-phase4-artifact-3"
     worker_id = other_id = None
     try:
         _insert_task(engine, task_id)
-        worker_id = _worker(engine, 99107)
-        other_id = _worker(engine, 99108)
+        worker_id = _worker(engine, 99107, task_id)
+        other_id = _worker(engine, 99108, task_id)
         _claim_charter(engine, task_id, worker_id)
         with pytest.raises(ValueError, match="ask_qa"):
             submit_artifact(engine, task_id, "qa.md",
@@ -292,7 +350,7 @@ def test_log_work_appends_and_is_the_liveness_signal():
     worker_id = None
     try:
         _insert_task(engine, task_id)
-        worker_id = _worker(engine, 99109)
+        worker_id = _worker(engine, 99109, task_id)
         row = log_work(engine, task_id, "read the charter, started the fix",
                        agent_id=worker_id)
         assert row["entry"] == "read the charter, started the fix"
@@ -315,7 +373,7 @@ def test_send_inbox_creates_held_entry():
     worker_id = None
     try:
         _insert_task(engine, task_id)
-        worker_id = _worker(engine, 99110)
+        worker_id = _worker(engine, 99110, task_id)
         row = send_inbox(engine, task_id, "plane", "work_report",
                          {"summary": "impl done"}, agent_id=worker_id)
         assert row["status"] == "HELD"
@@ -341,7 +399,7 @@ def test_ask_qa_creates_open_question():
     worker_id = None
     try:
         _insert_task(engine, task_id)
-        worker_id = _worker(engine, 99111)
+        worker_id = _worker(engine, 99111, task_id)
         row = ask_qa(engine, task_id, "is the 401 the right status here?",
                      agent_id=worker_id)
         assert row["status"] == "OPEN"
@@ -369,7 +427,7 @@ def test_record_review_records_verdict_and_notifies_plane():
     try:
         _insert_task(engine, task_id)
         plane_id = _plane(engine, 99112)
-        worker_id = _worker(engine, 99113)
+        worker_id = _worker(engine, 99113, task_id)
         slot = request_review(engine, task_id, "section-3-1", agent_id=plane_id)
         row = record_review(engine, slot["review_id"], "PASS",
                             [{"finding": "F1", "verdict": "FIX"}],
@@ -400,7 +458,7 @@ def test_record_review_refuses_bad_verdict_and_findings():
     try:
         _insert_task(engine, task_id)
         plane_id = _plane(engine, 99114)
-        worker_id = _worker(engine, 99115)
+        worker_id = _worker(engine, 99115, task_id)
         slot = request_review(engine, task_id, "section-3-1", agent_id=plane_id)
         with pytest.raises(ValueError, match="verdict must be one of"):
             record_review(engine, slot["review_id"], "MAYBE", agent_id=worker_id)
@@ -429,16 +487,14 @@ def test_heartbeat_updates_and_refuses_unknown_agent():
     try:
         worker_id = _worker(engine, 99116)
         engine.execute(
-            "UPDATE agents SET last_heartbeat = now() - interval '2 hours' "
-            "WHERE agent_id = %s",
-            (worker_id,),
+            "UPDATE agents SET last_heartbeat = %s WHERE agent_id = %s",
+            (now_epoch() - 2 * 3600, worker_id),
         )
         row = heartbeat(engine, agent_id=worker_id)
         assert row["agent_id"] == worker_id
         age = engine.fetchone(
-            "SELECT EXTRACT(EPOCH FROM (now() - last_heartbeat)) AS s FROM agents "
-            "WHERE agent_id = %s",
-            (worker_id,),
+            "SELECT %s - last_heartbeat AS s FROM agents WHERE agent_id = %s",
+            (now_epoch(), worker_id),
         )
         assert age["s"] < 60
         with pytest.raises(ValueError, match="no such agent"):
@@ -471,9 +527,8 @@ def test_liveness_two_signals():
         # A stale agent: heartbeat 2h old, no worklog -> not live.
         stale_id = _worker(engine, 99118, task_id)
         engine.execute(
-            "UPDATE agents SET last_heartbeat = now() - interval '2 hours' "
-            "WHERE agent_id = %s",
-            (stale_id,),
+            "UPDATE agents SET last_heartbeat = %s WHERE agent_id = %s",
+            (now_epoch() - 2 * 3600, stale_id),
         )
         result = liveness(engine, agent_id=stale_id, caller_id=worker_id)
         assert result["agents"][0]["live"] is False
@@ -513,7 +568,7 @@ def test_ack_decision_consumes_released_entry():
     worker_id = None
     try:
         _insert_task(engine, task_id)
-        worker_id = _worker(engine, 99120)
+        worker_id = _worker(engine, 99120, task_id)
         sent = send_inbox(engine, task_id, "worker", "decision",
                           {"gate": "manual-test-question", "verdict": "PASS"},
                           agent_id=worker_id)
@@ -546,7 +601,7 @@ def test_ack_decision_refuses_wrong_role():
     worker_id = None
     try:
         _insert_task(engine, task_id)
-        worker_id = _worker(engine, 99121)
+        worker_id = _worker(engine, 99121, task_id)
         sent = send_inbox(engine, task_id, "plane", "decision",
                           {"gate": "x"}, agent_id=worker_id)
         engine.execute(

@@ -136,13 +136,12 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from workflow_app.audit import record_audit
 from workflow_app.backup import read_manifest
-from workflow_app.db import Engine
+from workflow_app.db import Engine, iso_to_epoch, now_epoch, parse_json_fields
 
 STATUSES = {"PLANNED", "IN_PROGRESS", "IN_REVIEW", "DONE", "DELIVERED", "CANCEL"}
 TERMINAL_STATUSES = {"DONE", "DELIVERED", "CANCEL"}
@@ -471,7 +470,9 @@ def parse_worklog(text: str) -> tuple[list[dict[str, Any]], str | None,
             continue
         match = WORKLOG_RE.match(line)
         if match is not None:
-            when = datetime.fromisoformat(f"{match.group(1)}T{match.group(2)}:00+00:00")
+            # Epoch seconds (design §3.1): the parsed timestamp is
+            # converted at the parse site, not at the INSERT.
+            when = iso_to_epoch(f"{match.group(1)}T{match.group(2)}:00+00:00")
             phase = match.group(4)
             if phase is not None:
                 last_phase = phase
@@ -492,7 +493,7 @@ def parse_worklog(text: str) -> tuple[list[dict[str, Any]], str | None,
                     f"~{real.group(2)}:{real.group(3)}x → "
                     f"{real.group(2)}:{minutes:02d} (x replaced by 0)"
                 )
-            when = datetime.fromisoformat(
+            when = iso_to_epoch(
                 f"{real.group(1)}T{real.group(2)}:{minutes:02d}:00+07:00"
             )
             title = real.group(6).rstrip("*").strip()
@@ -974,7 +975,9 @@ def _load_form(engine: Engine, form_id: str) -> dict[str, Any]:
     )
     if row is None:
         raise ValueError(f"no such form in the registry: {form_id!r}")
-    return row
+    # The form's JSON columns are stored as TEXT (design §3.1): parse them
+    # back into lists at the fetch site.
+    return parse_json_fields(row, "phases", "gates", "artifacts")
 
 
 def _phase_entry(form: dict[str, Any], phase: str) -> dict[str, Any] | None:
@@ -1069,7 +1072,7 @@ def import_history(engine: Engine, history_dir: Path, project_id: str,
             skipped.append({"task_id": task_id, "reason": "no Desc/Scope/Goal line in the TASK_LIST entry"})
             continue
         try:
-            created = datetime.fromisoformat(f"{task_id[:10]}T00:00:00+00:00")
+            created = iso_to_epoch(f"{task_id[:10]}T00:00:00+00:00")
         except ValueError:
             skipped.append({"task_id": task_id, "reason": "task id does not start with a date"})
             continue
@@ -1285,6 +1288,9 @@ def import_history(engine: Engine, history_dir: Path, project_id: str,
     }
 
     # --- Insert (one transaction: all rows or none) -----------------------
+    # Imported rows carry the task's own time (the task-id date) as
+    # created_at — the history files record no finer timestamp for them.
+    task_created = {t["task_id"]: t["created_at"] for t in tasks}
     manifest_sha = _file_sha256(backup_dir / "manifest.json")
     with engine.transaction():
         for task in tasks:
@@ -1297,30 +1303,30 @@ def import_history(engine: Engine, history_dir: Path, project_id: str,
             )
             for claim in task["claims"]:
                 engine.execute(
-                    """INSERT INTO claims (task_id, worker_id, phase, resource_tokens, status)
-                       VALUES (%s, %s, %s, %s::jsonb, %s)""",
+                    """INSERT INTO claims (task_id, worker_id, phase, resource_tokens, status, created_at)
+                       VALUES (%s, %s, %s, %s, %s, %s)""",
                     (task["task_id"], claim["worker_id"], claim["phase"],
-                     json.dumps(claim["resource_tokens"]), claim["status"]),
+                     json.dumps(claim["resource_tokens"]), claim["status"], task["created_at"]),
                 )
             for decision in task["decisions"]:
                 engine.execute(
-                    """INSERT INTO decisions (task_id, gate, verdict, decided_by, status)
-                       VALUES (%s, %s, %s, %s, %s)""",
+                    """INSERT INTO decisions (task_id, gate, verdict, decided_by, status, created_at)
+                       VALUES (%s, %s, %s, %s, %s, %s)""",
                     (task["task_id"], decision["gate"], decision["verdict"],
-                     decision["decided_by"], decision["status"]),
+                     decision["decided_by"], decision["status"], task["created_at"]),
                 )
             for review in task["reviews"]:
                 engine.execute(
-                    """INSERT INTO reviews (task_id, phase, reviewer, verdict, findings)
-                       VALUES (%s, %s, %s, %s, %s::jsonb)""",
+                    """INSERT INTO reviews (task_id, phase, reviewer, verdict, findings, created_at)
+                       VALUES (%s, %s, %s, %s, %s, %s)""",
                     (task["task_id"], review["phase"], review["reviewer"],
-                     review["verdict"], json.dumps(review["findings"])),
+                     review["verdict"], json.dumps(review["findings"]), task["created_at"]),
                 )
             for qa in task["qa"]:
                 engine.execute(
-                    """INSERT INTO qa (task_id, question, answer, status)
-                       VALUES (%s, %s, %s, %s)""",
-                    (task["task_id"], qa["question"], qa["answer"], qa["status"]),
+                    """INSERT INTO qa (task_id, question, answer, status, created_at)
+                       VALUES (%s, %s, %s, %s, %s)""",
+                    (task["task_id"], qa["question"], qa["answer"], qa["status"], task["created_at"]),
                 )
             for entry in task["worklog"]:
                 engine.execute(
@@ -1330,34 +1336,36 @@ def import_history(engine: Engine, history_dir: Path, project_id: str,
                 )
             for artifact in task["artifacts"]:
                 engine.execute(
-                    """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref)
-                       VALUES (%s, %s, %s, %s, %s, %s)""",
+                    """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref, created_at)
+                       VALUES (%s, %s, %s, %s, %s, %s, %s)""",
                     (task["task_id"], artifact["name"], artifact["phase"],
-                     artifact["kind"], artifact["required"], artifact["content_ref"]),
+                     artifact["kind"], artifact["required"], artifact["content_ref"], task["created_at"]),
                 )
         for row in kept_inbox:
             engine.execute(
-                """INSERT INTO inbox (task_id, sender, recipient_role, message_type, body, status)
-                   VALUES (%s, %s, %s, %s, %s::jsonb, %s)""",
+                """INSERT INTO inbox (task_id, sender, recipient_role, message_type, body, status, created_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s)""",
                 (row["task_id"], row["sender"], row["recipient_role"], row["message_type"],
-                 json.dumps(row["body"]), row["status"]),
+                 json.dumps(row["body"]), row["status"],
+                 task_created.get(row["task_id"], now_epoch())),
             )
         for row in kept_notices:
             engine.execute(
-                """INSERT INTO notices (task_id, recipient_role, notice_type, body, is_pending)
-                   VALUES (%s, %s, %s, %s::jsonb, %s)""",
+                """INSERT INTO notices (task_id, recipient_role, notice_type, body, is_pending, created_at)
+                   VALUES (%s, %s, %s, %s, %s, %s)""",
                 (row["task_id"], row["recipient_role"], row["notice_type"],
-                 json.dumps(row["body"]), bool(row["is_pending"])),
+                 json.dumps(row["body"]), bool(row["is_pending"]),
+                 task_created.get(row["task_id"], now_epoch())),
             )
         receipt = engine.fetchone(
             """INSERT INTO import_receipts
                (project_id, history_path, backup_path, backup_manifest_sha,
-                counts, skipped, missing, unmatched_files, status)
-               VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, 'completed')
+                counts, skipped, missing, unmatched_files, status, created_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'completed', %s)
                RETURNING receipt_id""",
             (project_id, str(history_dir), str(backup_dir), manifest_sha,
              json.dumps(counts), json.dumps(skipped), json.dumps(missing),
-             json.dumps(unmatched_files)),
+             json.dumps(unmatched_files), now_epoch()),
         )
         record_audit(engine, "import", project_id, "history-import", "import-history")
 

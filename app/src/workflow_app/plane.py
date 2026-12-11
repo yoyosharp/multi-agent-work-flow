@@ -64,7 +64,7 @@ from typing import Any
 from workflow_app import __version__
 from workflow_app.assembly import _effective_config
 from workflow_app.audit import record_audit
-from workflow_app.db import Engine
+from workflow_app.db import Engine, now_epoch, parse_json, parse_json_fields
 from workflow_app.evidence import verify_close_evidence
 from workflow_app.human import defer_covered
 from workflow_app.roles import ROLES, RoleError, require_role
@@ -110,7 +110,12 @@ def _latest_form(engine: Engine, form_id: str) -> dict[str, Any]:
     )
     if row is None:
         raise ValueError(f"no such form: {form_id!r}")
-    return row
+    # The form's JSON columns are stored as TEXT (design §3.1): parse them
+    # back into lists / objects at the fetch site.
+    return parse_json_fields(
+        row, "phases", "gates", "artifacts", "charter_requirements",
+        "done_criteria", "carve_outs",
+    )
 
 
 def _phase_entry(form: dict[str, Any], phase: str) -> dict[str, Any] | None:
@@ -145,6 +150,86 @@ def _task_or_raise(engine: Engine, task_id: str) -> dict[str, Any]:
     return task
 
 
+def _check_plane_scope(engine: Engine, agent_id: str | None, task: dict[str, Any]) -> None:
+    """Enforce plane project scoping + the node lock (design §2.5, item 4).
+
+    A declared plane manages only tasks in the project it claimed, and
+    only claimed tasks locked to its own node. An unregistered caller
+    (agent_id None, or no agents row) is NOT scoped — it is the board /
+    human operator, and its actions are explicit human actions, one per
+    Submit. A registered non-plane caller never reaches here (require_role
+    already refused it). A plane that has not claimed a project (project_id
+    NULL) manages nothing until it declares with project_id.
+    """
+    if agent_id is None:
+        return
+    row = engine.fetchone(
+        "SELECT role, project_id, node_id FROM agents WHERE agent_id = %s",
+        (agent_id,),
+    )
+    if row is None or row["role"] != "plane":
+        return
+    claimed = row.get("project_id")
+    if claimed is None:
+        raise RoleError(
+            "this plane has not claimed a project — declare_role with "
+            "project_id first"
+        )
+    if task["project_id"] != claimed:
+        raise RoleError(
+            f"task {task['task_id']!r} belongs to project {task['project_id']!r}, "
+            f"not the plane's claimed project {claimed!r}"
+        )
+    # Node lock: a claimed task is locked to the node it was claimed on
+    # (the holding claim's worker's node). The check applies only when
+    # both nodes are known; an unclaimed task has no lock.
+    plane_node = row.get("node_id")
+    if plane_node is None:
+        return
+    holding = engine.fetchone(
+        """SELECT worker_id FROM claims WHERE task_id = %s AND phase = %s
+           AND status = ANY(%s) ORDER BY claim_id DESC LIMIT 1""",
+        (task["task_id"], task["phase"], list(HOLDING_CLAIM_STATUSES)),
+    )
+    if holding is None:
+        return
+    worker = engine.fetchone(
+        "SELECT node_id FROM agents WHERE agent_id = %s", (holding["worker_id"],)
+    )
+    worker_node = worker.get("node_id") if worker is not None else None
+    if worker_node is not None and worker_node != plane_node:
+        raise RoleError(
+            f"task {task['task_id']!r} is claimed on node {worker_node!r}, not "
+            f"this plane's node {plane_node!r} — a plane does not manage a "
+            "task whose worker is on another node"
+        )
+
+
+def _check_plane_scope_project(
+    engine: Engine, agent_id: str | None, project_id: str
+) -> None:
+    """The create_task half of _check_plane_scope: the plane creates tasks
+    only in the project it claimed."""
+    if agent_id is None:
+        return
+    row = engine.fetchone(
+        "SELECT role, project_id FROM agents WHERE agent_id = %s", (agent_id,)
+    )
+    if row is None or row["role"] != "plane":
+        return
+    claimed = row.get("project_id")
+    if claimed is None:
+        raise RoleError(
+            "this plane has not claimed a project — declare_role with "
+            "project_id first"
+        )
+    if project_id != claimed:
+        raise RoleError(
+            f"cannot create a task in project {project_id!r} — the plane's "
+            f"claimed project is {claimed!r}"
+        )
+
+
 # ---------------------------------------------------------------------------
 # create_task / update_task
 # ---------------------------------------------------------------------------
@@ -172,6 +257,7 @@ def create_task(
     project = engine.fetchone("SELECT 1 AS ok FROM projects WHERE project_id = %s", (project_id,))
     if project is None:
         raise ValueError(f"no such project: {project_id!r} (add the project first)")
+    _check_plane_scope_project(engine, agent_id, project_id)
     first_phase = (form.get("phases") or [{}])[0].get("phase")
     if not first_phase:
         raise ValueError(f"form {form_id!r} has no phases")
@@ -179,10 +265,12 @@ def create_task(
     if engine.fetchone("SELECT 1 AS ok FROM tasks WHERE task_id = %s", (slug,)):
         raise ValueError(f"task already exists: {slug!r}")
     with engine.transaction():
+        now = now_epoch()
         engine.execute(
-            """INSERT INTO tasks (task_id, project_id, form_id, form_version, status, phase, goal)
-               VALUES (%s, %s, %s, %s, 'PLANNED', %s, %s)""",
-            (slug, project_id, form_id, form["form_version"], first_phase, goal),
+            """INSERT INTO tasks (task_id, project_id, form_id, form_version, status, phase, goal,
+                                  created_at, updated_at)
+               VALUES (%s, %s, %s, %s, 'PLANNED', %s, %s, %s, %s)""",
+            (slug, project_id, form_id, form["form_version"], first_phase, goal, now, now),
         )
         record_audit(engine, "task", slug, "create", agent_id or "plane")
     return _task_or_raise(engine, slug)
@@ -203,10 +291,11 @@ def update_task(
     if goal is None:
         raise ValueError("update_task needs something to update (goal)")
     task = _task_or_raise(engine, task_id)
+    _check_plane_scope(engine, agent_id, task)
     with engine.transaction():
         engine.execute(
-            "UPDATE tasks SET goal = %s, updated_at = now() WHERE task_id = %s",
-            (goal, task_id),
+            "UPDATE tasks SET goal = %s, updated_at = %s WHERE task_id = %s",
+            (goal, now_epoch(), task_id),
         )
         record_audit(engine, "task", task_id, "update", agent_id or "plane")
     return _task_or_raise(engine, task_id)
@@ -250,15 +339,15 @@ def load_config_tool(
             )
             if existing is None:
                 engine.execute(
-                    """INSERT INTO config (config_key, scope, project_id, config_value)
-                       VALUES (%s, %s, %s, %s::jsonb)""",
-                    (config_key, scope, project_id, json.dumps(config_value)),
+                    """INSERT INTO config (config_key, scope, project_id, config_value, changed_at)
+                       VALUES (%s, %s, %s, %s, %s)""",
+                    (config_key, scope, project_id, json.dumps(config_value), now_epoch()),
                 )
             else:
                 engine.execute(
-                    """UPDATE config SET config_value = %s::jsonb, changed_at = now()
+                    """UPDATE config SET config_value = %s, changed_at = %s
                        WHERE config_id = %s""",
-                    (json.dumps(config_value), existing["config_id"]),
+                    (json.dumps(config_value), now_epoch(), existing["config_id"]),
                 )
             record_audit(
                 engine, "config", f"{scope}/{project_id or ''}/{config_key}",
@@ -289,11 +378,9 @@ def _worker_is_live(engine: Engine, worker_id: str | None, stale_after: int) -> 
     )
     if agent is None or agent.get("last_heartbeat") is None:
         return False
-    age = engine.fetchone(
-        "SELECT EXTRACT(EPOCH FROM (now() - %s)) / 60 AS minutes",
-        (agent["last_heartbeat"],),
-    )
-    return age is not None and age["minutes"] <= stale_after
+    # Epoch seconds (design §3.1): the age is plain integer arithmetic.
+    age_minutes = (now_epoch() - agent["last_heartbeat"]) / 60
+    return age_minutes <= stale_after
 
 
 def _live_worker_owns(engine: Engine, task_id: str) -> str | None:
@@ -323,14 +410,20 @@ def _live_worker_owns(engine: Engine, task_id: str) -> str | None:
 
 
 def _pending_spawn_exists(engine: Engine, task_id: str, phase: str) -> bool:
-    """A spawn notice for this task + phase is still pending."""
-    row = engine.fetchone(
-        """SELECT 1 AS ok FROM notices
-           WHERE task_id = %s AND notice_type = 'spawn' AND is_pending
-           AND body->>'phase' = %s""",
-        (task_id, phase),
-    )
-    return row is not None
+    """A spawn notice for this task + phase is still pending.
+
+    The notice body is stored as TEXT JSON (design §3.1): fetch the
+    pending spawn notices for the task and filter by phase in Python.
+    """
+    for row in engine.fetchall(
+        """SELECT body FROM notices
+           WHERE task_id = %s AND notice_type = 'spawn' AND is_pending""",
+        (task_id,),
+    ):
+        body = parse_json(row.get("body")) or {}
+        if isinstance(body, dict) and body.get("phase") == phase:
+            return True
+    return False
 
 
 def spawn(
@@ -353,6 +446,7 @@ def spawn(
     if role not in ROLES:
         raise RoleError(f"unknown role: {role!r} (expected one of {', '.join(ROLES)})")
     task = _task_or_raise(engine, task_id)
+    _check_plane_scope(engine, agent_id, task)
     form = _latest_form(engine, task["form_id"])
     if _phase_entry(form, phase) is None:
         raise ValueError(
@@ -382,18 +476,30 @@ def spawn(
             f"duplicate spawn blocked: a spawn notice for task {task_id!r} "
             f"phase {phase!r} is still pending"
         )
+    # The spawn notice names the node it is for (design §2.5, item 5):
+    # the plane's node, so only that node's adapter consumes it. An
+    # unregistered caller (the board) has no node — the notice carries
+    # none, and the adapter falls back to "projects whose repo it has".
+    target_node_id = None
+    if agent_id is not None:
+        plane_row = engine.fetchone(
+            "SELECT node_id FROM agents WHERE agent_id = %s", (agent_id,)
+        )
+        if plane_row is not None:
+            target_node_id = plane_row.get("node_id")
     body = {
         "role": role,
         "task_id": task_id,
         "phase": phase,
         "form_id": task["form_id"],
         "form_version": task["form_version"],
+        "target_node_id": target_node_id,
     }
     with engine.transaction():
         engine.execute(
-            """INSERT INTO notices (task_id, recipient_role, notice_type, body)
-               VALUES (%s, %s, 'spawn', %s::jsonb)""",
-            (task_id, role, json.dumps(body)),
+            """INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
+               VALUES (%s, %s, 'spawn', %s, %s)""",
+            (task_id, role, json.dumps(body), now_epoch()),
         )
         record_audit(engine, "task", task_id, f"spawn:{role}:{phase}", agent_id or "plane")
     return {
@@ -519,7 +625,10 @@ def _recorded_form(engine: Engine, task: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(
             f"no such form: {task['form_id']!r} (version {task['form_version']})"
         )
-    return row
+    return parse_json_fields(
+        row, "phases", "gates", "artifacts", "charter_requirements",
+        "done_criteria", "carve_outs",
+    )
 
 
 def _status_change_legal(
@@ -551,11 +660,11 @@ def _store_close_evidence(
     and the audit entry.
     """
     row = engine.fetchone(
-        """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref)
-           VALUES (%s, %s, %s, 'document', false, %s)
+        """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref, created_at)
+           VALUES (%s, %s, %s, 'document', false, %s, %s)
            RETURNING artifact_id, task_id, name, phase, kind, required,
                      content_ref, created_at""",
-        (task_id, CLOSE_EVIDENCE_ARTIFACT, phase, json.dumps(evidence)),
+        (task_id, CLOSE_EVIDENCE_ARTIFACT, phase, json.dumps(evidence), now_epoch()),
     )
     assert row is not None
     return row
@@ -697,6 +806,8 @@ def ratify(
     )
     if claim is None:
         raise ValueError(f"no such claim: {claim_id}")
+    task = _task_or_raise(engine, claim["task_id"])
+    _check_plane_scope(engine, agent_id, task)
     checks: dict[str, Any] = {}
     if claim["status"] not in ("DECLARED", "CHALLENGED"):
         checks["claim_state"] = {
@@ -705,7 +816,6 @@ def ratify(
         }
     else:
         checks["claim_state"] = {"ok": True}
-    task = _task_or_raise(engine, claim["task_id"])
     if claim["phase"] != task["phase"]:
         checks["phase_matches_task"] = {
             "ok": False,
@@ -723,7 +833,7 @@ def ratify(
         "uncheckable": artifacts["uncheckable"],
     }
     reason = (claim.get("reason") or "").strip()
-    tokens = claim.get("resource_tokens") or []
+    tokens = parse_json(claim.get("resource_tokens")) or []
     checks["evidence_shape"] = {
         "ok": bool(reason) and bool(tokens),
         "reason_present": bool(reason),
@@ -761,7 +871,7 @@ def ratify(
             }
         else:
             verified = verify_close_evidence(
-                prev_evidence, prev_claim.get("resource_tokens") or []
+                prev_evidence, parse_json(prev_claim.get("resource_tokens")) or []
             )
             checks["gate_command"] = verified["checks"].get(
                 "gate_command", {"ok": False, "reason": "no gate_command check"}
@@ -822,6 +932,7 @@ def closecheck(
     """
     require_role(engine, agent_id, "plane")
     task = _task_or_raise(engine, task_id)
+    _check_plane_scope(engine, agent_id, task)
     form = _recorded_form(engine, task)
     checks: dict[str, Any] = {}
     artifacts = _required_artifacts_for_phase(engine, task_id, form, task["phase"])
@@ -836,7 +947,10 @@ def closecheck(
            ORDER BY claim_id DESC LIMIT 1""",
         (task_id, task["phase"], list(HOLDING_CLAIM_STATUSES)),
     )
-    tokens = holding.get("resource_tokens") if holding is not None else None
+    tokens = (
+        parse_json(holding.get("resource_tokens"))
+        if holding is not None else None
+    )
     result = verify_close_evidence(evidence, tokens)
     checks.update(result["checks"])
     if holding is None:
@@ -886,6 +1000,7 @@ def transition(
     """
     require_role(engine, agent_id, "plane")
     task = _task_or_raise(engine, task_id)
+    _check_plane_scope(engine, agent_id, task)
     if task["status"] in ("CANCEL", "DELIVERED"):
         raise ValueError(
             f"task {task_id!r} is {task['status']!r} (terminal); no transition"
@@ -911,9 +1026,9 @@ def transition(
             )
         with engine.transaction():
             engine.execute(
-                "UPDATE tasks SET status = 'CANCEL', updated_at = now() "
+                "UPDATE tasks SET status = 'CANCEL', updated_at = %s "
                 "WHERE task_id = %s",
-                (task_id,),
+                (now_epoch(), task_id),
             )
             _release_holding_claims(engine, task_id, task["phase"])
             record_audit(engine, "task", task_id, "transition:cancel",
@@ -984,9 +1099,9 @@ def transition(
         raise ValueError(f"cannot leave phase {task['phase']!r}: {gate['reason']}")
     with engine.transaction():
         engine.execute(
-            "UPDATE tasks SET phase = %s, status = %s, updated_at = now() "
+            "UPDATE tasks SET phase = %s, status = %s, updated_at = %s "
             "WHERE task_id = %s",
-            (phase, target_status, task_id),
+            (phase, target_status, now_epoch(), task_id),
         )
         _release_holding_claims(engine, task_id, task["phase"])
         record_audit(engine, "task", task_id,
@@ -1016,6 +1131,7 @@ def request_review(
     """
     require_role(engine, agent_id, "plane")
     task = _task_or_raise(engine, task_id)
+    _check_plane_scope(engine, agent_id, task)
     form = _latest_form(engine, task["form_id"])
     if _phase_entry(form, phase) is None:
         raise ValueError(
@@ -1023,9 +1139,9 @@ def request_review(
         )
     with engine.transaction():
         engine.execute(
-            """INSERT INTO reviews (task_id, phase, reviewer, verdict, findings)
-               VALUES (%s, %s, %s, NULL, '[]'::jsonb)""",
-            (task_id, phase, reviewer),
+            """INSERT INTO reviews (task_id, phase, reviewer, verdict, findings, created_at)
+               VALUES (%s, %s, %s, NULL, '[]', %s)""",
+            (task_id, phase, reviewer, now_epoch()),
         )
         slot = engine.fetchone(
             """SELECT review_id FROM reviews WHERE task_id = %s AND phase = %s
@@ -1033,10 +1149,10 @@ def request_review(
             (task_id, phase),
         )
         engine.execute(
-            """INSERT INTO notices (task_id, recipient_role, notice_type, body)
-               VALUES (%s, 'worker', 'review_requested', %s::jsonb)""",
+            """INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
+               VALUES (%s, 'worker', 'review_requested', %s, %s)""",
             (task_id, json.dumps({"task_id": task_id, "phase": phase,
-                                  "review_id": slot["review_id"]})),
+                                  "review_id": slot["review_id"]}), now_epoch()),
         )
         record_audit(engine, "task", task_id, f"request_review:{phase}",
                      agent_id or "plane")
@@ -1081,6 +1197,7 @@ def prepare_delivery(
     """
     require_role(engine, agent_id, "plane")
     task = _task_or_raise(engine, task_id)
+    _check_plane_scope(engine, agent_id, task)
     if task["status"] != "DONE":
         raise ValueError(
             f"task {task_id!r} is {task['status']!r}, not DONE; "
@@ -1097,7 +1214,7 @@ def prepare_delivery(
     for review in engine.fetchall(
         "SELECT review_id, findings FROM reviews WHERE task_id = %s", (task_id,)
     ):
-        for index, finding in enumerate(review.get("findings") or []):
+        for index, finding in enumerate(parse_json(review.get("findings")) or []):
             if isinstance(finding, dict) and finding.get("verdict") == "DEFER":
                 finding_ref = (
                     str(finding["finding"])

@@ -35,7 +35,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from workflow_app.db import Engine
+from workflow_app.db import Engine, epoch_to_iso
 from workflow_app.roles import require_role
 from workflow_app.tools import _serialise
 
@@ -68,7 +68,7 @@ def health_check(engine: Engine) -> dict[str, Any]:
     return {
         "app": "ok",
         "db": "ok",
-        "last_sync": last["at"].isoformat() if last and last.get("at") is not None else None,
+        "last_sync": epoch_to_iso(last["at"]) if last and last.get("at") is not None else None,
         "queue_depth": {
             "pending_notices": pending["n"],
             "held_inbox": held_inbox["n"],

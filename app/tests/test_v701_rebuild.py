@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -18,6 +17,7 @@ import pytest
 from workflow_app.backup import create_backup
 from workflow_app.config import Config, load_config
 from workflow_app.db import connect
+from workflow_app.selftest import create_scratch_db, drop_scratch_db
 from workflow_app.update import apply_migrations
 from workflow_app.seeds import apply_seeds
 
@@ -26,7 +26,7 @@ MIGRATIONS_DIR = APP_DIR / "migrations"
 SEEDS_DIR = APP_DIR / "seeds"
 REAL_FIXTURE_DIR = APP_DIR / "tests" / "fixtures" / "history-real"
 SCRATCH_DB = "workflow_rebuild_test"
-APP_VERSION = "7.0.1"
+APP_VERSION = "7.0.3"
 
 
 def _scratch_dsn() -> str:
@@ -34,21 +34,13 @@ def _scratch_dsn() -> str:
 
 
 def _create_scratch_db() -> None:
-    subprocess.run(
-        ["sudo", "-n", "-u", "postgres", "dropdb", "--if-exists", SCRATCH_DB],
-        check=True, capture_output=True,
-    )
-    subprocess.run(
-        ["sudo", "-n", "-u", "postgres", "createdb", "-O", "workflow", SCRATCH_DB],
-        check=True, capture_output=True,
-    )
+    """A fresh scratch DB, created as the DSN user (no privilege
+    escalation — see workflow_app.selftest.create_scratch_db)."""
+    create_scratch_db(load_config().db_dsn, SCRATCH_DB)
 
 
 def _drop_scratch_db() -> None:
-    subprocess.run(
-        ["sudo", "-n", "-u", "postgres", "dropdb", "--if-exists", SCRATCH_DB],
-        check=True, capture_output=True,
-    )
+    drop_scratch_db(load_config().db_dsn, SCRATCH_DB)
 
 
 def _db_available() -> bool:
@@ -87,11 +79,42 @@ def scratch(tmp_path, monkeypatch):
         _drop_scratch_db()
 
 
+TEST_NODE_ID = "test-v701-node"
+
+
+def _register_node(engine, tmp_path: Path, node_id: str = TEST_NODE_ID) -> None:
+    """Simulate install having run on this node: the node_id file in the
+    run dir plus the nodes row it records."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "node_id").write_text(node_id + "\n", encoding="utf-8")
+    engine.execute(
+        "INSERT INTO nodes (node_id) VALUES (%s) ON CONFLICT (node_id) DO NOTHING",
+        (node_id,),
+    )
+
+
+def _insert_project(engine, project_id: str, repo: str, harness: str,
+                    version: str | None) -> None:
+    """A project row plus its per-node location row (item 1 schema)."""
+    engine.execute(
+        "INSERT INTO projects (project_id, name, workflow_version) VALUES (%s, %s, %s)",
+        (project_id, project_id, version),
+    )
+    engine.execute(
+        """INSERT INTO project_locations (project_id, node_id, repo, harness)
+           VALUES (%s, %s, %s, %s)""",
+        (project_id, TEST_NODE_ID, repo, harness),
+    )
+
+
 def _project(engine, project_id: str) -> dict | None:
     return engine.fetchone(
-        "SELECT project_id, name, repo, harness, workflow_version "
-        "FROM projects WHERE project_id = %s",
-        (project_id,),
+        """SELECT p.project_id, p.name, l.repo, l.harness, p.workflow_version
+           FROM projects p LEFT JOIN project_locations l
+             ON l.project_id = p.project_id AND l.node_id = %s
+           WHERE p.project_id = %s""",
+        (TEST_NODE_ID, project_id),
     )
 
 
@@ -227,7 +250,7 @@ def test_apply_static_files_and_installed_manifest(tmp_path: Path) -> None:
 
 
 @requires_db
-def test_init_registers_fresh_project(scratch, tmp_path: Path) -> None:
+def test_init_registers_fresh_project(scratch, tmp_path: Path, capsys) -> None:
     """init creates the project row, seeds its config from the global
     defaults, serves the static resources, and confirms. A fresh project
     (no .history/) is post-v7 from birth."""
@@ -235,6 +258,7 @@ def test_init_registers_fresh_project(scratch, tmp_path: Path) -> None:
     from workflow_app.cli import cmd_init
 
     engine, _config, _tmp = scratch
+    _register_node(engine, tmp_path)
     project_dir = tmp_path / "fresh-project"
     project_dir.mkdir()
     rc = cmd_init(argparse.Namespace(
@@ -257,6 +281,9 @@ def test_init_registers_fresh_project(scratch, tmp_path: Path) -> None:
     assert (project_dir / ".claude" / "hooks" / "domain-guard.sh").is_file()
     result = drift_check("claude", str(project_dir))
     assert not result["drifted"] and not result["missing"], result
+    # Registration git-ignores .workflow/ from the inside (v7.0.2) and reports it.
+    assert (project_dir / ".workflow" / ".gitignore").read_text(encoding="utf-8") == "*\n!.gitignore\n"
+    assert ".workflow/.gitignore" in capsys.readouterr().out
 
 
 @requires_db
@@ -266,6 +293,7 @@ def test_init_pre_v7_project_has_null_version(scratch, tmp_path: Path) -> None:
     from workflow_app.cli import cmd_init
 
     engine, _config, _tmp = scratch
+    _register_node(engine, tmp_path)
     project_dir = tmp_path / "old-project"
     (project_dir / ".history").mkdir(parents=True)
     rc = cmd_init(argparse.Namespace(
@@ -285,6 +313,7 @@ def test_init_refuses_duplicate_and_missing_dir(scratch, tmp_path: Path, capsys)
     from workflow_app.cli import cmd_init
 
     engine, _config, _tmp = scratch
+    _register_node(engine, tmp_path)
     project_dir = tmp_path / "proj"
     project_dir.mkdir()
     assert cmd_init(argparse.Namespace(
@@ -293,7 +322,7 @@ def test_init_refuses_duplicate_and_missing_dir(scratch, tmp_path: Path, capsys)
     assert cmd_init(argparse.Namespace(
         name="dup-proj", location=str(project_dir), harness="claude",
     )) == 1
-    assert "already exists" in capsys.readouterr().err
+    assert "already registered on this node" in capsys.readouterr().err
     assert cmd_init(argparse.Namespace(
         name="other-proj", location=str(tmp_path / "no-such-dir"), harness="claude",
     )) == 1
@@ -318,14 +347,11 @@ def test_migrate_post_v7_replaces_static_files(scratch, tmp_path: Path, capsys) 
     from workflow_app.cli import cmd_migrate
 
     engine, _config, _tmp = scratch
+    _register_node(engine, tmp_path)
     project_dir = tmp_path / "post-v7"
     project_dir.mkdir()
     install_static_resources("claude", str(project_dir))
-    engine.execute(
-        "INSERT INTO projects (project_id, name, repo, harness, workflow_version) "
-        "VALUES (%s, %s, %s, %s, %s)",
-        ("post-v7", "post-v7", str(project_dir), "claude", APP_VERSION),
-    )
+    _insert_project(engine, "post-v7", str(project_dir), "claude", APP_VERSION)
     victim = project_dir / ".claude" / "hooks" / "domain-guard.sh"
     victim.write_text(victim.read_text(encoding="utf-8") + "\n# drift\n", encoding="utf-8")
     rc = cmd_migrate(argparse.Namespace(name="post-v7", backup=None, normalized=None))
@@ -341,13 +367,10 @@ def test_migrate_fail_fast_no_backup(scratch, tmp_path: Path, capsys) -> None:
     from workflow_app.cli import cmd_migrate
 
     engine, _config, _tmp = scratch
+    _register_node(engine, tmp_path)
     project_dir = tmp_path / "pre-v7"
     (project_dir / ".history").mkdir(parents=True)
-    engine.execute(
-        "INSERT INTO projects (project_id, name, repo, harness, workflow_version) "
-        "VALUES (%s, %s, %s, %s, %s)",
-        ("pre-v7", "pre-v7", str(project_dir), "claude", None),
-    )
+    _insert_project(engine, "pre-v7", str(project_dir), "claude", None)
     rc = cmd_migrate(argparse.Namespace(name="pre-v7", backup=None, normalized=None))
     assert rc == 1
     assert "run `backup` first" in capsys.readouterr().err
@@ -361,13 +384,10 @@ def test_migrate_fail_fast_not_normalized_serves_instruction(scratch, tmp_path: 
     from workflow_app.cli import cmd_migrate
 
     engine, config, _tmp = scratch
+    _register_node(engine, tmp_path)
     project_dir = tmp_path / "pre-v7"
     (project_dir / ".history").mkdir(parents=True)
-    engine.execute(
-        "INSERT INTO projects (project_id, name, repo, harness, workflow_version) "
-        "VALUES (%s, %s, %s, %s, %s)",
-        ("pre-v7", "pre-v7", str(project_dir), "claude", None),
-    )
+    _insert_project(engine, "pre-v7", str(project_dir), "claude", None)
     backup_dir = tmp_path / "backup"
     create_backup(engine, config, backup_dir)
     rc = cmd_migrate(argparse.Namespace(
@@ -392,13 +412,10 @@ def test_migrate_fail_fast_app_running(scratch, tmp_path: Path, monkeypatch, cap
     from workflow_app.cli import cmd_migrate
 
     engine, config, _tmp = scratch
+    _register_node(engine, tmp_path)
     project_dir = tmp_path / "pre-v7"
     (project_dir / ".history").mkdir(parents=True)
-    engine.execute(
-        "INSERT INTO projects (project_id, name, repo, harness, workflow_version) "
-        "VALUES (%s, %s, %s, %s, %s)",
-        ("pre-v7", "pre-v7", str(project_dir), "claude", None),
-    )
+    _insert_project(engine, "pre-v7", str(project_dir), "claude", None)
     backup_dir = tmp_path / "backup"
     create_backup(engine, config, backup_dir)
     monkeypatch.setattr(daemon_module, "is_daemon_running", lambda cfg=None: True)
@@ -412,18 +429,15 @@ def test_migrate_fail_fast_app_running(scratch, tmp_path: Path, monkeypatch, cap
 @requires_db
 def test_migrate_pre_v7_imports_normalized_data(scratch, tmp_path: Path, monkeypatch) -> None:
     """Pre-v7, all preconditions pass: migrate runs the import on the
-    normalized data and marks the project post-v7 (version 7.0.1)."""
+    normalized data and marks the project post-v7 (current version)."""
     import workflow_app.daemon as daemon_module
     from workflow_app.cli import cmd_migrate
 
     engine, config, _tmp = scratch
+    _register_node(engine, tmp_path)
     project_dir = tmp_path / "pre-v7"
     (project_dir / ".history").mkdir(parents=True)
-    engine.execute(
-        "INSERT INTO projects (project_id, name, repo, harness, workflow_version) "
-        "VALUES (%s, %s, %s, %s, %s)",
-        ("pre-v7", "pre-v7", str(project_dir), "claude", None),
-    )
+    _insert_project(engine, "pre-v7", str(project_dir), "claude", None)
     backup_dir = tmp_path / "backup"
     create_backup(engine, config, backup_dir)
     monkeypatch.setattr(daemon_module, "is_daemon_running", lambda cfg=None: False)
@@ -447,6 +461,8 @@ def test_migrate_refuses_unknown_project(scratch, capsys) -> None:
     points at init."""
     from workflow_app.cli import cmd_migrate
 
+    engine, _config, tmp_path = scratch
+    _register_node(engine, tmp_path)
     rc = cmd_migrate(argparse.Namespace(name="no-such-proj", backup=None, normalized=None))
     assert rc == 1
     assert "run init first" in capsys.readouterr().err
@@ -484,6 +500,11 @@ def test_update_cli_applies_0010(scratch) -> None:
     assert cmd_update(argparse.Namespace()) == 0
     cols = engine.fetchall(
         "SELECT column_name FROM information_schema.columns "
-        "WHERE table_name = 'projects' AND column_name IN ('harness', 'workflow_version')"
+        "WHERE table_name = 'projects' AND column_name = 'workflow_version'"
     )
-    assert {r["column_name"] for r in cols} == {"harness", "workflow_version"}
+    assert {r["column_name"] for r in cols} == {"workflow_version"}
+    tables = engine.fetchall(
+        "SELECT table_name FROM information_schema.tables "
+        "WHERE table_name IN ('nodes', 'project_locations')"
+    )
+    assert {r["table_name"] for r in tables} == {"nodes", "project_locations"}

@@ -40,7 +40,11 @@ def _seeds_dir() -> Path:
 
 
 def _node_id(config) -> str:
-    """The node id (not the device MAC). Persisted in the run dir; --node-id overrides."""
+    """The node id (not the device MAC). Persisted in the run dir; --node-id overrides.
+
+    Generates when missing — install only. init reads it read-only
+    (see _read_node_id): install first, then init, never init before
+    install."""
     run_dir = Path(config.run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
     node_file = run_dir / "node_id"
@@ -51,52 +55,85 @@ def _node_id(config) -> str:
     return node
 
 
-def _register_node(engine, config, node_id: str, harness: str, applied: list[str],
-                   eval_result: dict[str, Any] | None = None) -> None:
-    """Record the install run (init receipt, keyed by node id, harness, version).
+def _read_node_id(config) -> str | None:
+    """The install-generated node id, read-only. None when install has
+    not run on this node yet — init refuses in that case."""
+    node_file = Path(config.run_dir) / "node_id"
+    if not node_file.is_file():
+        return None
+    value = node_file.read_text(encoding="utf-8").strip()
+    return value or None
 
-    The DB table stays called `init_receipts` — it is a DB artifact, not
-    the command name; do not rename it."""
+
+def _register_node(engine, config, node_id: str, harness: str, applied: list[str],
+                   eval_result: dict[str, Any] | None = None,
+                   receipt_type: str = "install") -> None:
+    """Record the install / update run (design §2.5).
+
+    Two writes: the nodes row (upsert — install creates it, update
+    records the new app_version; is_master / master_version are never
+    touched here — the master claim mechanism is out of scope) and the
+    init receipt (receipt_type 'install' or 'update'). The DB table
+    stays called `init_receipts` — it is a DB artifact, not the command
+    name; do not rename it."""
+    from workflow_app.db import now_epoch
+
     verification: dict[str, Any] = {"migrations_applied": applied}
     if eval_result is not None:
         verification["eval"] = eval_result
     engine.execute(
+        """INSERT INTO nodes (node_id, created_at, app_version)
+           VALUES (%s, %s, %s)
+           ON CONFLICT (node_id) DO UPDATE
+           SET app_version = EXCLUDED.app_version""",
+        (node_id, now_epoch(), config.app_version),
+    )
+    engine.execute(
         """INSERT INTO init_receipts
-           (node_id, harness, version, platform, adaptations, verification)
-           VALUES (%s, %s, %s, %s, %s::jsonb, %s::jsonb)""",
+           (node_id, harness, workflow_version, receipt_type, platform,
+            adaptations, verification, created_at)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
         (
             node_id,
             harness,
             config.app_version,
+            receipt_type,
             f"{platform.system()} {platform.release()}",
             json.dumps({}),
             json.dumps(verification),
+            now_epoch(),
         ),
     )
 
 
 def _seed_project_config(engine, project_id: str) -> None:
     """Seed a project's config rows from the global defaults."""
+    from workflow_app.db import now_epoch
+
     engine.execute(
-        """INSERT INTO config (config_key, scope, project_id, config_value)
-           SELECT config_key, 'project', %s, config_value
+        """INSERT INTO config (config_key, scope, project_id, config_value, changed_at)
+           SELECT config_key, 'project', %s, config_value, %s
            FROM config WHERE scope = 'global'
            ON CONFLICT DO NOTHING""",
-        (project_id,),
+        (project_id, now_epoch()),
     )
 
 
-def _create_project(engine, project_id: str, name: str | None, repo: str | None,
-                    harness: str | None = None, workflow_version: str | None = None) -> None:
-    """Create the project row and seed its config from the global defaults.
-    Idempotent (ON CONFLICT DO NOTHING) — used by `install` for the fixed
-    sample project. `init` checks for an existing id first and fails fast,
-    so it never relies on the conflict path."""
+def _create_project(engine, project_id: str, name: str | None,
+                    workflow_version: str | None = None) -> None:
+    """Create the project row (global — project_id is unique across all
+    nodes) and seed its config from the global defaults. Idempotent
+    (ON CONFLICT DO NOTHING) — used by `install` for the fixed sample
+    project and by `init` when the project is new on every node. The
+    repo location is per (project_id, node_id) and lives in
+    project_locations, not here — `init` records it separately."""
+    from workflow_app.db import now_epoch
+
     engine.execute(
-        """INSERT INTO projects (project_id, name, repo, harness, workflow_version)
-           VALUES (%s, %s, %s, %s, %s)
+        """INSERT INTO projects (project_id, name, workflow_version, created_at)
+           VALUES (%s, %s, %s, %s)
            ON CONFLICT (project_id) DO NOTHING""",
-        (project_id, name or project_id, repo, harness, workflow_version),
+        (project_id, name or project_id, workflow_version, now_epoch()),
     )
     _seed_project_config(engine, project_id)
 
@@ -173,8 +210,8 @@ def _eval_or_fail(engine, config) -> dict[str, Any] | None:
 # The sample project `install` creates. Fixed, and NOT the user's real
 # project — the real project is added separately afterwards. The id is
 # chosen so it cannot collide with a real project (real ids are
-# date-prefixed slugs); `repo` is NULL (the column is nullable) because
-# the sample has no repository.
+# date-prefixed slugs); it has no repo location (project_locations holds
+# the repo per node, and the sample has no repository).
 SAMPLE_PROJECT_ID = "sample"
 SAMPLE_PROJECT_NAME = "Sample project (created by install — not a real project)"
 
@@ -282,22 +319,45 @@ def cmd_update(_args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
+        # Record the version this node moved to (receipt_type 'update'):
+        # compare the node's latest receipt version to app_meta.app_version
+        # to check whether the node is up to date. No node_id file means
+        # install never ran here — the receipt is skipped (the version is
+        # still recorded in app_meta by the migration).
+        node_id = _read_node_id(config)
+        if node_id is not None:
+            _register_node(engine, config, node_id, config.harness, applied,
+                           eval_result, receipt_type="update")
+        else:
+            print(
+                "update: no node_id file — install has not run on this node, "
+                "so no update receipt was recorded",
+                file=sys.stderr,
+            )
         return 0
     finally:
         engine.close()
 
 
 def cmd_init(args: argparse.Namespace) -> int:
-    """Register a new project: create the project row, seed its config
-    from the global defaults, serve the static resources into the
-    project dir, confirm. (v7.0.1: init is the project-registration
-    command, alongside install.)
+    """Register a new project on this node: create the project row globally
+    (if new), record this node's repo location, seed its config from the
+    global defaults, serve the static resources into the project dir,
+    confirm. (v7.0.1: init is the project-registration command, alongside
+    install.)
 
-    Fail-fast: the project id must be given and unique (an existing id
-    refuses); the repo dir must exist; the harness must be claude or
-    codex. Init does NOT run migrations, register the node, install the
-    MCP registration, or import history, and does NOT depend on the MCP
-    registration (either order works).
+    Install first, then init — never init before install: init reads the
+    install-generated node_id (read-only) and refuses when install has
+    not run on this node, and refuses when the nodes row does not exist.
+    The project is global (project_id unique across all nodes); the repo
+    location is per (project_id, node_id), so a project already registered
+    globally is fine — init refuses only when the project already exists
+    ON THIS NODE.
+
+    Fail-fast: the project id must be given; the repo dir must exist; the
+    harness must be claude or codex. Init does NOT run migrations,
+    register the node, install the MCP registration, or import history,
+    and does NOT depend on the MCP registration (either order works).
 
     The applied workflow version: a fresh project (no .history/ in the
     repo dir) is post-v7 from birth — the version is set to the app
@@ -305,6 +365,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     until `migrate` imports the history and marks it.
     """
     from workflow_app.bootstrap import HARNESSES, install_static_resources
+    from workflow_app.db import now_epoch
 
     project_id = (args.name or "").strip()
     if not project_id:
@@ -324,23 +385,49 @@ def cmd_init(args: argparse.Namespace) -> int:
         if not health.get("ok"):
             print(f"cannot reach the DB: {health.get('error')}", file=sys.stderr)
             return 1
-        existing = engine.fetchone(
-            "SELECT project_id FROM projects WHERE project_id = %s", (project_id,)
+        node_id = _read_node_id(config)
+        if node_id is None:
+            print(
+                "init: no node_id file — install has not run on this node. "
+                "Run `workflow-app install` first, then init.",
+                file=sys.stderr,
+            )
+            return 1
+        node_row = engine.fetchone(
+            "SELECT 1 AS ok FROM nodes WHERE node_id = %s", (node_id,)
         )
-        if existing is not None:
-            print(f"init: project {project_id!r} already exists — refusing", file=sys.stderr)
+        if node_row is None:
+            print(
+                f"init: node {node_id!r} is not registered in the DB — "
+                "run `workflow-app install` first, then init.",
+                file=sys.stderr,
+            )
+            return 1
+        location = engine.fetchone(
+            """SELECT 1 AS ok FROM project_locations
+               WHERE project_id = %s AND node_id = %s""",
+            (project_id, node_id),
+        )
+        if location is not None:
+            print(
+                f"init: project {project_id!r} is already registered on this "
+                f"node — refusing",
+                file=sys.stderr,
+            )
             return 1
         has_history = (repo / ".history").is_dir()
         workflow_version = None if has_history else config.app_version
+        # The project is global: create it if new (a no-op when another
+        # node already registered it). The location row is per node.
+        _create_project(engine, project_id, project_id, workflow_version)
         engine.execute(
-            """INSERT INTO projects (project_id, name, repo, harness, workflow_version)
+            """INSERT INTO project_locations (project_id, node_id, repo, harness, created_at)
                VALUES (%s, %s, %s, %s, %s)""",
-            (project_id, project_id, str(repo), args.harness, workflow_version),
+            (project_id, node_id, str(repo), args.harness, now_epoch()),
         )
-        _seed_project_config(engine, project_id)
         installed = install_static_resources(args.harness, str(repo))
         print(
-            f"init: project {project_id!r} registered "
+            f"init: project {project_id!r} registered on node {node_id!r} "
             f"(repo: {repo}, harness: {args.harness})"
         )
         if workflow_version:
@@ -377,13 +464,28 @@ def cmd_migrate(args: argparse.Namespace) -> int:
         if not health.get("ok"):
             print(f"cannot reach the DB: {health.get('error')}", file=sys.stderr)
             return 1
+        # The repo location is per (project_id, node_id) (design §2.5):
+        # migrate runs on the repo this node holds. A project with no
+        # location row on this node is not registered here — run init first.
+        node_id = _read_node_id(config)
         row = engine.fetchone(
-            "SELECT project_id, name, repo, harness, workflow_version "
-            "FROM projects WHERE project_id = %s",
-            (project_id,),
+            """SELECT p.project_id, p.name, p.workflow_version,
+                      pl.repo, pl.harness
+               FROM projects p
+               LEFT JOIN project_locations pl
+                 ON pl.project_id = p.project_id AND pl.node_id = %s
+               WHERE p.project_id = %s""",
+            (node_id, project_id),
         )
         if row is None:
             print(f"migrate: no such project: {project_id!r} — run init first", file=sys.stderr)
+            return 1
+        if row.get("repo") is None:
+            print(
+                f"migrate: project {project_id!r} is not registered on this node "
+                "— run init first",
+                file=sys.stderr,
+            )
             return 1
         repo = row.get("repo") or ""
         harness = row.get("harness") or config.harness
@@ -625,7 +727,8 @@ def cmd_spawn(args: argparse.Namespace) -> int:
     try:
         result = spawn_tool(engine, args.role, args.task_id, args.phase, agent_id=None)
         spawned = consume_spawn_notices(
-            engine, config.harness, str(Path(config.run_dir) / "spawns")
+            engine, config.harness, str(Path(config.run_dir) / "spawns"),
+            _read_node_id(config),
         )
         mine = [r for r in spawned if r.get("task_id") == args.task_id and r.get("phase") == args.phase]
         print(json.dumps({"spawn": result, "consumed": mine}))
@@ -741,8 +844,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     install_p = sub.add_parser("install", help="install the app: write .env, create the schema, seed, register the node, create a sample project")
     install_p.add_argument("--env", action="append", default=None, metavar="KEY=VALUE",
-                           help="repeatable: write a WORKFLOW_* key into the .env file and use it for this run "
-                                "(e.g. --env WORKFLOW_DB_DSN=postgresql://workflow@localhost:5432/workflow)")
+                           help="repeatable: write a key into the .env file and use it for this run "
+                                "(a WORKFLOW_* key, or the DB parts db_url / db_username / db_password, "
+                                "e.g. --env db_url=localhost:5432/workflow --env db_username=workflow "
+                                "--env db_password=secret)")
     install_p.add_argument("--node-id", default=None, help="node id (default: persisted in the run dir)")
     init_p = sub.add_parser("init", help="register a new project: create the project row, seed its config, serve the static resources")
     init_p.add_argument("--name", required=True, help="project id (user-defined, unique)")

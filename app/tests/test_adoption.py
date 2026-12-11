@@ -1,5 +1,6 @@
 """Adoption tests: the .env config file, install (replaces init, user
-decision 2026-12-09 — REPLACE), and the board settings MCP install.
+decision 2026-12-09 — REPLACE), and the board settings MCP registration
+(global) and hook install (project-scoped) — two separate endpoints.
 
 Needs a live Postgres (the local dev cluster, database `workflow`) for
 the install and board tests. Skipped when the DB is unreachable — but the
@@ -13,6 +14,7 @@ import argparse
 import json
 import os
 import subprocess
+import sys
 import threading
 import urllib.error
 import urllib.parse
@@ -30,7 +32,10 @@ from workflow_app.config import Config, load_config, load_dotenv, write_dotenv_v
 from workflow_app.db import connect
 
 APP_DIR = Path(__file__).resolve().parent.parent
-VENV_BIN = APP_DIR / ".venv" / "bin" / "workflow-app"
+# The CLI binary lives next to the interpreter running the tests — derive
+# it from sys.executable, not from a hardcoded venv path: the venv is at
+# the repo root on the dev VM and at app/.venv on a README-layout install.
+VENV_BIN = Path(sys.executable).parent / "workflow-app"
 BOARD_PORT = 18793
 
 
@@ -51,14 +56,17 @@ requires_db = pytest.mark.skipif(not _db_available(), reason="no local Postgres"
 # --- .env ---------------------------------------------------------------
 
 def test_dotenv_parsing_and_scope(tmp_path: Path, monkeypatch) -> None:
-    """Only WORKFLOW_* keys are read, only when not already set; quotes,
-    export prefix, comments, and junk lines are handled."""
+    """Only WORKFLOW_* keys and the DB parts are read, only when not
+    already set; quotes, export prefix, comments, and junk lines are
+    handled."""
     dotenv = tmp_path / ".env"
     dotenv.write_text(
         "# a comment\n"
         "WORKFLOW_DB_DSN=postgresql://workflow@localhost:5432/workflow\n"
         "export WORKFLOW_BOARD_PORT='8799'\n"
         'WORKFLOW_MCP_PORT="8798"\n'
+        "db_url=localhost:5432/workflow\n"
+        "db_username=workflow\n"
         "PATH=/should/not/be/read\n"
         "NOEQUALS\n"
         "\n",
@@ -67,15 +75,20 @@ def test_dotenv_parsing_and_scope(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("WORKFLOW_BOARD_PORT", raising=False)
     monkeypatch.delenv("WORKFLOW_MCP_PORT", raising=False)
     monkeypatch.delenv("WORKFLOW_DB_DSN", raising=False)
+    monkeypatch.delenv("db_url", raising=False)
+    monkeypatch.delenv("db_username", raising=False)
     try:
         applied = load_dotenv(dotenv)
         assert applied["WORKFLOW_DB_DSN"] == "postgresql://workflow@localhost:5432/workflow"
         assert applied["WORKFLOW_BOARD_PORT"] == "8799"
         assert applied["WORKFLOW_MCP_PORT"] == "8798"
+        assert applied["db_url"] == "localhost:5432/workflow"
+        assert applied["db_username"] == "workflow"
         assert "PATH" not in applied
         assert os.environ["PATH"] != "/should/not/be/read"
     finally:
-        for key in ("WORKFLOW_DB_DSN", "WORKFLOW_BOARD_PORT", "WORKFLOW_MCP_PORT"):
+        for key in ("WORKFLOW_DB_DSN", "WORKFLOW_BOARD_PORT", "WORKFLOW_MCP_PORT",
+                    "db_url", "db_username"):
             os.environ.pop(key, None)
 
 
@@ -106,6 +119,107 @@ def test_load_config_reads_dotenv(tmp_path: Path, monkeypatch) -> None:
         assert load_config().db_dsn == "postgresql://workflow@localhost:5432/workflow"
     finally:
         os.environ.pop("WORKFLOW_DB_DSN", None)
+
+
+def _dsn_test_env(tmp_path: Path, monkeypatch, text: str) -> Path:
+    """A temp .env for the DSN tests: the DB-part keys and WORKFLOW_DB_DSN
+    are cleared from the environment first, so nothing leaks in."""
+    dotenv = tmp_path / ".env"
+    dotenv.write_text(text, encoding="utf-8")
+    for key in ("db_url", "db_username", "db_password", "WORKFLOW_DB_DSN"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(config_mod, "DOTENV_PATH", dotenv)
+    return dotenv
+
+
+def test_dsn_built_from_parts(tmp_path: Path, monkeypatch) -> None:
+    """load_config() builds the DSN from the db_url / db_username /
+    db_password parts (the primary way)."""
+    _dsn_test_env(
+        tmp_path, monkeypatch,
+        "db_url=localhost:5432/workflow\n"
+        "db_username=workflow\n"
+        "db_password=s3cret\n",
+    )
+    try:
+        assert load_config().db_dsn == "postgresql://workflow:s3cret@localhost:5432/workflow"
+    finally:
+        for key in ("db_url", "db_username", "db_password", "WORKFLOW_DB_DSN"):
+            os.environ.pop(key, None)
+
+
+def test_dsn_parts_password_is_quoted(tmp_path: Path, monkeypatch) -> None:
+    """A password with DSN-special characters is percent-encoded."""
+    _dsn_test_env(
+        tmp_path, monkeypatch,
+        "db_url=localhost:5432/workflow\n"
+        "db_username=workflow\n"
+        "db_password=p@ss:word/with?chars\n",
+    )
+    try:
+        assert load_config().db_dsn == (
+            "postgresql://workflow:p%40ss%3Aword%2Fwith%3Fchars@localhost:5432/workflow"
+        )
+    finally:
+        for key in ("db_url", "db_username", "db_password", "WORKFLOW_DB_DSN"):
+            os.environ.pop(key, None)
+
+
+def test_dsn_parts_empty_password_omitted(tmp_path: Path, monkeypatch) -> None:
+    """No db_password (trust auth) builds a DSN without a password part."""
+    _dsn_test_env(
+        tmp_path, monkeypatch,
+        "db_url=localhost:5432/workflow\n"
+        "db_username=workflow\n",
+    )
+    try:
+        assert load_config().db_dsn == "postgresql://workflow@localhost:5432/workflow"
+    finally:
+        for key in ("db_url", "db_username", "db_password", "WORKFLOW_DB_DSN"):
+            os.environ.pop(key, None)
+
+
+def test_dsn_partial_parts_fail_closed(tmp_path: Path, monkeypatch) -> None:
+    """Only one of db_url / db_username is a user error, not a silent
+    fallback to the DSN."""
+    _dsn_test_env(tmp_path, monkeypatch, "db_url=localhost:5432/workflow\n")
+    try:
+        with pytest.raises(ValueError, match="must be set together"):
+            load_config()
+    finally:
+        for key in ("db_url", "db_username", "db_password", "WORKFLOW_DB_DSN"):
+            os.environ.pop(key, None)
+
+
+def test_dsn_fallback_when_no_parts(tmp_path: Path, monkeypatch) -> None:
+    """WORKFLOW_DB_DSN is the fallback when the parts are absent, so
+    existing .env files keep working."""
+    _dsn_test_env(
+        tmp_path, monkeypatch,
+        "WORKFLOW_DB_DSN=postgresql://fallback@localhost:5432/workflow\n",
+    )
+    try:
+        assert load_config().db_dsn == "postgresql://fallback@localhost:5432/workflow"
+    finally:
+        for key in ("db_url", "db_username", "db_password", "WORKFLOW_DB_DSN"):
+            os.environ.pop(key, None)
+
+
+def test_dsn_parts_win_over_fallback(tmp_path: Path, monkeypatch) -> None:
+    """When the parts are set, they win over a WORKFLOW_DB_DSN in the
+    same file."""
+    _dsn_test_env(
+        tmp_path, monkeypatch,
+        "db_url=localhost:5432/workflow\n"
+        "db_username=workflow\n"
+        "db_password=s3cret\n"
+        "WORKFLOW_DB_DSN=postgresql://fallback@localhost:5432/workflow\n",
+    )
+    try:
+        assert load_config().db_dsn == "postgresql://workflow:s3cret@localhost:5432/workflow"
+    finally:
+        for key in ("db_url", "db_username", "db_password", "WORKFLOW_DB_DSN"):
+            os.environ.pop(key, None)
 
 
 # --- write_dotenv_values -----------------------------------------------
@@ -147,6 +261,24 @@ def test_write_dotenv_values_creates_file(tmp_path: Path) -> None:
 def test_write_dotenv_values_rejects_non_workflow_keys(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="only WORKFLOW_"):
         write_dotenv_values(tmp_path / ".env", {"PATH": "/nope"})
+
+
+def test_write_dotenv_values_accepts_db_parts(tmp_path: Path) -> None:
+    """write_dotenv_values accepts the DB parts (and still rejects
+    unrelated keys)."""
+    dotenv = tmp_path / ".env"
+    written = write_dotenv_values(
+        dotenv,
+        {"db_url": "localhost:5432/workflow", "db_username": "workflow", "db_password": "x"},
+    )
+    assert written == ["db_url", "db_username", "db_password"]
+    assert dotenv.read_text(encoding="utf-8") == (
+        "db_url=localhost:5432/workflow\n"
+        "db_username=workflow\n"
+        "db_password=x\n"
+    )
+    with pytest.raises(ValueError, match="only WORKFLOW_"):
+        write_dotenv_values(dotenv, {"PATH": "/nope"})
 
 
 # --- install (the setup command; init registers projects) ---------------
@@ -198,7 +330,9 @@ def test_install_env_writes_dotenv_seeds_registers_and_creates_sample(tmp_path: 
             )
             assert receipt is not None and receipt["harness"] == "codex"
             project = engine.fetchone(
-                "SELECT project_id, name, repo FROM projects WHERE project_id = %s",
+                """SELECT p.project_id, p.name, l.repo FROM projects p
+                   LEFT JOIN project_locations l ON l.project_id = p.project_id
+                   WHERE p.project_id = %s""",
                 (SAMPLE_PROJECT_ID,),
             )
             assert project is not None
@@ -276,85 +410,159 @@ def test_install_eval_gate_blocks_registration(tmp_path: Path, monkeypatch) -> N
         engine.close()
 
 
-# --- board settings: the MCP install ------------------------------------
+# --- board settings: MCP registration (global) and hook install (project-scoped)
+
+def _start_board() -> tuple[ThreadingHTTPServer, threading.Thread]:
+    cfg = Config(board_port=BOARD_PORT, db_dsn=load_config().db_dsn)
+    BoardHandler.config = cfg
+    server = ThreadingHTTPServer(("127.0.0.1", BOARD_PORT), BoardHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread
+
+
+def _board_get(path: str) -> str:
+    with urllib.request.urlopen(f"http://127.0.0.1:{BOARD_PORT}{path}", timeout=10) as resp:
+        return resp.read().decode("utf-8")
+
+
+def _board_post(path: str, fields: dict[str, str]) -> tuple[int, str]:
+    data = urllib.parse.urlencode(fields).encode("utf-8")
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{BOARD_PORT}{path}", data=data, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=10) as resp:
+            return resp.status, resp.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read().decode("utf-8")
+
+
+def _ensure_settings_project(engine, project_id: str, name: str, repo: str | None) -> None:
+    """A project row plus its per-node location row for this node's id
+    (the run-dir node_id file the board reads)."""
+    from pathlib import Path as _Path
+
+    node_id = (_Path(load_config().run_dir) / "node_id").read_text(encoding="utf-8").strip()
+    engine.execute(
+        "INSERT INTO projects (project_id, name) VALUES (%s, %s) "
+        "ON CONFLICT (project_id) DO NOTHING",
+        (project_id, name),
+    )
+    engine.execute(
+        "INSERT INTO nodes (node_id) VALUES (%s) ON CONFLICT (node_id) DO NOTHING",
+        (node_id,),
+    )
+    if repo is not None:
+        engine.execute(
+            """INSERT INTO project_locations (project_id, node_id, repo, harness)
+               VALUES (%s, %s, %s, 'claude')
+               ON CONFLICT (project_id, node_id) DO UPDATE SET repo = EXCLUDED.repo""",
+            (project_id, node_id, repo),
+        )
+
 
 @requires_db
-def test_board_settings_mcp_install(tmp_path: Path, monkeypatch) -> None:
-    """The settings page lists the project and the two harnesses; Install
-    splits in two — the MCP server is registered GLOBALLY (in the
-    harness's global config under HOME), and the hooks/guard are installed
-    project-scoped into the repo dir. It refuses unknown harnesses,
-    unknown projects, and projects with no repo dir."""
+def test_board_settings_mcp_install_global(tmp_path: Path, monkeypatch) -> None:
+    """The MCP registration is its own item on the Setting page (Register
+    MCP server tab): a form with just the harness select, posting to
+    /settings/mcp-install. It registers the server GLOBALLY (in the
+    harness's global config under HOME) and writes nothing under any
+    project dir — no project is picked. It refuses an unknown harness.
+    The old /settings URL still lands on the Setting page (General info
+    tab, which shows this node's version vs the DB's)."""
     home = tmp_path / "home"
     repo = tmp_path / "repo"
     home.mkdir()
     repo.mkdir()
     monkeypatch.setenv("HOME", str(home))
     engine = connect(load_config().db_dsn)
-    cfg = Config(board_port=BOARD_PORT, db_dsn=load_config().db_dsn)
-    BoardHandler.config = cfg
-    server = ThreadingHTTPServer(("127.0.0.1", BOARD_PORT), BoardHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server, _thread = _start_board()
     try:
-        engine.execute(
-            "INSERT INTO projects (project_id, name, repo) VALUES (%s, %s, %s)",
-            ("test-adoption-settings", "Adoption settings", str(repo)),
-        )
-        engine.execute(
-            "INSERT INTO projects (project_id, name, repo) VALUES (%s, %s, %s)",
-            ("test-adoption-norepo", "No repo", None),
-        )
-        thread.start()
-
-        def get(path: str) -> str:
-            with urllib.request.urlopen(f"http://127.0.0.1:{BOARD_PORT}{path}", timeout=10) as resp:
-                return resp.read().decode("utf-8")
-
-        def post(path: str, fields: dict[str, str]) -> tuple[int, str]:
-            data = urllib.parse.urlencode(fields).encode("utf-8")
-            request = urllib.request.Request(
-                f"http://127.0.0.1:{BOARD_PORT}{path}", data=data, method="POST")
-            try:
-                with urllib.request.urlopen(request, timeout=10) as resp:
-                    return resp.status, resp.read().decode("utf-8")
-            except urllib.error.HTTPError as exc:
-                return exc.code, exc.read().decode("utf-8")
-
-        settings = get("/settings")
-        assert "test-adoption-settings" in settings
-        assert str(repo) in settings  # the install target is shown
-        assert "Claude Code" in settings and "Codex" in settings
-        assert 'href="/settings"' in get("/")  # the left menu bar links here
-        # Claude install: the MCP registration is global, the hooks are
-        # project-scoped. No .mcp.json in the repo.
-        status, body = post("/settings/mcp-install",
-                            {"project_id": "test-adoption-settings", "harness": "claude"})
+        _ensure_settings_project(engine, "test-adoption-settings", "Adoption settings", str(repo))
+        setting = _board_get("/settings")
+        assert "General info" in setting
+        assert "This node's app version" in setting
+        mcp = _board_get("/settings?tab=mcp")
+        assert "MCP registration (global)" in mcp
+        assert 'action="/settings/mcp-install"' in mcp
+        hooks = _board_get("/projects?tab=hooks")
+        assert "Guard/hook install (project-scoped)" in hooks
+        assert 'action="/settings/hooks-install"' in hooks
+        assert 'href="/settings"' in _board_get("/")  # the left menu bar links here
+        assert 'href="/projects"' in _board_get("/")
+        # Claude: global registration only — nothing under the project dir.
+        status, body = _board_post("/settings/mcp-install", {"harness": "claude"})
         assert status == 200, body
         assert json.loads((home / ".claude.json").read_text(encoding="utf-8"))[
             "mcpServers"]["workflow"]["command"] == "workflow-app"
+        assert not (repo / ".claude").exists()
         assert not (repo / ".mcp.json").exists()
+        assert not (home / ".claude").exists()
+        # Codex: same — global config only, nothing under the project dir.
+        status, body = _board_post("/settings/mcp-install", {"harness": "codex"})
+        assert status == 200, body
+        assert "[mcp_servers.workflow]" in (home / ".codex" / "config.toml").read_text(encoding="utf-8")
+        assert not (repo / ".codex").exists()
+        assert not (home / ".codex" / "hooks").exists()
+        # Refusal: unknown harness.
+        status, _ = _board_post("/settings/mcp-install", {"harness": "gemini"})
+        assert status == 400
+    finally:
+        server.shutdown()
+        server.server_close()
+        engine.execute("DELETE FROM project_locations WHERE project_id LIKE 'test-adoption-%'")
+        engine.execute("DELETE FROM projects WHERE project_id LIKE 'test-adoption-%'")
+        engine.close()
+
+
+@requires_db
+def test_board_settings_hooks_install_project_scoped(tmp_path: Path, monkeypatch) -> None:
+    """The guard/hook install is its own item on the Settings page: a form
+    with the project select (explicit confirmation of the install target,
+    repo path shown) + harness select, posting to
+    /settings/hooks-install. It installs the hooks project-scoped into the
+    repo dir and writes nothing to the global harness config. It refuses
+    unknown harnesses, unknown projects, and projects with no repo dir."""
+    home = tmp_path / "home"
+    repo = tmp_path / "repo"
+    home.mkdir()
+    repo.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    engine = connect(load_config().db_dsn)
+    server, _thread = _start_board()
+    try:
+        _ensure_settings_project(engine, "test-adoption-settings", "Adoption settings", str(repo))
+        _ensure_settings_project(engine, "test-adoption-norepo", "No repo", None)
+        settings = _board_get("/projects?tab=hooks")
+        assert "test-adoption-settings" in settings
+        assert str(repo) in settings  # the install target is shown
+        assert "Claude Code" in settings and "Codex" in settings
+        # Claude hooks: project-scoped files only — no global config written.
+        status, body = _board_post("/settings/hooks-install",
+                                   {"project_id": "test-adoption-settings", "harness": "claude"})
+        assert status == 200, body
         assert (repo / ".claude" / "settings.json").is_file()
         assert (repo / ".claude" / "hooks" / "domain-guard.sh").is_file()
         assert (repo / ".claude" / "hooks" / "wake-gate.sh").is_file()
+        assert not (home / ".claude.json").exists()
         assert not (home / ".claude").exists()
-        # Codex install: same split — global MCP, project-scoped hooks.
-        status, body = post("/settings/mcp-install",
-                            {"project_id": "test-adoption-settings", "harness": "codex"})
+        # Codex hooks: same split — project-scoped only, no global MCP entry.
+        status, body = _board_post("/settings/hooks-install",
+                                   {"project_id": "test-adoption-settings", "harness": "codex"})
         assert status == 200, body
-        assert "[mcp_servers.workflow]" in (home / ".codex" / "config.toml").read_text(encoding="utf-8")
-        assert "[mcp_servers.workflow]" not in (repo / ".codex" / "config.toml").read_text(encoding="utf-8")
         assert (repo / ".codex" / "hooks.json").is_file()
         assert (repo / ".codex" / "hooks" / "domain-guard.sh").is_file()
-        assert not (home / ".codex" / "hooks").exists()
+        assert "[mcp_servers.workflow]" not in (repo / ".codex" / "config.toml").read_text(encoding="utf-8")
+        assert not (home / ".codex").exists()
         # Refusals.
-        status, _ = post("/settings/mcp-install",
-                         {"project_id": "test-adoption-settings", "harness": "gemini"})
+        status, _ = _board_post("/settings/hooks-install",
+                                {"project_id": "test-adoption-settings", "harness": "gemini"})
         assert status == 400
-        status, _ = post("/settings/mcp-install",
-                         {"project_id": "test-adoption-nope", "harness": "claude"})
+        status, _ = _board_post("/settings/hooks-install",
+                                {"project_id": "test-adoption-nope", "harness": "claude"})
         assert status == 400
-        status, body = post("/settings/mcp-install",
-                            {"project_id": "test-adoption-norepo", "harness": "claude"})
+        status, body = _board_post("/settings/hooks-install",
+                                   {"project_id": "test-adoption-norepo", "harness": "claude"})
         assert status == 400 and "no repo directory" in body
     finally:
         server.shutdown()
@@ -362,5 +570,64 @@ def test_board_settings_mcp_install(tmp_path: Path, monkeypatch) -> None:
         engine.execute(
             "DELETE FROM config WHERE project_id LIKE 'test-adoption-%' AND scope = 'project'"
         )
+        engine.execute("DELETE FROM project_locations WHERE project_id LIKE 'test-adoption-%'")
+        engine.execute("DELETE FROM projects WHERE project_id LIKE 'test-adoption-%'")
+        engine.close()
+
+
+@requires_db
+def test_board_projects_register_via_init(tmp_path: Path, monkeypatch) -> None:
+    """The Projects page (Register project tab) registers a project
+    through the board: a form with project id, repo path and harness,
+    posting to /projects/register. It runs the same init logic the CLI
+    uses (cmd_init): the project row, this node's repo location, and the
+    guard/hooks served into the repo dir. It refuses an unknown harness,
+    a missing repo dir, and a project already registered on this node."""
+    home = tmp_path / "home"
+    repo = tmp_path / "repo"
+    home.mkdir()
+    repo.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    engine = connect(load_config().db_dsn)
+    server, _thread = _start_board()
+    try:
+        # The node row must exist: init refuses an unregistered node.
+        _ensure_settings_project(engine, "test-adoption-settings", "Adoption settings", str(repo))
+        projects = _board_get("/projects")
+        assert "Register project" in projects
+        assert 'action="/projects/register"' in projects
+        status, body = _board_post("/projects/register", {
+            "project_id": "test-adoption-board-init",
+            "repo_path": str(repo), "harness": "claude"})
+        assert status == 200, body
+        assert "registered on this node" in body
+        assert engine.fetchone(
+            "SELECT 1 AS ok FROM projects WHERE project_id = %s",
+            ("test-adoption-board-init",)) is not None
+        assert engine.fetchone(
+            "SELECT 1 AS ok FROM project_locations WHERE project_id = %s",
+            ("test-adoption-board-init",)) is not None
+        assert (repo / ".claude" / "settings.json").is_file()
+        # Refusals: already registered on this node, unknown harness,
+        # missing repo dir.
+        status, _ = _board_post("/projects/register", {
+            "project_id": "test-adoption-board-init",
+            "repo_path": str(repo), "harness": "claude"})
+        assert status == 400
+        status, _ = _board_post("/projects/register", {
+            "project_id": "test-adoption-board-init2",
+            "repo_path": str(repo), "harness": "gemini"})
+        assert status == 400
+        status, body = _board_post("/projects/register", {
+            "project_id": "test-adoption-board-init2",
+            "repo_path": str(tmp_path / "no-such-repo"), "harness": "claude"})
+        assert status == 400 and "does not exist" in body
+    finally:
+        server.shutdown()
+        server.server_close()
+        engine.execute(
+            "DELETE FROM config WHERE project_id LIKE 'test-adoption-%' AND scope = 'project'"
+        )
+        engine.execute("DELETE FROM project_locations WHERE project_id LIKE 'test-adoption-%'")
         engine.execute("DELETE FROM projects WHERE project_id LIKE 'test-adoption-%'")
         engine.close()

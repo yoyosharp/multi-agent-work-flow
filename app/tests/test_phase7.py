@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -37,6 +38,7 @@ from workflow_app.bootstrap import (
     BOOT_INSTRUCTION,
     BOOTSTRAP_DIR,
     drift_check,
+    ensure_workflow_gitignore,
     install_static_resources,
     merge_claude_settings,
     register_mcp_global,
@@ -51,7 +53,10 @@ from workflow_app.wake import wake_needed
 
 PROJECT = "national-asset-income-db"
 APP_DIR = Path(__file__).resolve().parents[1]
-VENV_BIN = APP_DIR.parent / ".venv" / "bin" / "workflow-app"
+# The CLI binary lives next to the interpreter running the tests — derive
+# it from sys.executable, not from a hardcoded venv path: the venv is at
+# the repo root on the dev VM and at app/.venv on a README-layout install.
+VENV_BIN = Path(sys.executable).parent / "workflow-app"
 
 
 def _db_available() -> bool:
@@ -66,13 +71,26 @@ def _db_available() -> bool:
 
 
 requires_db = pytest.mark.skipif(not _db_available(), reason="no local Postgres")
+requires_codex = pytest.mark.skipif(
+    not shutil.which("codex"), reason="no codex binary")
 
 
 def _ensure_project(engine, repo: str | None = None) -> None:
     engine.execute(
-        """INSERT INTO projects (project_id, name, repo) VALUES (%s, %s, %s)
-           ON CONFLICT (project_id) DO UPDATE SET repo = EXCLUDED.repo""",
-        (PROJECT, PROJECT, repo or str(APP_DIR)),
+        """INSERT INTO projects (project_id, name) VALUES (%s, %s)
+           ON CONFLICT (project_id) DO NOTHING""",
+        (PROJECT, PROJECT),
+    )
+    engine.execute(
+        """INSERT INTO nodes (node_id) VALUES (%s)
+           ON CONFLICT (node_id) DO NOTHING""",
+        ("test-phase7-node",),
+    )
+    engine.execute(
+        """INSERT INTO project_locations (project_id, node_id, repo, harness)
+           VALUES (%s, %s, %s, 'test')
+           ON CONFLICT (project_id, node_id) DO UPDATE SET repo = EXCLUDED.repo""",
+        (PROJECT, "test-phase7-node", repo or str(APP_DIR)),
     )
 
 
@@ -229,7 +247,7 @@ def test_guard_rule4_claim_tokens(tmp_path: Path) -> None:
         # A holding claim with one token: only that file is writable.
         engine.execute(
             """INSERT INTO claims (task_id, worker_id, phase, resource_tokens, status)
-               VALUES (%s, %s, %s, %s::jsonb, 'EXECUTING')""",
+               VALUES (%s, %s, %s, %s, 'EXECUTING')""",
             (task_id, agent_id, "impl", json.dumps(["src/Foo.java"])),
         )
         v = guard_check(engine, "Edit", path=os.path.join(worktree, "src", "Foo.java"),
@@ -251,7 +269,7 @@ def test_guard_rule4_claim_tokens(tmp_path: Path) -> None:
         engine.execute("DELETE FROM claims WHERE task_id = %s", (task_id,))
         engine.execute(
             """INSERT INTO claims (task_id, worker_id, phase, resource_tokens, status)
-               VALUES (%s, %s, %s, %s::jsonb, 'EXECUTING')""",
+               VALUES (%s, %s, %s, %s, 'EXECUTING')""",
             (task_id, agent_id, "impl", json.dumps(["src/Bar.java"])),
         )
         v = guard_check(engine, "Edit", path=os.path.join(worktree, "src", "Foo.java"),
@@ -344,7 +362,7 @@ def test_wake_check() -> None:
         # A pending spawn notice for the worker: wake.
         engine.execute(
             """INSERT INTO notices (task_id, recipient_role, notice_type, body)
-               VALUES (%s, 'worker', 'spawn', '{}'::jsonb)""", (task_id,))
+               VALUES (%s, 'worker', 'spawn', '{}')""", (task_id,))
         v = wake_needed(engine, "worker", task_id)
         assert v["needed"] and "notice" in v["reasons"][0], v
         # A notice for this task does not wake a different task's worker.
@@ -356,12 +374,12 @@ def test_wake_check() -> None:
         # A HELD inbox entry for the plane: wake.
         engine.execute(
             """INSERT INTO inbox (task_id, sender, recipient_role, message_type, body, status)
-               VALUES (%s, 'worker', 'plane', 'answer', '{}'::jsonb, 'HELD')""", (task_id,))
+               VALUES (%s, 'worker', 'plane', 'answer', '{}', 'HELD')""", (task_id,))
         assert wake_needed(engine, "plane")["needed"]
         # An EXECUTING claim on the task: wake the worker.
         engine.execute(
             """INSERT INTO claims (task_id, worker_id, phase, resource_tokens, status)
-               VALUES (%s, 'test-phase7-worker', 'impl', '[]'::jsonb, 'EXECUTING')""",
+               VALUES (%s, 'test-phase7-worker', 'impl', '[]', 'EXECUTING')""",
             (task_id,))
         assert wake_needed(engine, "worker", task_id)["needed"]
     finally:
@@ -399,6 +417,7 @@ def test_get_adapter() -> None:
 
 
 @requires_db
+@requires_codex
 def test_codex_adapter_live_mechanics(tmp_path: Path) -> None:
     """The Codex adapter's mechanics against the real `codex` binary:
     spawn starts, emits thread.started, the adapter captures the thread id,
@@ -621,6 +640,41 @@ def test_bootstrap_install_and_drift(tmp_path: Path, monkeypatch) -> None:
             install_static_resources(harness, str(tmp_path / "no-such-project"))
         with pytest.raises(ValueError, match="no bootstrap layout"):
             register_mcp_global("gemini")
+
+
+def test_workflow_gitignore(tmp_path: Path) -> None:
+    """The `.workflow/` folder git-ignores itself from the inside (v7.0.2):
+    `.workflow/.gitignore` holds the pair `*` / `!.gitignore`. The
+    project's root `.gitignore` is never created or modified. A second
+    call is idempotent; different contents are overwritten (the folder's
+    ignore rules are the app's, not the user's); a write failure is
+    best-effort — the install still succeeds and reports the warning."""
+    project = tmp_path / "project"
+    project.mkdir()
+    gitignore = project / ".workflow" / ".gitignore"
+    # The install creates it with the two lines; the root .gitignore is untouched.
+    installed = install_static_resources("claude", str(project))
+    assert gitignore.read_text(encoding="utf-8") == "*\n!.gitignore\n"
+    assert any(".workflow/.gitignore" in item for item in installed), installed
+    assert not (project / ".gitignore").exists()
+    # Idempotent: a second install leaves the file alone.
+    before = gitignore.read_bytes()
+    installed = install_static_resources("claude", str(project))
+    assert gitignore.read_bytes() == before
+    assert any("already git-ignored" in item for item in installed), installed
+    # Different contents are overwritten with the two lines.
+    gitignore.write_text("# user note\n*.log\n", encoding="utf-8")
+    assert "created .workflow/.gitignore" in ensure_workflow_gitignore(str(project))
+    assert gitignore.read_text(encoding="utf-8") == "*\n!.gitignore\n"
+    # Write failure is best-effort: the install still succeeds and reports
+    # the warning (a directory in the file's place — root bypasses
+    # read-only bits, so this is the deterministic failure).
+    gitignore.unlink()
+    gitignore.mkdir()
+    installed = install_static_resources("claude", str(project))
+    assert any("WARNING" in item and ".workflow/.gitignore" in item for item in installed), installed
+    assert (project / ".workflow" / "boot-instruction.md").exists()
+    assert (project / ".claude" / "hooks" / "domain-guard.sh").exists()
 
 
 def test_merge_claude_settings(tmp_path: Path) -> None:

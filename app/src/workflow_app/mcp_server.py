@@ -30,6 +30,7 @@ Phase 2; the read side (get_notices / get_inbox) is.
 from __future__ import annotations
 
 import json
+import threading
 from contextlib import contextmanager
 from typing import Any, Iterator
 
@@ -148,11 +149,94 @@ def _text(value: str | list[str] | dict[str, Any] | None) -> str | None:
 
 @contextmanager
 def _engine(config: Config) -> Iterator[Engine]:
+    # The MCP version gate (design §2.5, item 6): when closed, the server
+    # refuses to serve — every tool and resource call fails, which is also
+    # a failed health check (a failed MCP call counts as one). The board
+    # is unaffected (it does not go through this gate).
+    _require_version_gate()
     engine = connect(config.db_dsn)
     try:
         yield engine
     finally:
         engine.close()
+
+
+# -- MCP version gate (design §2.5, item 6) --------------------------------
+#
+# No auto-update, no boot refusal, no notification: the MCP server refuses
+# to serve when its version is lower than the version recorded in the DB
+# (app_meta.app_version, recorded by `update`). The check runs at MCP
+# startup and on every app heartbeat cycle. The gate defaults to OPEN
+# (serving) until a check closes it, so a server that never checks still
+# serves — the same as today's behavior. The board still works, so the
+# operator sees the mismatch there (General info tab).
+
+_VERSION_GATE_LOCK = threading.Lock()
+_VERSION_GATE_OPEN = True
+_VERSION_GATE_REASON: str | None = None
+
+
+def _parse_version(value: str) -> tuple[int, ...]:
+    parts: list[int] = []
+    for piece in str(value).strip().split("."):
+        try:
+            parts.append(int(piece))
+        except ValueError:
+            parts.append(0)
+    return tuple(parts) if parts else (0,)
+
+
+def check_mcp_version(engine: Engine) -> dict[str, Any]:
+    """Compare this server's version with app_meta.app_version.
+
+    Closes the gate when the server is behind the DB; opens it otherwise
+    (equal or ahead serves). A missing app_version row or an unreadable
+    DB leaves the gate as it is — the check never kills the server.
+    Returns the check result.
+    """
+    global _VERSION_GATE_OPEN, _VERSION_GATE_REASON
+    try:
+        row = engine.fetchone(
+            "SELECT meta_value FROM app_meta WHERE meta_key = 'app_version'"
+        )
+    except Exception:  # noqa: BLE001 — the DB is unreachable; leave the gate
+        return {"checked": False, "server_version": __version__,
+                "db_version": None, "gate_open": _VERSION_GATE_OPEN}
+    db_version = row["meta_value"] if row is not None else None
+    if db_version is None:
+        return {"checked": False, "server_version": __version__,
+                "db_version": None, "gate_open": _VERSION_GATE_OPEN}
+    behind = _parse_version(__version__) < _parse_version(db_version)
+    with _VERSION_GATE_LOCK:
+        if behind:
+            _VERSION_GATE_OPEN = False
+            _VERSION_GATE_REASON = (
+                f"this MCP server is version {__version__}, behind the "
+                f"version recorded in the DB ({db_version}) — update the app"
+            )
+        else:
+            _VERSION_GATE_OPEN = True
+            _VERSION_GATE_REASON = None
+    return {"checked": True, "server_version": __version__,
+            "db_version": db_version, "gate_open": not behind}
+
+
+def _require_version_gate() -> None:
+    """Raise when the version gate is closed (the server refuses to serve)."""
+    with _VERSION_GATE_LOCK:
+        open_ = _VERSION_GATE_OPEN
+        reason = _VERSION_GATE_REASON
+    if not open_:
+        raise RuntimeError(
+            "MCP server refuses to serve: " + (reason or "version behind the DB")
+        )
+
+
+def version_gate_state() -> dict[str, Any]:
+    """The gate's current state (for tests and the board's General info tab)."""
+    with _VERSION_GATE_LOCK:
+        return {"gate_open": _VERSION_GATE_OPEN, "reason": _VERSION_GATE_REASON,
+                "server_version": __version__}
 
 
 def build_server(config: Config | None = None) -> MCPServer:
@@ -282,10 +366,11 @@ def build_server(config: Config | None = None) -> MCPServer:
         harness: str | None = None,
         node_id: str | None = None,
         cmdline: str | None = None,
+        project_id: str | None = None,
     ) -> dict[str, Any]:
-        """Declare this session's role. Re-declaring a DIFFERENT role is blocked."""
+        """Declare this session's role. Re-declaring a DIFFERENT role is blocked. A plane declares with project_id to claim the project it manages; a worker declares with task_id — the task it will claim."""
         with _engine(cfg) as engine:
-            row = _declare_role(engine, role, task_id, pid, harness, node_id, cmdline)
+            row = _declare_role(engine, role, task_id, pid, harness, node_id, cmdline, project_id)
         return _serialise_agent(row)
 
     @server.tool()
@@ -297,10 +382,11 @@ def build_server(config: Config | None = None) -> MCPServer:
         task_id: str | None = None,
         node_id: str | None = None,
         cmdline: str | None = None,
+        project_id: str | None = None,
     ) -> dict[str, Any]:
         """Register a running agent (spawn, rejoin, or after app restart). Idempotent."""
         with _engine(cfg) as engine:
-            row = _register_agent(engine, agent_id, pid, harness, role, task_id, node_id, cmdline)
+            row = _register_agent(engine, agent_id, pid, harness, role, task_id, node_id, cmdline, project_id)
         return _serialise_agent(row)
 
     # -- Plane tools (Phase 3) ----------------------------------------------
@@ -539,10 +625,30 @@ def _serialise_agent(row: dict[str, Any]) -> dict[str, Any]:
 
 def serve_stdio(config: Config | None = None) -> None:
     """Run the MCP server over stdio (the harness spawns it per session)."""
-    build_server(config).run(transport="stdio")
+    cfg = config or load_env_config()
+    _check_version_at_startup(cfg)
+    build_server(cfg).run(transport="stdio")
 
 
 def serve_http(config: Config | None = None) -> None:
     """Run the MCP server over streamable HTTP on 127.0.0.1 (the daemon's shape)."""
     cfg = config or load_env_config()
+    _check_version_at_startup(cfg)
     build_server(cfg).run(transport="streamable-http", host=cfg.board_host, port=cfg.mcp_port)
+
+
+def _check_version_at_startup(config: Config) -> None:
+    """The MCP version check at startup (design §2.5, item 6).
+
+    Best-effort: a DB that is unreachable at startup leaves the gate
+    open — there is no boot refusal, and the heartbeat loop re-checks
+    every cycle once the DB is reachable.
+    """
+    try:
+        engine = connect(config.db_dsn)
+        try:
+            check_mcp_version(engine)
+        finally:
+            engine.close()
+    except Exception:  # noqa: BLE001 — no boot refusal on a DB outage
+        pass

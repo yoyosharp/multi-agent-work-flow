@@ -16,7 +16,7 @@ import pytest
 
 from workflow_app.assembly import compose_assembled_instruction
 from workflow_app.config import load_config
-from workflow_app.db import connect
+from workflow_app.db import connect, now_epoch
 from workflow_app.mcp_server import build_server
 from workflow_app.roles import (
     RoleError,
@@ -111,7 +111,7 @@ def test_get_task_returns_form_claim_decisions() -> None:
         _insert_task(engine, task_id, form_id="bugfix", status="IN_PROGRESS", phase="impl")
         engine.execute(
             """INSERT INTO claims (task_id, worker_id, phase, resource_tokens, status)
-               VALUES (%s, 'worker-1', 'impl', '["impl"]'::jsonb, 'EXECUTING')""",
+               VALUES (%s, 'worker-1', 'impl', '["impl"]', 'EXECUTING')""",
             (task_id,),
         )
         engine.execute(
@@ -143,17 +143,18 @@ def test_get_notices_pending_only_cursor_and_since() -> None:
     task_id = "test-phase2-notices"
     try:
         _insert_task(engine, task_id)
+        now = now_epoch()
         engine.execute(
-            """INSERT INTO notices (task_id, recipient_role, notice_type, body, is_pending)
-               VALUES (%s, 'plane', 'gate decision', '{"gate": "plan-approval"}'::jsonb, true),
-                      (%s, 'plane', 'review verdict', '{"verdict": "PASS"}'::jsonb, true),
-                      (%s, 'worker', 'Q&A answer', '{"answer": "yes"}'::jsonb, false)""",
-            (task_id, task_id, task_id),
+            """INSERT INTO notices (task_id, recipient_role, notice_type, body, is_pending, created_at)
+               VALUES (%s, 'plane', 'gate decision', '{"gate": "plan-approval"}', true, %s),
+                      (%s, 'plane', 'review verdict', '{"verdict": "PASS"}', true, %s),
+                      (%s, 'worker', 'Q&A answer', '{"answer": "yes"}', false, %s)""",
+            (task_id, now, task_id, now, task_id, now),
         )
         engine.execute(
             """INSERT INTO notices (task_id, recipient_role, notice_type, body, is_pending, created_at)
-               VALUES (%s, 'plane', 'old', '{}'::jsonb, true, now() - interval '2 days')""",
-            (task_id,),
+               VALUES (%s, 'plane', 'old', '{}', true, %s)""",
+            (task_id, now_epoch() - 2 * 86400),
         )
         pending = get_notices(engine, recipient_role="plane")
         assert len(pending) == 3
@@ -183,8 +184,8 @@ def test_get_inbox_cursor() -> None:
         _insert_task(engine, task_id)
         engine.execute(
             """INSERT INTO inbox (task_id, sender, recipient_role, message_type, body, status)
-               VALUES (%s, 'worker-1', 'plane', 'boundary surprise', '{"x": 1}'::jsonb, 'HELD'),
-                      (%s, 'worker-1', 'plane', 'boundary surprise', '{"x": 2}'::jsonb, 'RELEASED')""",
+               VALUES (%s, 'worker-1', 'plane', 'boundary surprise', '{"x": 1}', 'HELD'),
+                      (%s, 'worker-1', 'plane', 'boundary surprise', '{"x": 2}', 'RELEASED')""",
             (task_id, task_id),
         )
         rows = get_inbox(engine, recipient_role="plane")
@@ -245,12 +246,18 @@ def test_register_agent_idempotent_and_node_check() -> None:
     engine = connect(load_config().db_dsn)
     pid, harness = 999992, "pytest"
     agent_id = f"{harness}:{pid}"
-    # Receipts come from install, not from the seeds — and Phase 1's rollback
-    # test wipes them. Make sure one exists for the node this test uses.
+    # The node registration comes from install, not from the seeds — and
+    # Phase 1's rollback test wipes it. Make sure the nodes row (and a
+    # receipt) exists for the node this test uses.
     node_id = "test-phase2-node"
     try:
         engine.execute(
-            """INSERT INTO init_receipts (node_id, harness, version)
+            "INSERT INTO nodes (node_id, created_at) VALUES (%s, %s) "
+            "ON CONFLICT (node_id) DO NOTHING",
+            (node_id, now_epoch()),
+        )
+        engine.execute(
+            """INSERT INTO init_receipts (node_id, harness, workflow_version)
                VALUES (%s, %s, %s) ON CONFLICT DO NOTHING""",
             (node_id, harness, "7.0.0a0"),
         )
@@ -269,6 +276,7 @@ def test_register_agent_idempotent_and_node_check() -> None:
     finally:
         engine.execute("DELETE FROM agents WHERE agent_id = %s", (agent_id,))
         engine.execute("DELETE FROM init_receipts WHERE node_id = %s", (node_id,))
+        engine.execute("DELETE FROM nodes WHERE node_id = %s", (node_id,))
         engine.close()
 
 

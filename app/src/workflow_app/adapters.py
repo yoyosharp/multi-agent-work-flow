@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from workflow_app.bootstrap import BOOT_INSTRUCTION
-from workflow_app.db import Engine
+from workflow_app.db import Engine, parse_json
 
 # Sandbox policy for spawned workers (a harness mechanic, not a design
 # decision): --approve-for-me routes approval requests through automatic
@@ -303,17 +303,29 @@ def build_worker_prompt(
     )
 
 
-def resolve_spawn_cwd(engine: Engine, task_id: str) -> str:
+def resolve_spawn_cwd(engine: Engine, task_id: str, node_id: str | None = None) -> str:
     """The workdir for a spawned worker: the task's worktree under the
     project's repo (.worktree/<task_id>/, else .worktree/<short-slug>/),
-    else the repo root. The repo comes from the projects table; without one,
-    WORKFLOW_PROJECT_ROOT, else the current directory."""
+    else the repo root. The repo comes from project_locations for this
+    node (design §2.5: the repo location is per (project_id, node_id));
+    without a location row for this node, WORKFLOW_PROJECT_ROOT, else the
+    current directory."""
     repo = None
-    row = engine.fetchone(
-        """SELECT p.repo FROM tasks t JOIN projects p ON p.project_id = t.project_id
-           WHERE t.task_id = %s""",
-        (task_id,),
-    )
+    if node_id is not None:
+        row = engine.fetchone(
+            """SELECT pl.repo FROM tasks t
+               JOIN project_locations pl
+                 ON pl.project_id = t.project_id AND pl.node_id = %s
+               WHERE t.task_id = %s""",
+            (node_id, task_id),
+        )
+    else:
+        row = engine.fetchone(
+            """SELECT pl.repo FROM tasks t
+               JOIN project_locations pl ON pl.project_id = t.project_id
+               WHERE t.task_id = %s ORDER BY pl.node_id LIMIT 1""",
+            (task_id,),
+        )
     if row is not None:
         repo = row.get("repo")
     repo = repo or os.environ.get("WORKFLOW_PROJECT_ROOT") or os.getcwd()
@@ -326,10 +338,23 @@ def resolve_spawn_cwd(engine: Engine, task_id: str) -> str:
     return repo
 
 
-def consume_spawn_notices(engine: Engine, harness: str, log_dir: str) -> list[dict[str, Any]]:
+def consume_spawn_notices(
+    engine: Engine, harness: str, log_dir: str, node_id: str | None = None
+) -> list[dict[str, Any]]:
     """One pass over the pending spawn notices: spawn each via the harness
     adapter, mark it consumed, record the pid. A failed spawn leaves the
     notice pending with the error recorded, so the next pass retries it.
+
+    Node filter (design §2.5, item 5): a notice whose body carries
+    target_node_id is consumed only by that node — other nodes leave it
+    pending. A notice without a target node falls back to "projects whose
+    repo it has": this node consumes it only when it holds a
+    project_locations row for the task's project. With node_id None (no
+    node identity — e.g. a manual CLI run) the filter is off and every
+    pending notice is attempted, as before.
+
+    The notice body is stored as TEXT JSON (design §3.1): it is read,
+    merged in Python, and written back whole, in the same transaction.
 
     Returns the list of spawn results (one per notice attempted).
     """
@@ -342,31 +367,47 @@ def consume_spawn_notices(engine: Engine, harness: str, log_dir: str) -> list[di
     results: list[dict[str, Any]] = []
     adapter = get_adapter(harness)
     for notice in notices:
-        body = notice.get("body") or {}
+        body = parse_json(notice.get("body")) or {}
+        if not isinstance(body, dict):
+            body = {}
+        target_node = body.get("target_node_id")
+        if node_id is not None and target_node is not None and target_node != node_id:
+            continue  # for another node — leave pending
         task_id = str(notice.get("task_id") or body.get("task_id") or "")
+        if node_id is not None and target_node is None:
+            # No target node: consume only when this node has the repo.
+            task_row = engine.fetchone(
+                "SELECT project_id FROM tasks WHERE task_id = %s", (task_id,)
+            )
+            has_repo = (
+                task_row is not None
+                and engine.fetchone(
+                    """SELECT 1 AS ok FROM project_locations
+                       WHERE project_id = %s AND node_id = %s""",
+                    (task_row["project_id"], node_id),
+                )
+                is not None
+            )
+            if not has_repo:
+                continue
         phase = str(body.get("phase") or "")
         role = str(body.get("role") or "worker")
         form_id = str(body.get("form_id") or "")
         form_version = int(body.get("form_version") or 0)
         try:
-            cwd = resolve_spawn_cwd(engine, task_id)
+            cwd = resolve_spawn_cwd(engine, task_id, node_id)
             prompt = build_worker_prompt(role, task_id, phase, form_id, form_version)
             result = adapter.spawn(role, task_id, phase, prompt, cwd, log_dir)
+            body.update({
+                "pid": result.pid,
+                "session_id": result.session_id,
+                "harness": harness,
+                "log_path": result.log_path,
+            })
             with engine.transaction():
                 engine.execute(
-                    """UPDATE notices SET is_pending = false,
-                       body = body || %s::jsonb WHERE notice_id = %s""",
-                    (
-                        json.dumps(
-                            {
-                                "pid": result.pid,
-                                "session_id": result.session_id,
-                                "harness": harness,
-                                "log_path": result.log_path,
-                            }
-                        ),
-                        notice["notice_id"],
-                    ),
+                    "UPDATE notices SET is_pending = false, body = %s WHERE notice_id = %s",
+                    (json.dumps(body), notice["notice_id"]),
                 )
                 record_audit(engine, "task", task_id, f"spawn:{role}:{phase}:pid-{result.pid}", "app")
             results.append(
@@ -376,13 +417,11 @@ def consume_spawn_notices(engine: Engine, harness: str, log_dir: str) -> list[di
             )
         except Exception as exc:  # noqa: BLE001 — a failed spawn must not kill the loop
             attempts = int((body.get("attempts") or 0)) + 1
+            body.update({"attempts": attempts, "last_error": str(exc)})
             with engine.transaction():
                 engine.execute(
-                    "UPDATE notices SET body = body || %s::jsonb WHERE notice_id = %s",
-                    (
-                        json.dumps({"attempts": attempts, "last_error": str(exc)}),
-                        notice["notice_id"],
-                    ),
+                    "UPDATE notices SET body = %s WHERE notice_id = %s",
+                    (json.dumps(body), notice["notice_id"]),
                 )
             results.append(
                 {"notice_id": notice["notice_id"], "task_id": task_id, "phase": phase,
@@ -391,19 +430,4 @@ def consume_spawn_notices(engine: Engine, harness: str, log_dir: str) -> list[di
     return results
 
 
-def spawn_consumer_loop(
-    engine_factory, harness: str, log_dir: str, poll_seconds: float, stop_event
-) -> None:
-    """The daemon's spawn-consumer thread: poll pending spawn notices and
-    consume them. Runs until stop_event is set."""
-    import time
 
-    while not stop_event.wait(timeout=poll_seconds):
-        try:
-            engine = engine_factory()
-            try:
-                consume_spawn_notices(engine, harness, log_dir)
-            finally:
-                engine.close()
-        except Exception:  # noqa: BLE001 — the loop must not die on a DB outage
-            continue

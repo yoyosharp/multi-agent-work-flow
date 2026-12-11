@@ -1,7 +1,7 @@
-# v7 history normalization instruction — v7.0.1
+# v7 history normalization instruction — v7.0.3
 
 This instruction is shipped with the v7 workflow application (version
-7.0.1) and is updated with the app version, so it always matches the
+7.0.3) and is updated with the app version, so it always matches the
 current importer's expected dialect. The `migrate` command serves it into
 the project when the data is not normalized yet.
 

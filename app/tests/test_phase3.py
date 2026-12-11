@@ -19,7 +19,7 @@ import pytest
 
 from workflow_app.audit import record_audit, verify_chain
 from workflow_app.config import load_config
-from workflow_app.db import connect
+from workflow_app.db import connect, now_epoch
 from workflow_app.evidence import git_blob_sha
 from workflow_app.plane import (
     closecheck,
@@ -83,14 +83,14 @@ def _insert_claim(engine, task_id: str, phase: str, worker_id: str,
                   status: str = "DECLARED", tokens=None, reason: str = "evidence") -> int:
     row = engine.fetchone(
         """INSERT INTO claims (task_id, worker_id, phase, resource_tokens, status, reason)
-           VALUES (%s, %s, %s, %s::jsonb, %s, %s) RETURNING claim_id""",
+           VALUES (%s, %s, %s, %s, %s, %s) RETURNING claim_id""",
         (task_id, worker_id, phase, json.dumps(tokens or ["impl"]), status, reason),
     )
     return row["claim_id"]
 
 
-def _worker_agent_id(engine, pid: int = 99991) -> str:
-    row = declare_role(engine, "worker", pid=pid, harness="test")
+def _worker_agent_id(engine, pid: int = 99991, task_id: str | None = None) -> str:
+    row = declare_role(engine, "worker", task_id=task_id, pid=pid, harness="test")
     return row["agent_id"]
 
 
@@ -182,7 +182,7 @@ def test_load_config_reads_effective_and_updates_with_audit():
         # A project-level row overrides the global row with the same key.
         engine.execute(
             """INSERT INTO config (config_key, scope, project_id, config_value)
-               VALUES ('ladder.hot', 'project', %s, '7'::jsonb)
+               VALUES ('ladder.hot', 'project', %s, '7')
                ON CONFLICT DO NOTHING""",
             (PROJECT,),
         )
@@ -197,7 +197,7 @@ def test_load_config_reads_effective_and_updates_with_audit():
         row = engine.fetchone(
             "SELECT config_value FROM config WHERE scope = 'global' "
             "AND config_key = 'ladder.backoff_after'")
-        assert row["config_value"] == 5
+        assert json.loads(row["config_value"]) == 5
         audit = engine.fetchone(
             "SELECT * FROM audit_trail WHERE audit_id > %s AND entity = 'config'",
             (before or 0,))
@@ -215,7 +215,7 @@ def test_load_config_reads_effective_and_updates_with_audit():
             (PROJECT,),
         )
         engine.execute(
-            "UPDATE config SET config_value = '3'::jsonb WHERE scope = 'global' "
+            "UPDATE config SET config_value = '3' WHERE scope = 'global' "
             "AND config_key = 'ladder.backoff_after'")
         engine.execute("DELETE FROM agents WHERE agent_id LIKE 'test:%'")
         engine.close()
@@ -232,7 +232,7 @@ def test_spawn_records_notice_and_blocks_duplicates_and_live_worker():
             "SELECT * FROM notices WHERE task_id = %s AND notice_type = 'spawn'",
             ("test-phase3-spawn",))
         assert notice is not None and notice["recipient_role"] == "worker"
-        assert notice["body"]["phase"] == "impl"
+        assert json.loads(notice["body"])["phase"] == "impl"
         # A second spawn for the same task + phase is blocked (pending notice).
         with pytest.raises(RoleError, match="duplicate spawn"):
             spawn(engine, "worker", "test-phase3-spawn", "impl")
@@ -245,14 +245,14 @@ def test_spawn_records_notice_and_blocks_duplicates_and_live_worker():
             spawn(engine, "worker", "test-phase3-spawn", "nope-phase")
         # A live worker owning the task blocks the spawn (no-fix-worker).
         _insert_task(engine, "test-phase3-spawn2", phase="impl")
-        worker = _worker_agent_id(engine, pid=99993)
+        worker = _worker_agent_id(engine, pid=99993, task_id="test-phase3-spawn2")
         _insert_claim(engine, "test-phase3-spawn2", "impl", worker, status="EXECUTING")
         with pytest.raises(RoleError, match="no-fix-worker"):
             spawn(engine, "worker", "test-phase3-spawn2", "impl")
         # A stale worker does not own it: age the heartbeat past stale_after.
         engine.execute(
-            "UPDATE agents SET last_heartbeat = now() - interval '2 hours' "
-            "WHERE agent_id = %s", (worker,))
+            "UPDATE agents SET last_heartbeat = %s WHERE agent_id = %s",
+            (now_epoch() - 2 * 3600, worker))
         spawned2 = spawn(engine, "worker", "test-phase3-spawn2", "impl")
         assert spawned2["spawned"] is True
     finally:
@@ -481,7 +481,7 @@ def test_migration_0003_phase_statuses_and_renamed_gates():
         assert {row["form_id"] for row in forms} == {
             "feature", "bugfix", "snippet-review"}
         for row in forms:
-            for entry in row["phases"]:
+            for entry in json.loads(row["phases"]):
                 assert entry.get("status") in (
                     "PLANNED", "IN_PROGRESS", "IN_REVIEW", "DONE", "DELIVERED"), (
                     f"{row['form_id']}/{entry.get('phase')} has no declared status")
@@ -507,7 +507,7 @@ def test_request_review_reserves_slot_and_notifies():
         notice = engine.fetchone(
             "SELECT * FROM notices WHERE task_id = %s AND notice_type = 'review_requested'",
             ("test-phase3-review",))
-        assert notice is not None and notice["body"]["review_id"] == slot["review_id"]
+        assert notice is not None and json.loads(notice["body"])["review_id"] == slot["review_id"]
         with pytest.raises(ValueError, match="not in form"):
             request_review(engine, "test-phase3-review", "nope-phase")
         worker = _worker_agent_id(engine, pid=99997)
@@ -555,7 +555,7 @@ def test_prepare_delivery_preflight_and_cherry_pick_list():
         engine.execute(
             """INSERT INTO reviews (task_id, phase, reviewer, verdict, findings)
                VALUES (%s, 'section-3-1', 'test:99998', 'FAIL',
-                       '[{"finding": "F1", "verdict": "DEFER"}]'::jsonb)""",
+                       '[{"finding": "F1", "verdict": "DEFER"}]')""",
             ("test-phase3-deliver",))
         with pytest.raises(ValueError, match="deferred item"):
             prepare_delivery(engine, "test-phase3-deliver")

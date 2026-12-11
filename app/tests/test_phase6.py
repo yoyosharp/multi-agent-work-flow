@@ -15,7 +15,7 @@ from __future__ import annotations
 import pytest
 
 from workflow_app.config import load_config
-from workflow_app.db import connect
+from workflow_app.db import connect, now_epoch
 from workflow_app.health import (
     WatcherState,
     health_check,
@@ -79,9 +79,8 @@ def _make_stale(engine, agent_id: str) -> None:
     """Age an agent's heartbeat past stale_after (30 min) with no worklog —
     stale by both signals."""
     engine.execute(
-        "UPDATE agents SET last_heartbeat = now() - interval '2 hours' "
-        "WHERE agent_id = %s",
-        (agent_id,),
+        "UPDATE agents SET last_heartbeat = %s WHERE agent_id = %s",
+        (now_epoch() - 2 * 3600, agent_id),
     )
 
 
@@ -92,7 +91,7 @@ def test_health_check_returns_app_db_and_queue_depth() -> None:
         _make_task(engine, "test-phase6-health")
         engine.execute(
             """INSERT INTO notices (task_id, recipient_role, notice_type, body)
-               VALUES (%s, 'plane', 'test', '{}'::jsonb)""",
+               VALUES (%s, 'plane', 'test', '{}')""",
             ("test-phase6-health",),
         )
         result = health_check(engine)
@@ -240,7 +239,7 @@ def test_claim_takeover_for_a_stale_token_overlap() -> None:
         # releases the previous phase's claims, so this path is defensive).
         engine.execute(
             """INSERT INTO claims (task_id, worker_id, phase, resource_tokens, status, reason)
-               VALUES (%s, %s, 'impl', '["impl"]'::jsonb, 'DECLARED', 'stale holder')""",
+               VALUES (%s, %s, 'impl', '["impl"]', 'DECLARED', 'stale holder')""",
             ("test-phase6-overlap", dead_id),
         )
         live_id = _worker(engine, pid=969006, task_id="test-phase6-overlap")

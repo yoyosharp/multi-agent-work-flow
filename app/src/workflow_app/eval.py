@@ -30,7 +30,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from workflow_app.db import Engine
+from workflow_app.db import Engine, now_epoch, parse_json, parse_json_fields
 from workflow_app.human import fill_decision, release_decision
 from workflow_app.plane import CLOSE_EVIDENCE_ARTIFACT, transition
 from workflow_app.roles import declare_role
@@ -65,7 +65,10 @@ def load_scenarios(engine: Engine) -> list[dict[str, Any]]:
         "SELECT scenario_id, form_id, form_version, description, moves "
         "FROM scenarios ORDER BY scenario_id"
     )
-    return [dict(row) for row in rows]
+    # moves is stored as TEXT JSON (design §3.1): parse it at the fetch site.
+    return [
+        {**row, "moves": parse_json(row.get("moves")) or []} for row in rows
+    ]
 
 
 def seed_scenarios(engine: Engine, seeds_dir: Path) -> int:
@@ -74,8 +77,8 @@ def seed_scenarios(engine: Engine, seeds_dir: Path) -> int:
     count = 0
     for scenario in data["scenarios"]:
         engine.execute(
-            """INSERT INTO scenarios (scenario_id, form_id, form_version, description, moves)
-               VALUES (%s, %s, %s, %s, %s::jsonb)
+            """INSERT INTO scenarios (scenario_id, form_id, form_version, description, moves, created_at)
+               VALUES (%s, %s, %s, %s, %s, %s)
                ON CONFLICT (scenario_id) DO NOTHING""",
             (
                 scenario["scenario_id"],
@@ -83,6 +86,7 @@ def seed_scenarios(engine: Engine, seeds_dir: Path) -> int:
                 scenario.get("form_version"),
                 scenario["description"],
                 json.dumps(scenario["moves"]),
+                now_epoch(),
             ),
         )
         count += 1
@@ -91,15 +95,21 @@ def seed_scenarios(engine: Engine, seeds_dir: Path) -> int:
 
 def _ensure_eval_project(engine: Engine) -> None:
     engine.execute(
-        "INSERT INTO projects (project_id, name) VALUES (%s, %s) "
+        "INSERT INTO projects (project_id, name, created_at) VALUES (%s, %s, %s) "
         "ON CONFLICT (project_id) DO NOTHING",
-        (EVAL_PROJECT_ID, EVAL_PROJECT_NAME),
+        (EVAL_PROJECT_ID, EVAL_PROJECT_NAME, now_epoch()),
     )
 
 
 def _ensure_plane_agent(engine: Engine) -> str:
-    """A plane agent for the runner (the production path needs a plane role)."""
-    row = declare_role(engine, "plane", pid=0, harness="eval")
+    """A plane agent for the runner (the production path needs a plane role).
+
+    The plane claims the eval project (design §2.5, item 4) — the project
+    row must exist before the claim, so ensure it first.
+    """
+    _ensure_eval_project(engine)
+    row = declare_role(engine, "plane", pid=0, harness="eval",
+                       project_id=EVAL_PROJECT_ID)
     return row["agent_id"]
 
 
@@ -153,9 +163,9 @@ def _satisfy_gate(engine: Engine, task_id: str, form: dict[str, Any], phase: str
         )
         if row is None:
             engine.execute(
-                """INSERT INTO reviews (task_id, phase, reviewer, verdict, findings)
-                   VALUES (%s, %s, 'eval', 'PASS', '[]'::jsonb)""",
-                (task_id, phase),
+                """INSERT INTO reviews (task_id, phase, reviewer, verdict, findings, created_at)
+                   VALUES (%s, %s, 'eval', 'PASS', '[]', %s)""",
+                (task_id, phase, now_epoch()),
             )
     elif gate_type == "tool check":
         row = engine.fetchone(
@@ -165,9 +175,9 @@ def _satisfy_gate(engine: Engine, task_id: str, form: dict[str, Any], phase: str
         )
         if row is None:
             engine.execute(
-                """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref)
-                   VALUES (%s, %s, %s, 'document', false, %s)""",
-                (task_id, CLOSE_EVIDENCE_ARTIFACT, phase, json.dumps(_MINIMAL_EVIDENCE)),
+                """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref, created_at)
+                   VALUES (%s, %s, %s, 'document', false, %s, %s)""",
+                (task_id, CLOSE_EVIDENCE_ARTIFACT, phase, json.dumps(_MINIMAL_EVIDENCE), now_epoch()),
             )
     # fix-routing ("routed") and anything else: no recorded check exists —
     # the artifacts check is the gate. Nothing to satisfy.
@@ -191,9 +201,9 @@ def _satisfy_artifacts(engine: Engine, task_id: str, form: dict[str, Any], phase
                 row = engine.fetchone("SELECT 1 AS ok FROM qa WHERE task_id = %s", (task_id,))
                 if row is None:
                     engine.execute(
-                        """INSERT INTO qa (task_id, question, answer, status)
-                           VALUES (%s, 'eval', 'eval', 'ANSWERED')""",
-                        (task_id,),
+                        """INSERT INTO qa (task_id, question, answer, status, created_at)
+                           VALUES (%s, 'eval', 'eval', 'ANSWERED', %s)""",
+                        (task_id, now_epoch()),
                     )
             elif name == "review.md":
                 row = engine.fetchone(
@@ -201,9 +211,9 @@ def _satisfy_artifacts(engine: Engine, task_id: str, form: dict[str, Any], phase
                 )
                 if row is None:
                     engine.execute(
-                        """INSERT INTO reviews (task_id, phase, reviewer, verdict, findings)
-                           VALUES (%s, %s, 'eval', 'PASS', '[]'::jsonb)""",
-                        (task_id, phase),
+                        """INSERT INTO reviews (task_id, phase, reviewer, verdict, findings, created_at)
+                           VALUES (%s, %s, 'eval', 'PASS', '[]', %s)""",
+                        (task_id, phase, now_epoch()),
                     )
             elif name == "manual-testing.md":
                 row = engine.fetchone(
@@ -219,9 +229,9 @@ def _satisfy_artifacts(engine: Engine, task_id: str, form: dict[str, Any], phase
                     # forms that do not declare it (snippet-review, where
                     # manual-test is WAIVED at charter by design).
                     engine.execute(
-                        """INSERT INTO decisions (task_id, gate, verdict, decided_by, status)
-                           VALUES (%s, 'manual-test-question', 'WAIVE', 'eval', 'RELEASED')""",
-                        (task_id,),
+                        """INSERT INTO decisions (task_id, gate, verdict, decided_by, status, created_at)
+                           VALUES (%s, 'manual-test-question', 'WAIVE', 'eval', 'RELEASED', %s)""",
+                        (task_id, now_epoch()),
                     )
         else:
             row = engine.fetchone(
@@ -231,9 +241,9 @@ def _satisfy_artifacts(engine: Engine, task_id: str, form: dict[str, Any], phase
             if row is None:
                 ref = '["eval123"]' if name.endswith("-commits") else f"/eval/{name}"
                 engine.execute(
-                    """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref)
-                       VALUES (%s, %s, %s, 'document', true, %s)""",
-                    (task_id, name, phase, ref),
+                    """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref, created_at)
+                       VALUES (%s, %s, %s, 'document', true, %s, %s)""",
+                    (task_id, name, phase, ref, now_epoch()),
                 )
 
 
@@ -253,7 +263,9 @@ def _form_for_task(engine: Engine, task: dict[str, Any]) -> dict[str, Any]:
     )
     if row is None:
         raise ValueError(f"no form row for task {task['task_id']!r}")
-    return dict(row)
+    # The form's JSON columns are stored as TEXT (design §3.1): parse them
+    # back into lists at the fetch site.
+    return parse_json_fields(dict(row), "phases", "gates", "artifacts")
 
 
 def run_scenario(engine: Engine, scenario: dict[str, Any], plane_agent: str) -> dict[str, Any]:

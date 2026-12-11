@@ -11,11 +11,104 @@ this same port — no application code changes.
 
 from __future__ import annotations
 
+import json
+import time
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any, Iterator, Protocol, Sequence
 
 import psycopg
 from psycopg.rows import dict_row
+
+
+# ---------------------------------------------------------------------------
+# JSON-as-TEXT and datetime-as-epoch helpers (v7.0.3, design §3.1)
+#
+# Structured values are stored as TEXT (a JSON string) and timestamps as
+# BIGINT epoch seconds (UTC). These helpers are the one place that knows
+# the conversion, so no module hand-rolls it and no Postgres-specific
+# JSON/time SQL remains in the app code.
+# ---------------------------------------------------------------------------
+
+# Columns that hold epoch seconds (UTC), not datetimes.
+EPOCH_FIELDS = frozenset(
+    {"created_at", "updated_at", "last_heartbeat", "registered_at",
+     "expires_at", "changed_at"}
+)
+
+
+def now_epoch() -> int:
+    """The current time as epoch seconds (UTC) — the value stored in
+    every timestamp column. The app passes it as a parameter; no SQL
+    time function is used."""
+    return int(time.time())
+
+
+def epoch_to_iso(value: Any) -> str | None:
+    """An epoch-seconds value (or a datetime, for rows read before the
+    conversion) as an ISO string, for display / tool results. None stays None."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return datetime.fromtimestamp(int(value), tz=timezone.utc).isoformat()
+
+
+def iso_to_epoch(value: Any) -> int | None:
+    """An ISO timestamp string (or a datetime, or an epoch int already)
+    as epoch seconds. A naive timestamp is read as UTC."""
+    if value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, datetime):
+        moment = value
+    else:
+        moment = datetime.fromisoformat(str(value).strip())
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return int(moment.timestamp())
+
+
+def parse_json(value: Any) -> Any:
+    """Parse a JSON TEXT column value. Idempotent: an already-parsed
+    value (list/dict/number) passes through unchanged."""
+    if isinstance(value, str):
+        return json.loads(value)
+    return value
+
+
+def parse_json_fields(row: dict[str, Any] | None, *fields: str) -> dict[str, Any] | None:
+    """Parse the named JSON TEXT columns of a fetched row, in place.
+    A missing / NULL field is left alone. Returns the row (or None)."""
+    if row is None:
+        return None
+    for field in fields:
+        if field in row and row[field] is not None:
+            row[field] = parse_json(row[field])
+    return row
+
+
+def json_text(value: Any) -> str:
+    """Serialize a value for a JSON TEXT column."""
+    return json.dumps(value)
+
+
+def serialise_row(row: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Make a DB row JSON-serializable: datetimes -> ISO strings, epoch
+    ints in timestamp columns -> ISO strings. Other values pass through."""
+    if row is None:
+        return None
+    out: dict[str, Any] = {}
+    for key, value in row.items():
+        if isinstance(value, datetime):
+            out[key] = value.isoformat()
+        elif key in EPOCH_FIELDS and isinstance(value, int):
+            out[key] = epoch_to_iso(value)
+        else:
+            out[key] = value
+    return out
+
 
 
 class Engine(Protocol):

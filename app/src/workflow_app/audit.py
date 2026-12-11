@@ -21,7 +21,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from workflow_app.db import Engine
+from workflow_app.db import Engine, now_epoch
 
 GENESIS = "GENESIS"
 
@@ -46,9 +46,10 @@ def record_audit(
     prev_hash = prev["row_hash"] if prev is not None else GENESIS
     row_hash = _row_hash(prev_hash, entity, entity_id, action, actor)
     engine.execute(
-        """INSERT INTO audit_trail (entity, entity_id, action, actor, row_hash, prev_hash)
-           VALUES (%s, %s, %s, %s, %s, %s)""",
-        (entity, entity_id, action, actor, row_hash, prev_hash),
+        """INSERT INTO audit_trail (entity, entity_id, action, actor, row_hash, prev_hash,
+                                    created_at)
+           VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+        (entity, entity_id, action, actor, row_hash, prev_hash, now_epoch()),
     )
     row = engine.fetchone(
         "SELECT * FROM audit_trail WHERE row_hash = %s ORDER BY audit_id DESC LIMIT 1",

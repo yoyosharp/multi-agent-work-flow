@@ -62,11 +62,11 @@ full run is verified when the transition rule is decided.
 from __future__ import annotations
 
 import json
-from datetime import datetime
+import os
 from typing import Any
 
 from workflow_app.audit import record_audit
-from workflow_app.db import Engine
+from workflow_app.db import Engine, epoch_to_iso, now_epoch, parse_json, parse_json_fields, serialise_row
 from workflow_app.evidence import tokens_overlap
 from workflow_app.roles import ROLES, RoleError, require_role
 
@@ -89,14 +89,8 @@ COMMIT_LIST_ARTIFACTS = ("impl-commits", "fix-commits", "TEST_-commits")
 
 
 def _serialise(row: dict[str, Any]) -> dict[str, Any]:
-    """Make a DB row JSON-serializable (datetimes -> ISO strings)."""
-    out: dict[str, Any] = {}
-    for key, value in row.items():
-        if isinstance(value, datetime):
-            out[key] = value.isoformat()
-        else:
-            out[key] = value
-    return out
+    """Make a DB row JSON-serializable (datetimes / epoch ints -> ISO strings)."""
+    return serialise_row(row) or {}
 
 
 def _task_or_raise(engine: Engine, task_id: str) -> dict[str, Any]:
@@ -118,7 +112,9 @@ def _form(engine: Engine, form_id: str, form_version: int) -> dict[str, Any]:
     )
     if row is None:
         raise ValueError(f"no such form: {form_id!r} (version {form_version})")
-    return row
+    # The form's JSON columns are stored as TEXT (design §3.1): parse them
+    # back into lists at the fetch site.
+    return parse_json_fields(row, "phases", "gates", "artifacts")
 
 
 def _phase_names(form: dict[str, Any]) -> list[str]:
@@ -143,23 +139,23 @@ def _worker_stale(engine: Engine, worker_id: str, stale_after: int) -> bool:
     """True when a worker is stale by BOTH liveness signals — the same
     two-signal rule liveness() reports (heartbeat age and worklog time,
     live = either within stale_after). No signal at all counts as stale:
-    a worker that never heartbeated and never logged work is not live."""
+    a worker that never heartbeated and never logged work is not live.
+    Time is epoch seconds (design §3.1): ages are plain integer arithmetic.
+    """
+    now = now_epoch()
     agent = engine.fetchone(
         "SELECT last_heartbeat FROM agents WHERE agent_id = %s", (worker_id,)
     )
-    hb_age = engine.fetchone(
-        "SELECT EXTRACT(EPOCH FROM (now() - %s)) / 60 AS minutes",
-        (agent["last_heartbeat"],),
-    ) if agent is not None and agent.get("last_heartbeat") is not None else None
+    hb_minutes = (
+        (now - agent["last_heartbeat"]) / 60
+        if agent is not None and agent.get("last_heartbeat") is not None else None
+    )
     wl = engine.fetchone(
-        """SELECT MAX(created_at) AS at,
-                  EXTRACT(EPOCH FROM (now() - MAX(created_at))) / 60 AS minutes
-           FROM worklog WHERE agent_id = %s""",
+        "SELECT MAX(created_at) AS at FROM worklog WHERE agent_id = %s",
         (worker_id,),
     )
-    hb_minutes = float(hb_age["minutes"]) if hb_age is not None else None
     wl_minutes = (
-        float(wl["minutes"])
+        (now - wl["at"]) / 60
         if wl is not None and wl.get("at") is not None else None
     )
     live = (
@@ -232,6 +228,24 @@ def claim(
     if not (reason or "").strip():
         raise ValueError("claim needs a reason (the evidence)")
     worker_id = agent_id
+    # Claim binding (design §2.5, item 3): a worker claims only the task it
+    # declared at declare_role; a worker with no declared task_id claims
+    # nothing. An unregistered caller (agent_id None) is refused by
+    # require_role above — a claim always comes from a registered worker.
+    declared = engine.fetchone(
+        "SELECT task_id FROM agents WHERE agent_id = %s", (worker_id,)
+    )
+    declared_task = declared.get("task_id") if declared is not None else None
+    if declared_task is None:
+        raise ValueError(
+            "this worker has not declared a task — declare_role with "
+            "task_id first; a worker with no declared task_id claims nothing"
+        )
+    if declared_task != task_id:
+        raise ValueError(
+            f"this worker declared task {declared_task!r}, not {task_id!r} — "
+            "a worker claims only the task it declared"
+        )
     stale_after = _ladder_value(engine, "stale_after", 30)
     with engine.transaction():
         # Serialise concurrent DECLAREs for this task: the first claim wins.
@@ -262,7 +276,8 @@ def claim(
                 # Path-prefix overlap (evidence.tokens_overlap): resource
                 # tokens are path prefixes, so ["src/"] and ["src/a.py"]
                 # overlap even though they are not equal strings.
-                overlap = tokens_overlap(tokens, other.get("resource_tokens") or [])
+                other_tokens = parse_json(other.get("resource_tokens")) or []
+                overlap = tokens_overlap(tokens, other_tokens)
                 if overlap:
                     denied_reason = (
                         f"resource tokens overlap claim {other['claim_id']}: "
@@ -272,33 +287,147 @@ def claim(
         if denied_reason is not None:
             row = engine.fetchone(
                 """INSERT INTO claims (task_id, worker_id, phase, resource_tokens,
-                                       status, reason)
-                   VALUES (%s, %s, %s, %s::jsonb, 'DENIED', %s)
+                                       status, reason, created_at)
+                   VALUES (%s, %s, %s, %s, 'DENIED', %s, %s)
                    RETURNING claim_id, task_id, worker_id, phase, resource_tokens,
                              status, reason""",
-                (task_id, worker_id, phase, json.dumps(tokens), denied_reason),
+                (task_id, worker_id, phase, json.dumps(tokens), denied_reason, now_epoch()),
             )
             assert row is not None
             record_audit(engine, "claim", str(row["claim_id"]), "claim:denied",
                          worker_id or "worker")
-            return _serialise({**row, "granted": False})
+            return _serialise({
+                **row,
+                "resource_tokens": parse_json(row.get("resource_tokens")),
+                "granted": False,
+            })
         row = engine.fetchone(
             """INSERT INTO claims (task_id, worker_id, phase, resource_tokens,
-                                   status, reason)
-               VALUES (%s, %s, %s, %s::jsonb, 'DECLARED', %s)
+                                   status, reason, created_at)
+               VALUES (%s, %s, %s, %s, 'DECLARED', %s, %s)
                RETURNING claim_id, task_id, worker_id, phase, resource_tokens,
                          status, reason""",
-            (task_id, worker_id, phase, json.dumps(tokens), reason),
+            (task_id, worker_id, phase, json.dumps(tokens), reason, now_epoch()),
         )
         assert row is not None
         record_audit(engine, "claim", str(row["claim_id"]), "claim:granted",
                      worker_id or "worker")
-        return _serialise({**row, "granted": True})
+        return _serialise({
+            **row,
+            "resource_tokens": parse_json(row.get("resource_tokens")),
+            "granted": True,
+        })
 
 
 # ---------------------------------------------------------------------------
 # submit_artifact
 # ---------------------------------------------------------------------------
+
+
+def _normalise_content_ref(
+    engine: Engine, task: dict[str, Any], content_ref: str, agent_id: str | None
+) -> str:
+    """Normalise an artifact's content_ref so it resolves from another node
+    (design §2.5, item 8 — task memory is advice only: if the memory points
+    to a resource, the resource must be shared so it resolves elsewhere).
+
+    The rule: an absolute path that exists on this node and is under the
+    task's project repo (project_locations for the worker's node) is stored
+    repo-relative — the repo path differs per node, the relative path does
+    not. An absolute path that exists but is NOT under the repo is refused:
+    it cannot resolve anywhere else. An absolute path that does not exist
+    (a synthetic ref, e.g. /eval/plan.md) passes through unchanged, as do
+    relative paths (already repo-relative by convention) and commit-list
+    artifacts (SHAs resolve via git anywhere). When the worker's node or
+    the repo location is unknown, nothing can be verified — the ref passes
+    through unchanged.
+    """
+    ref = str(content_ref)
+    if not os.path.isabs(ref):
+        return ref
+    if not os.path.exists(ref):
+        return ref
+    worker = None
+    if agent_id is not None:
+        worker = engine.fetchone(
+            "SELECT node_id FROM agents WHERE agent_id = %s", (agent_id,)
+        )
+    node_id = worker.get("node_id") if worker is not None else None
+    if node_id is None:
+        return ref
+    location = engine.fetchone(
+        """SELECT repo FROM project_locations
+           WHERE project_id = %s AND node_id = %s""",
+        (task["project_id"], node_id),
+    )
+    repo = location.get("repo") if location is not None else None
+    if not repo:
+        return ref
+    repo_abs = os.path.abspath(repo)
+    ref_abs = os.path.abspath(ref)
+    try:
+        rel = os.path.relpath(ref_abs, repo_abs)
+    except ValueError:
+        raise ValueError(
+            f"content_ref {ref!r} is not under the project repo {repo_abs!r} "
+            "— it cannot resolve from another node"
+        ) from None
+    if rel.startswith(".." + os.sep) or rel == "..":
+        raise ValueError(
+            f"content_ref {ref!r} is not under the project repo {repo_abs!r} "
+            "— it cannot resolve from another node"
+        )
+    return rel
+
+
+def resolve_artifact_ref(
+    engine: Engine, task_id: str, name: str, node_id: str | None = None
+) -> str:
+    """Resolve an artifact's content_ref to this node's absolute path.
+
+    A repo-relative ref resolves against this node's repo for the task's
+    project (project_locations); commit-list artifacts (SHAs) and
+    absolute or synthetic refs are returned unchanged — SHAs resolve via
+    git anywhere, and an absolute path that exists here is already usable.
+    Raises when a repo-relative ref needs a repo location this node does
+    not have. The ref is advice, not a guarantee: the caller still checks
+    the file exists before trusting it.
+    """
+    row = engine.fetchone(
+        """SELECT a.content_ref, t.project_id FROM artifacts a
+           JOIN tasks t ON t.task_id = a.task_id
+           WHERE a.task_id = %s AND a.name = %s
+           ORDER BY a.artifact_id DESC LIMIT 1""",
+        (task_id, name),
+    )
+    if row is None or not row.get("content_ref"):
+        raise ValueError(f"no artifact {name!r} recorded for task {task_id!r}")
+    ref = str(row["content_ref"])
+    if name in COMMIT_LIST_ARTIFACTS:
+        return ref
+    if os.path.isabs(ref):
+        return ref
+    if node_id is not None:
+        location = engine.fetchone(
+            """SELECT repo FROM project_locations
+               WHERE project_id = %s AND node_id = %s""",
+            (row["project_id"], node_id),
+        )
+    else:
+        location = engine.fetchone(
+            """SELECT repo FROM project_locations
+               WHERE project_id = %s ORDER BY node_id LIMIT 1""",
+            (row["project_id"],),
+        )
+    repo = location.get("repo") if location is not None else None
+    if not repo:
+        raise ValueError(
+            f"project {row['project_id']!r} has no repo location on node "
+            f"{node_id!r}" if node_id is not None else
+            f"project {row['project_id']!r} has no repo location on any node"
+            " — the repo-relative ref cannot be resolved here"
+        )
+    return os.path.join(repo, ref)
 
 
 def submit_artifact(
@@ -355,6 +484,11 @@ def submit_artifact(
                 f"artifact {name!r} takes a JSON array of commit SHAs as "
                 "content_ref"
             )
+    else:
+        # Shared resources (design §2.5, item 8): an absolute path under
+        # the repo is stored repo-relative so it resolves from another
+        # node; an absolute path outside the repo is refused.
+        content_ref = _normalise_content_ref(engine, task, content_ref, agent_id)
     holding = _holding_claim(engine, task_id, effective_phase)
     if holding is None or holding.get("worker_id") != agent_id:
         raise ValueError(
@@ -369,12 +503,12 @@ def submit_artifact(
         )
         if existing is None:
             row = engine.fetchone(
-                """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref)
-                   VALUES (%s, %s, %s, %s, %s, %s)
+                """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref, created_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s)
                    RETURNING artifact_id, task_id, name, phase, kind, required,
                              content_ref, created_at""",
                 (task_id, name, effective_phase, art.get("kind"),
-                 bool(art.get("required")), content_ref),
+                 bool(art.get("required")), content_ref, now_epoch()),
             )
         else:
             engine.execute(
@@ -416,10 +550,10 @@ def log_work(
     if not (entry or "").strip():
         raise ValueError("log_work needs a non-empty entry")
     row = engine.fetchone(
-        """INSERT INTO worklog (task_id, agent_id, entry)
-           VALUES (%s, %s, %s)
+        """INSERT INTO worklog (task_id, agent_id, entry, created_at)
+           VALUES (%s, %s, %s, %s)
            RETURNING worklog_id, task_id, agent_id, entry, created_at""",
-        (task_id, agent_id, entry),
+        (task_id, agent_id, entry, now_epoch()),
     )
     assert row is not None
     return _serialise(row)
@@ -452,14 +586,14 @@ def send_inbox(
     if body is not None and not isinstance(body, dict):
         raise ValueError("send_inbox body must be a JSON object")
     row = engine.fetchone(
-        """INSERT INTO inbox (task_id, sender, recipient_role, message_type, body, status)
-           VALUES (%s, %s, %s, %s, %s::jsonb, 'HELD')
+        """INSERT INTO inbox (task_id, sender, recipient_role, message_type, body, status, created_at)
+           VALUES (%s, %s, %s, %s, %s, 'HELD', %s)
            RETURNING inbox_id, task_id, sender, recipient_role, message_type,
                      body, status, created_at""",
-        (task_id, agent_id, recipient_role, message_type, json.dumps(body or {})),
+        (task_id, agent_id, recipient_role, message_type, json.dumps(body or {}), now_epoch()),
     )
     assert row is not None
-    return _serialise(row)
+    return _serialise({**row, "body": parse_json(row.get("body"))})
 
 
 def ask_qa(
@@ -476,10 +610,10 @@ def ask_qa(
     if not (question or "").strip():
         raise ValueError("ask_qa needs a non-empty question")
     row = engine.fetchone(
-        """INSERT INTO qa (task_id, question, answer, status)
-           VALUES (%s, %s, NULL, 'OPEN')
+        """INSERT INTO qa (task_id, question, answer, status, created_at)
+           VALUES (%s, %s, NULL, 'OPEN', %s)
            RETURNING qa_id, task_id, question, answer, status, created_at""",
-        (task_id, question),
+        (task_id, question, now_epoch()),
     )
     assert row is not None
     return _serialise(row)
@@ -528,16 +662,16 @@ def record_review(
         )
     with engine.transaction():
         engine.execute(
-            "UPDATE reviews SET verdict = %s, findings = %s::jsonb WHERE review_id = %s",
+            "UPDATE reviews SET verdict = %s, findings = %s WHERE review_id = %s",
             (verdict, json.dumps(findings), review_id),
         )
         engine.execute(
-            """INSERT INTO notices (task_id, recipient_role, notice_type, body)
-               VALUES (%s, 'plane', 'review_recorded', %s::jsonb)""",
+            """INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
+               VALUES (%s, 'plane', 'review_recorded', %s, %s)""",
             (review["task_id"], json.dumps({
                 "task_id": review["task_id"], "phase": review["phase"],
                 "review_id": review_id, "verdict": verdict,
-            })),
+            }), now_epoch()),
         )
         record_audit(engine, "review", str(review_id), f"record:{verdict}",
                      agent_id or "worker")
@@ -547,7 +681,7 @@ def record_review(
         (review_id,),
     )
     assert row is not None
-    return _serialise(row)
+    return _serialise({**row, "findings": parse_json(row.get("findings"))})
 
 
 # ---------------------------------------------------------------------------
@@ -571,7 +705,8 @@ def heartbeat(engine: Engine, agent_id: str | None = None) -> dict[str, Any]:
             f"no such agent: {agent_id!r} (register via register_agent first)"
         )
     engine.execute(
-        "UPDATE agents SET last_heartbeat = now() WHERE agent_id = %s", (agent_id,)
+        "UPDATE agents SET last_heartbeat = %s WHERE agent_id = %s",
+        (now_epoch(), agent_id),
     )
     row = engine.fetchone(
         """SELECT agent_id, role, task_id, last_heartbeat FROM agents
@@ -628,20 +763,18 @@ def liveness(
             "liveness needs an agent_id, a task_id, or a caller (agent_id)"
         )
     out: list[dict[str, Any]] = []
+    now = now_epoch()
     for agent in agents:
-        hb_age = engine.fetchone(
-            "SELECT EXTRACT(EPOCH FROM (now() - %s)) / 60 AS minutes",
-            (agent["last_heartbeat"],),
-        ) if agent.get("last_heartbeat") is not None else None
+        hb_minutes = (
+            (now - agent["last_heartbeat"]) / 60
+            if agent.get("last_heartbeat") is not None else None
+        )
         wl = engine.fetchone(
-            """SELECT MAX(created_at) AS at,
-                      EXTRACT(EPOCH FROM (now() - MAX(created_at))) / 60 AS minutes
-               FROM worklog WHERE agent_id = %s""",
+            "SELECT MAX(created_at) AS at FROM worklog WHERE agent_id = %s",
             (agent["agent_id"],),
         )
-        hb_minutes = float(hb_age["minutes"]) if hb_age is not None else None
         wl_minutes = (
-            float(wl["minutes"])
+            (now - wl["at"]) / 60
             if wl is not None and wl.get("at") is not None else None
         )
         live = (
@@ -653,12 +786,12 @@ def liveness(
             "role": agent["role"],
             "task_id": agent["task_id"],
             "last_heartbeat": (
-                agent["last_heartbeat"].isoformat()
+                epoch_to_iso(agent["last_heartbeat"])
                 if agent.get("last_heartbeat") is not None else None
             ),
             "heartbeat_age_minutes": hb_minutes,
             "last_worklog_at": (
-                wl["at"].isoformat() if wl is not None and wl.get("at") is not None else None
+                epoch_to_iso(wl["at"]) if wl is not None and wl.get("at") is not None else None
             ),
             "worklog_age_minutes": wl_minutes,
             "live": live,
@@ -711,7 +844,7 @@ def ack_decision(
         # The release machine, completed: a gate-decision inbox entry
         # carries its decision_id, so acking it also consumes the decision
         # itself (HELD -> RELEASED -> CONSUMED, Phase 5).
-        body = row.get("body") or {}
+        body = parse_json(row.get("body")) or {}
         decision_id = body.get("decision_id") if isinstance(body, dict) else None
         if decision_id is not None:
             engine.execute(
@@ -728,4 +861,4 @@ def ack_decision(
         (inbox_id,),
     )
     assert updated is not None
-    return _serialise(updated)
+    return _serialise({**updated, "body": parse_json(updated.get("body"))})

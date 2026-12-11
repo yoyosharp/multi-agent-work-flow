@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,7 @@ from workflow_app.backup import create_backup, read_manifest, restore_backup
 from workflow_app.config import Config, load_config
 from workflow_app.db import connect
 from workflow_app.history_import import import_history
+from workflow_app.selftest import create_scratch_db, drop_scratch_db
 from workflow_app.update import apply_migrations
 from workflow_app.plane import ratify, request_review, transition
 from workflow_app.roles import declare_role
@@ -57,21 +59,13 @@ def _scratch_dsn() -> str:
 
 
 def _create_scratch_db() -> None:
-    subprocess.run(
-        ["sudo", "-n", "-u", "postgres", "dropdb", "--if-exists", SCRATCH_DB],
-        check=True, capture_output=True,
-    )
-    subprocess.run(
-        ["sudo", "-n", "-u", "postgres", "createdb", "-O", "workflow", SCRATCH_DB],
-        check=True, capture_output=True,
-    )
+    """A fresh scratch DB, created as the DSN user (no privilege
+    escalation — see workflow_app.selftest.create_scratch_db)."""
+    create_scratch_db(load_config().db_dsn, SCRATCH_DB)
 
 
 def _drop_scratch_db() -> None:
-    subprocess.run(
-        ["sudo", "-n", "-u", "postgres", "dropdb", "--if-exists", SCRATCH_DB],
-        check=True, capture_output=True,
-    )
+    drop_scratch_db(load_config().db_dsn, SCRATCH_DB)
 
 
 def _db_available() -> bool:
@@ -227,9 +221,9 @@ def test_import_fixture_counts_and_receipt(scratch) -> None:
     # Decisions are RELEASED (acted on in v6); the review findings landed.
     assert _count(engine, "decisions", FEATURE) == 4
     assert _count(engine, "reviews", FEATURE) == 4
-    findings = engine.fetchone(
+    findings = json.loads(engine.fetchone(
         "SELECT findings FROM reviews WHERE task_id = %s AND phase = 'section-3-1'",
-        (FEATURE,))["findings"]
+        (FEATURE,))["findings"])
     assert findings == [{"finding": "F1", "text": "the synthetic impl misses a null check",
                          "verdict": "FIX"}]
     assert _count(engine, "qa", REVIEW) == 1
@@ -240,7 +234,7 @@ def test_import_fixture_counts_and_receipt(scratch) -> None:
     receipt = engine.fetchone(
         "SELECT * FROM import_receipts WHERE project_id = %s", (PROJECT,))
     assert receipt is not None and receipt["status"] == "completed"
-    assert receipt["counts"]["tasks"] == 3
+    assert json.loads(receipt["counts"])["tasks"] == 3
     assert engine.fetchone(
         "SELECT 1 AS ok FROM audit_trail WHERE entity = 'import' AND action = 'history-import'"
     ) is not None
@@ -264,7 +258,7 @@ def test_imported_tasks_continue(scratch) -> None:
     create_backup(engine, config, backup_dir)
     import_history(engine, FIXTURE_DIR, PROJECT, backup_dir)
 
-    plane = declare_role(engine, "plane", pid=92000, harness="test")["agent_id"]
+    plane = declare_role(engine, "plane", pid=92000, harness="test", project_id=PROJECT)["agent_id"]
     worker = declare_role(engine, "worker", pid=92001, harness="test",
                           task_id=BUGFIX)["agent_id"]
     reviewer = declare_role(engine, "worker", pid=92002, harness="test",
@@ -349,7 +343,11 @@ def test_cli_backup_import_restore_end_to_end(scratch, tmp_path) -> None:
     engine, config, _ = scratch
     engine.close()
     env = dict(os.environ, WORKFLOW_DB_DSN=_scratch_dsn())
-    venv_bin = APP_DIR.parent / ".venv" / "bin" / "workflow-app"
+    # The CLI binary lives next to the interpreter running the tests —
+    # derive it from sys.executable, not from a hardcoded venv path: the
+    # venv is at the repo root on the dev VM and at app/.venv on a
+    # README-layout install.
+    venv_bin = Path(sys.executable).parent / "workflow-app"
     backup_dir = tmp_path / "cli-backup"
 
     result = subprocess.run(
@@ -445,9 +443,9 @@ def test_import_real_fixture_counts_and_receipt(scratch) -> None:
     assert _count(engine, "decisions", REAL_FEATURE) == 1
     assert engine.fetchone(
         "SELECT verdict FROM decisions WHERE task_id = %s", (REAL_FEATURE,))["verdict"] == "PASS"
-    findings = engine.fetchone(
+    findings = json.loads(engine.fetchone(
         "SELECT findings FROM reviews WHERE task_id = %s AND phase = 'adjudication'",
-        (REAL_REVIEW,))["findings"]
+        (REAL_REVIEW,))["findings"])
     assert findings == [
         {"finding": "F1", "text": "the snippet lacks input validation", "verdict": "FIX"},
         {"finding": "F2", "text": "the error message could be clearer", "verdict": "DEFER"},
@@ -477,14 +475,14 @@ def test_import_real_fixture_counts_and_receipt(scratch) -> None:
         "SELECT notice_type, is_pending, body FROM notices ORDER BY notice_id")
     assert [(n["notice_type"], n["is_pending"]) for n in notices] == [
         ("overdue", True), ("diff", False)]
-    assert notices[0]["body"]["changed"] == [REAL_FEATURE]
-    assert notices[0]["body"]["rows"] == [
+    assert json.loads(notices[0]["body"])["changed"] == [REAL_FEATURE]
+    assert json.loads(notices[0]["body"])["rows"] == [
         {"row": 1, "worker": "worker-real-1", "phase": "impl", "arc": "RELEASED"}]
-    assert notices[0]["body"]["raw"] == ["fresh-unverified"]
-    assert notices[1]["body"]["evidence"][0]["sha"].startswith("111a")
+    assert json.loads(notices[0]["body"])["raw"] == ["fresh-unverified"]
+    assert json.loads(notices[1]["body"])["evidence"][0]["sha"].startswith("111a")
 
     # The receipt is in the DB.
     receipt = engine.fetchone(
         "SELECT * FROM import_receipts WHERE project_id = %s", (PROJECT_REAL,))
     assert receipt is not None and receipt["status"] == "completed"
-    assert receipt["counts"]["tasks"] == 3
+    assert json.loads(receipt["counts"])["tasks"] == 3

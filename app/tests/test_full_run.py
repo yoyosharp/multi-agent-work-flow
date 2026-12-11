@@ -74,8 +74,10 @@ def _cleanup_task(engine, task_id: str) -> None:
     engine.execute("DELETE FROM tasks WHERE task_id = %s", (task_id,))
 
 
-def _role(engine, role: str, pid: int, task_id: str | None = None) -> str:
-    row = declare_role(engine, role, task_id=task_id, pid=pid, harness="test")
+def _role(engine, role: str, pid: int, task_id: str | None = None,
+          project_id: str | None = None) -> str:
+    row = declare_role(engine, role, task_id=task_id, pid=pid, harness="test",
+                       project_id=project_id)
     return row["agent_id"]
 
 
@@ -135,7 +137,7 @@ def test_bugfix_task_runs_to_delivered():
     engine = connect(load_config().db_dsn)
     try:
         _ensure_project(engine)
-        plane_id = _role(engine, "plane", pid=91000)
+        plane_id = _role(engine, "plane", pid=91000, project_id=PROJECT)
 
         # create: PLANNED at charter (the bugfix form's first phase).
         task = create_task(engine, "bugfix",

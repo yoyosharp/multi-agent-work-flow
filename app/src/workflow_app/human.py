@@ -33,11 +33,13 @@ waiver's own address, validated against the review row, not the form.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
 from typing import Any
 
 from workflow_app.audit import record_audit
-from workflow_app.db import Engine
+from workflow_app.db import (
+    Engine, epoch_to_iso, iso_to_epoch, now_epoch, parse_json,
+    parse_json_fields, serialise_row,
+)
 from workflow_app.roles import require_role
 
 # Release states (design §5.4).
@@ -52,14 +54,8 @@ WAIVE_GATE_PREFIX = "waive:"
 
 
 def _serialise(row: dict[str, Any]) -> dict[str, Any]:
-    """Make a DB row JSON-serializable (datetimes -> ISO strings)."""
-    out: dict[str, Any] = {}
-    for key, value in row.items():
-        if isinstance(value, datetime):
-            out[key] = value.isoformat()
-        else:
-            out[key] = value
-    return out
+    """Make a DB row JSON-serializable (datetimes / epoch ints -> ISO strings)."""
+    return serialise_row(row) or {}
 
 
 def _task_or_raise(engine: Engine, task_id: str) -> dict[str, Any]:
@@ -84,7 +80,9 @@ def _recorded_form(engine: Engine, task: dict[str, Any]) -> dict[str, Any]:
         raise ValueError(
             f"no such form: {task['form_id']!r} (version {task['form_version']})"
         )
-    return row
+    # The form's JSON columns are stored as TEXT (design §3.1): parse them
+    # back into lists at the fetch site.
+    return parse_json_fields(row, "phases", "gates", "artifacts")
 
 
 def _parse_waive_gate(gate: str) -> tuple[int, str] | None:
@@ -131,7 +129,7 @@ def _waiver_finding(engine: Engine, task_id: str, gate: str) -> dict[str, Any]:
             f"review {review_id} belongs to task {review['task_id']!r}, "
             f"not {task_id!r}"
         )
-    for index, finding in enumerate(review.get("findings") or []):
+    for index, finding in enumerate(parse_json(review.get("findings")) or []):
         if isinstance(finding, dict) and finding.get("verdict") == "DEFER":
             if _finding_ref(finding, index) == finding_ref:
                 return {"review_id": review_id, "finding_ref": finding_ref,
@@ -190,30 +188,38 @@ def _validate_gate_and_verdict(
         )
 
 
-def _parse_expires_at(expires_at: str | None) -> datetime | None:
-    """An ISO timestamp, or None. A past expiry is refused by release, not here."""
+def _parse_expires_at(expires_at: str | None) -> int | None:
+    """An ISO timestamp as epoch seconds (design §3.1), or None.
+
+    A past expiry is refused by release, not here. A naive timestamp is
+    read as UTC.
+    """
     if expires_at is None or not str(expires_at).strip():
         return None
     text = str(expires_at).strip()
     try:
-        parsed = datetime.fromisoformat(text)
+        return iso_to_epoch(text)
     except ValueError:
         raise ValueError(
             f"expires_at must be an ISO timestamp, got {expires_at!r}"
         ) from None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed
 
 
 def _linked_inbox(engine: Engine, decision_id: int) -> dict[str, Any] | None:
-    """The inbox entry fill_decision created for this decision, if any."""
-    return engine.fetchone(
-        """SELECT inbox_id, status FROM inbox
-           WHERE body->>'decision_id' = %s
-           ORDER BY inbox_id DESC LIMIT 1""",
-        (str(decision_id),),
-    )
+    """The inbox entry fill_decision created for this decision, if any.
+
+    The inbox body is stored as TEXT JSON (design §3.1): fetch the
+    gate-decision entries and match decision_id in Python.
+    """
+    for row in engine.fetchall(
+        """SELECT inbox_id, status, body FROM inbox
+           WHERE message_type = 'gate_decision'
+           ORDER BY inbox_id DESC""",
+    ):
+        body = parse_json(row.get("body")) or {}
+        if isinstance(body, dict) and body.get("decision_id") == decision_id:
+            return row
+    return None
 
 
 def _release_row(
@@ -234,11 +240,9 @@ def _release_row(
         )
     expires_at = decision.get("expires_at")
     if expires_at is not None:
-        now = datetime.now(timezone.utc)
-        moment = expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=timezone.utc)
-        if moment < now:
+        if expires_at < now_epoch():
             raise ValueError(
-                f"decision {decision_id} expired at {expires_at.isoformat()} — "
+                f"decision {decision_id} expired at {epoch_to_iso(expires_at)} — "
                 "a stale approval cannot be released; fill a fresh decision"
             )
     task = _task_or_raise(engine, decision["task_id"])
@@ -310,25 +314,26 @@ def fill_decision(
     expiry = _parse_expires_at(expires_at)
     with engine.transaction():
         row = engine.fetchone(
-            """INSERT INTO decisions (task_id, gate, verdict, decided_by, expires_at, status)
-               VALUES (%s, %s, %s, %s, %s, 'HELD')
+            """INSERT INTO decisions (task_id, gate, verdict, decided_by, expires_at, status, created_at)
+               VALUES (%s, %s, %s, %s, %s, 'HELD', %s)
                RETURNING decision_id, task_id, gate, verdict, decided_by, status,
                          expires_at, created_at""",
-            (task_id, gate, verdict, decided_by or "human", expiry),
+            (task_id, gate, verdict, decided_by or "human", expiry, now_epoch()),
         )
         assert row is not None
         engine.execute(
-            """INSERT INTO inbox (task_id, sender, recipient_role, message_type, body, status)
-               VALUES (%s, %s, 'worker', 'gate_decision', %s::jsonb, 'HELD')""",
+            """INSERT INTO inbox (task_id, sender, recipient_role, message_type, body, status, created_at)
+               VALUES (%s, %s, 'worker', 'gate_decision', %s, 'HELD', %s)""",
             (task_id, decided_by or "human",
              json.dumps({"decision_id": row["decision_id"], "gate": gate,
-                         "verdict": verdict})),
+                         "verdict": verdict}), now_epoch()),
         )
         record_audit(engine, "decision", str(row["decision_id"]), "decision:fill",
                      agent_id or "human")
         if release:
-            # The raw row (datetimes as datetimes) — _release_row reads
-            # expires_at.tzinfo and returns the serialised row itself.
+            # The raw row (expires_at as epoch seconds) — _release_row
+            # compares it against now_epoch() and returns the serialised
+            # row itself.
             return _release_row(engine, row, agent_id)
     return _serialise(row)
 

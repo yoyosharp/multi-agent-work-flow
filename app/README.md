@@ -1,4 +1,4 @@
-# v7 workflow application — v7.0.1
+# v7 workflow application — v7.0.3
 
 ## 1. Overview
 
@@ -6,7 +6,7 @@ Application-driven orchestration. The plane stays the orchestrator; this app
 holds the state, the tools, and the DB, and provides deterministic tools via
 MCP/CLI that the plane calls. The plane decides; the tool executes and reports.
 
-- Version: **v7.0.1**
+- Version: **v7.0.3**
 - Design: `~/workspace/v7-design.md` (and the live record
   `~/workspace/workflow-app-adaptation-draft.md`)
 - Build plan: `~/workspace/v7-build-plan.md` (10 phases, 0–9)
@@ -21,14 +21,31 @@ cannot run without them — they were previously left implied, which cost
 real install time on the work PC.
 
 - **Python ≥ 3.12** — `pyproject.toml` requires it (`requires-python = ">=3.12"`).
-  Check: `python3 --version`
-- **Postgres 16, running, with a `workflow` role and database** — or set
-  `WORKFLOW_DB_DSN` (see §3.2). The app default DSN is
-  `postgresql://workflow@localhost:5432/workflow`. The install method is per
+  Check: `python3.12 --version`
+- **Postgres 16, running, with a `workflow` role and database** — the
+  app default is `localhost:5432/workflow` as user `workflow` (see §3.2
+  for how the connection is declared). The install method is per
   machine: OS packages where `postgresql-16` exists, a source build where it
   does not. The package README states only the general prerequisite — a
   running Postgres 16 — not the machine-specific install steps.
   Check: `psql "postgresql://workflow@localhost:5432/workflow" -c "select 1"`.
+  The `workflow` role also needs **CREATEDB** for `selftest` — one-time,
+  run as the postgres superuser: `ALTER USER workflow CREATEDB;`. That is
+  a slight privilege increase on the app user, the standard trade-off for
+  a dev/test setup: the selftest creates and drops its scratch DBs as
+  that user, with no privilege escalation (no sudo).
+
+### If you don't have the user yet
+
+Run these once, as the postgres superuser (`sudo -u postgres psql`),
+before the install — only when there is no `workflow` role yet:
+
+```sql
+SELECT 1 FROM pg_roles WHERE rolname = 'workflow';   -- 1 row = it exists, skip the rest
+CREATE USER workflow WITH PASSWORD '<password>';
+CREATE DATABASE workflow OWNER workflow;
+ALTER USER workflow CREATEDB;   -- needed for the selftest scratch DB
+```
 - **The app's Python dependencies, installed in `app/`** — these are the MCP
   server's dependencies, not optional extras:
   `pip install -e ".[dev]"` provides `psycopg[binary]>=3.2` and `mcp>=1.0`
@@ -53,25 +70,46 @@ git clone https://github.com/yoyosharp/multi-agent-work-flow.git
 cd multi-agent-work-flow
 git checkout application-driven
 cd app
-python3 -m venv .venv
+python3.12 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 ```
+
+**Python-version trap:** the default `python3` on some machines is 3.10,
+which has no `tomllib` (stdlib only from 3.11; `pyproject.toml` requires
+≥3.12). `python3 -m venv` does not consult `requires-python`, so pip
+installs the package anyway and the failure surfaces only at test time.
+Use the Python 3.12 binary explicitly.
+
+Unpacking a tarball or a copied tree instead of cloning? A copy loses the
+hook scripts' executable bits — restore them:
+`chmod +x app/bootstrap/hooks/*.sh`.
 
 The app lives in `app/` only. No v6 files are touched.
 
 ### 3.2 Configure
 
 The package reads its config from a `.env` file in the app folder
-(`app/.env`) — it is **not** required to set `WORKFLOW_DB_DSN` in the
+(`app/.env`) — it is **not** required to set anything in the
 environment. A variable set in the shell wins over the same key in the
-file, so an existing `WORKFLOW_DB_DSN` still works. Only `WORKFLOW_*`
-keys are read from the file.
+file. Only `WORKFLOW_*` keys and the DB connection parts (`db_url`,
+`db_username`, `db_password`) are read from the file.
+
+Declare the DB connection with the three parts (the primary way) —
+`db_url` is host:port/database:
 
 ```bash
 cat > .env <<'EOF'
-WORKFLOW_DB_DSN=postgresql://workflow@localhost:5432/workflow
+db_url=localhost:5432/workflow
+db_username=workflow
+db_password=<password>
 EOF
 ```
+
+The app builds the DSN from them
+(`postgresql://{db_username}:{db_password}@{db_url}`); the password is
+omitted when empty (trust auth). A full `WORKFLOW_DB_DSN` still works
+as a fallback when the parts are absent, so existing `.env` files keep
+working — but the parts are the way to declare it.
 
 The `.env` file holds the DB credentials — it is gitignored (see
 `app/.gitignore`) and must never be committed. Other `WORKFLOW_*`
@@ -85,8 +123,9 @@ default; `WORKFLOW_DOTENV_PATH` overrides the location.
 Verification does **not** need `install`. `selftest` is fully standalone:
 it creates its own scratch DB (`workflow_selftest`), applies migrations
 + seeds to it, and runs pytest + the MCP contract + eval there — no
-project, no node, no install receipt needed. `eval` runs against the
-configured DSN and needs the schema + seeds, so run `update` first
+project, no node, no install receipt needed. It creates the scratch DB
+as the DSN user, so the `workflow` role needs CREATEDB (see §2).
+`eval` runs against the configured DSN and needs the schema + seeds, so run `update` first
 (`update` itself runs eval as a gate); it creates its own eval project,
 so no `install` or project row is needed either.
 
@@ -102,7 +141,7 @@ fails, stop and report it — do not proceed to the install.
 ### 3.4 Install command
 
 ```bash
-.venv/bin/workflow-app install --env WORKFLOW_DB_DSN=postgresql://workflow@localhost:5432/workflow
+.venv/bin/workflow-app install --env db_url=localhost:5432/workflow --env db_username=workflow --env db_password=<password>
 ```
 
 This writes the `--env` pairs into the `.env` file (see §3.2) and applies
@@ -111,9 +150,11 @@ the seeds (the form registry, the transition table, the role templates,
 the global ladder constants), runs eval as a gate — a failing eval exits
 non-zero and the node is NOT registered — registers the node, creates a
 fixed **sample** project, and prints a summary. `--env` is repeatable
-(`KEY=VALUE`); it takes the DSN and any other `WORKFLOW_*` key, so the
-DSN can be set at install time without hand-editing the file. Only
-`WORKFLOW_*` keys are accepted.
+(`KEY=VALUE`); it takes the DB parts (`db_url`, `db_username`,
+`db_password`) and any `WORKFLOW_*` key, so the connection can be set at
+install time without hand-editing the file. Only `WORKFLOW_*` keys and
+the three DB parts are accepted (a full `WORKFLOW_DB_DSN` works too, as
+a fallback when the parts are absent).
 
 The sample project is fixed: project id `sample`, name "Sample project
 (created by install — not a real project)", no repo. It exists so the
@@ -148,23 +189,25 @@ expected. The real check is an MCP client connecting; any HTTP response
 
 ## 4. Register the MCP server
 
-On the board, open **Settings** (left menu), pick the project, pick the
-harness (Claude Code or Codex only), and click **Install**. The project
-select is the confirmation of which project the install targets, and the
-page shows the project's repo directory. (The board is the way to install
-or re-install it.) The install has two parts, split by scope:
+On the board, open **Settings** (left menu). The page has two separate
+items, each with its own form and button — the MCP registration and the
+hooks/guard install are independent and can happen in either order:
 
-- **MCP registration — global.** The workflow MCP server is registered
-  once, in the harness's global config, and serves all projects. One
-  server, not one per project.
+- **MCP registration — global.** Pick the harness (Claude Code or Codex
+  only) and click **Register**. The workflow MCP server is registered
+  once, in the harness's global config, and serves all projects — no
+  project is picked here. One server, not one per project.
   - **Claude Code:** the user-level MCP configuration (`~/.claude.json`).
   - **Codex:** the user-level configuration (`~/.codex/config.toml`).
   The harness spawns `workflow-app mcp` per session (stdio), or point the
   MCP client at the daemon's streamable HTTP endpoint
   (http://127.0.0.1:8792) while `boot` is running.
-- **Hooks / guard — project-scoped.** The per-harness domain-guard hook
-  (and the wake-gate hook, for Claude Code) is installed into the
-  selected project's repo dir, and fires only for that project:
+- **Hooks / guard — project-scoped.** Pick the project (the project select
+  is the confirmation of which project the install targets, and the page
+  shows the project's repo directory), pick the harness, and click
+  **Install**. The per-harness domain-guard hook (and the wake-gate hook,
+  for Claude Code) is installed into the selected project's repo dir, and
+  fires only for that project:
   - **Claude Code:** `<project>/.claude/settings.json` (the hook entries)
     + `<project>/.claude/hooks/` (domain-guard, wake-gate).
   - **Codex:** `<project>/.codex/hooks.json` + `<project>/.codex/hooks/`
@@ -416,7 +459,7 @@ Local connections to the `workflow` database are trusted (see the cluster's
 `.env` file in `app/` (or `WORKFLOW_DB_DSN` in the environment, which wins).
 
 ```bash
-python3 -m venv .venv
+python3.12 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 .venv/bin/workflow-app update    # schema + seeds; runs eval as a gate
 .venv/bin/workflow-app selftest  # standalone: own scratch DB; must pass
@@ -445,7 +488,7 @@ sudo pg_ctlcluster 16 main stop   # start with: sudo pg_ctlcluster 16 main start
   instruction), `mcp_server.py` (the MCP server: resources + tools),
   `bootstrap.py` (project-scoped harness install: hooks / guard only — the
   MCP registration is global, board-only), `board.py` (the board, incl. the
-  Settings MCP install), `backup.py` (backup / restore), `history_import.py`
+  Settings MCP registration (global) and hook install (project-scoped)),
   (the `.history/` importer, used by `migrate` / `import-history`).
 - `migrations/` — `NNNN_name.up.sql` / `.down.sql` pairs, applied in order,
   recorded in `schema_migrations` with a checksum.

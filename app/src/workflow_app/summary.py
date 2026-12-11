@@ -18,7 +18,7 @@ import html
 import json
 from typing import Any
 
-from workflow_app.db import Engine
+from workflow_app.db import Engine, epoch_to_iso, parse_json, parse_json_fields
 
 
 def _phase_names(form: dict[str, Any]) -> list[str]:
@@ -110,7 +110,8 @@ def _next_action(engine: Engine, task: dict[str, Any]) -> str:
     )
     if form is None:
         return "unknown form — cannot tell the next phase"
-    names = _phase_names(form)
+    # phases is stored as TEXT JSON (design §3.1): parse it at the fetch site.
+    names = _phase_names(parse_json_fields(form, "phases"))
     if task["phase"] not in names:
         return f"at unknown phase {task['phase']!r}"
     index = names.index(task["phase"])
@@ -164,7 +165,7 @@ def _review_trace(engine: Engine, task_id: str) -> dict[str, Any]:
            WHERE task_id = %s ORDER BY review_id""",
         (task_id,),
     ):
-        for finding in review.get("findings") or []:
+        for finding in parse_json(review.get("findings")) or []:
             findings.append({"review_id": review["review_id"],
                              "phase": review["phase"],
                              "review_verdict": review["verdict"],
@@ -174,7 +175,7 @@ def _review_trace(engine: Engine, task_id: str) -> dict[str, Any]:
     return {
         "method": [
             {"agent_id": row["agent_id"], "entry": row["entry"],
-             "at": row["created_at"].isoformat() if row.get("created_at") is not None else None}
+             "at": epoch_to_iso(row["created_at"]) if row.get("created_at") is not None else None}
             for row in worklog
         ],
         "trace": findings,

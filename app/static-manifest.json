@@ -1,5 +1,5 @@
 {
-  "app_version": "7.0.1",
+  "app_version": "7.0.3",
   "files": [
     {
       "src": "hooks/domain-guard.sh",

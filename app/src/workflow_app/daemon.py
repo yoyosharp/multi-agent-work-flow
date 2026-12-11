@@ -27,6 +27,38 @@ from workflow_app.update import apply_migrations
 DEFAULT_MIGRATIONS_DIR = Path(__file__).resolve().parent.parent.parent / "migrations"
 
 
+def heartbeat_loop(
+    engine_factory, harness: str, log_dir: str, poll_seconds: float, stop_event,
+    node_id: str | None = None,
+) -> None:
+    """The daemon's single heartbeat loop (design §2.5): the only periodic
+    DB poller — one thread, one interval. Jobs run in order each cycle:
+    (1) MCP version check, (2) wake checks for Codex-like agents (not
+    built — an explicit no-op, kept as the slot the path lands in),
+    (3) consume this node's pending spawn notices. All future periodic
+    work goes into this same loop. Runs until stop_event is set; a DB
+    outage does not kill the loop."""
+    from workflow_app.adapters import consume_spawn_notices
+    from workflow_app.mcp_server import check_mcp_version
+
+    while not stop_event.wait(timeout=poll_seconds):
+        try:
+            engine = engine_factory()
+            try:
+                # (1) MCP version check: close the gate when this node's
+                # app version is behind the version recorded in the DB.
+                check_mcp_version(engine)
+                # (2) Wake checks for Codex-like agents: not built yet.
+                # The wake path is the Claude-only wake-gate hook, and
+                # agents pull via get_notices. No-op by design.
+                # (3) Consume this node's pending spawn notices.
+                consume_spawn_notices(engine, harness, log_dir, node_id)
+            finally:
+                engine.close()
+        except Exception:  # noqa: BLE001 — the loop must not die on a DB outage
+            continue
+
+
 class Daemon:
     """A running app process. Phase 2: lifecycle + MCP server over HTTP."""
 
@@ -51,12 +83,13 @@ class Daemon:
         return applied
 
     def run(self) -> None:
-        """Serve MCP over streamable HTTP, the board, and the spawn consumer,
-        then wait until stopped.
+        """Serve MCP over streamable HTTP, the board, and the heartbeat
+        loop, then wait until stopped.
 
-        The MCP server, the board, and the spawn consumer each run in a
-        daemon thread (the first two block inside anyio / serve_forever);
-        the process exits when the stop event is set and run() returns.
+        The MCP server and the board each run in a daemon thread (the first
+        two block inside anyio / serve_forever); the heartbeat loop is the
+        daemon's only periodic DB poller (design §2.5). The process exits
+        when the stop event is set and run() returns.
         """
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: self._stop.set())
@@ -64,22 +97,26 @@ class Daemon:
         mcp_thread.start()
         board_thread = threading.Thread(target=self._serve_board, name="board", daemon=True)
         board_thread.start()
-        spawn_thread = threading.Thread(target=self._consume_spawns, name="spawn-consumer", daemon=True)
-        spawn_thread.start()
+        heartbeat_thread = threading.Thread(target=self._heartbeat, name="heartbeat", daemon=True)
+        heartbeat_thread.start()
         while not self._stop.wait(timeout=1.0):
             time.sleep(0.01)
 
-    def _consume_spawns(self) -> None:
-        """Poll pending spawn notices and spawn them via the node's harness
-        adapter (Phase 7). A DB outage does not kill the loop."""
-        from workflow_app.adapters import spawn_consumer_loop
-
-        spawn_consumer_loop(
+    def _heartbeat(self) -> None:
+        """The single heartbeat loop: MCP version check, wake checks
+        (not built), consume this node's spawn notices (design §2.5)."""
+        node_id_file = Path(self.config.run_dir) / "node_id"
+        node_id = (
+            node_id_file.read_text(encoding="utf-8").strip()
+            if node_id_file.is_file() else None
+        )
+        heartbeat_loop(
             lambda: connect(self.config.db_dsn),
             self.config.harness,
             str(Path(self.config.run_dir) / "spawns"),
             self.config.spawn_poll_seconds,
             self._stop,
+            node_id,
         )
 
     def _serve_mcp(self) -> None:

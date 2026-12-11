@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from workflow_app.config import Config, load_config
-from workflow_app.db import connect
+from workflow_app.db import connect, now_epoch, parse_json
 from workflow_app.update import apply_migrations
 from workflow_app.seeds import apply_seeds
 
@@ -89,24 +89,84 @@ def _scratch_dsn(config: Config) -> str:
     return dsn + "/" + SCRATCH_DB
 
 
-def _create_scratch_db() -> None:
-    """Create the scratch DB (owned by the workflow role). Needs passwordless
-    sudo to the postgres superuser (the dev install has it)."""
-    subprocess.run(
-        ["sudo", "-n", "-u", "postgres", "dropdb", "--if-exists", SCRATCH_DB],
-        check=True, capture_output=True, timeout=60,
-    )
-    subprocess.run(
-        ["sudo", "-n", "-u", "postgres", "createdb", "-O", "workflow", SCRATCH_DB],
-        check=True, capture_output=True, timeout=60,
-    )
+# Scratch DB names are module constants; they are still validated before
+# being interpolated into DDL (identifiers cannot be query parameters).
+_SCRATCH_DB_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-def _drop_scratch_db() -> None:
-    subprocess.run(
-        ["sudo", "-n", "-u", "postgres", "dropdb", "--if-exists", SCRATCH_DB],
-        check=False, capture_output=True, timeout=60,
-    )
+def _maintenance_dsn(dsn: str) -> str:
+    """The DSN with the database replaced by `postgres` (the maintenance
+    database that always exists). The scratch-DB helpers connect here,
+    never to the DSN's own database — so the caller's DSN may point at
+    the scratch DB itself (as the tests' monkeypatched DSN does) without
+    the helper trying to drop the database it is connected to."""
+    if "/" in dsn:
+        return dsn.rsplit("/", 1)[0] + "/postgres"
+    return dsn + "/postgres"
+
+
+def create_scratch_db(admin_dsn: str, db_name: str) -> None:
+    """Create a fresh scratch database named ``db_name``, as the DSN user.
+
+    No privilege escalation: connects to the `postgres` maintenance
+    database on the same server and runs ``DROP DATABASE IF EXISTS`` /
+    ``CREATE DATABASE`` as SQL. The connection is autocommit (the Engine
+    port connects with autocommit), which CREATE DATABASE needs — it
+    cannot run inside a transaction block. The created DB is owned by
+    the DSN user.
+
+    Requires the DSN user to have CREATEDB — a one-time setup, run as the
+    postgres superuser: ``ALTER USER workflow CREATEDB;``. That is a
+    slight privilege increase on the app user, the standard trade-off
+    for a dev/test setup (the selftest needs to create and drop its
+    scratch DBs). (v7.0.2: this replaces the old ``dropdb``/``createdb``
+    calls run as the postgres superuser, which failed on machines
+    without passwordless access to that user.)
+    """
+    if not _SCRATCH_DB_NAME_RE.match(db_name):
+        raise ValueError(f"refusing to create scratch database with unsafe name: {db_name!r}")
+    engine = connect(_maintenance_dsn(admin_dsn))
+    try:
+        try:
+            engine.execute(f'DROP DATABASE IF EXISTS "{db_name}"')
+        except Exception as exc:
+            raise RuntimeError(
+                f"cannot drop the scratch database {db_name!r} as the DSN user: {exc}"
+            ) from exc
+        try:
+            engine.execute(f'CREATE DATABASE "{db_name}"')
+        except Exception as exc:
+            raise RuntimeError(
+                f"cannot create the scratch database {db_name!r} as the DSN user — "
+                "the DSN user needs CREATEDB (one-time, as the postgres "
+                "superuser: ALTER USER workflow CREATEDB;): "
+                f"{exc}"
+            ) from exc
+    finally:
+        engine.close()
+
+
+def drop_scratch_db(admin_dsn: str, db_name: str) -> None:
+    """Drop the scratch database named ``db_name`` if it exists (same
+    connection rules as :func:`create_scratch_db`). Never fails on a
+    missing DB; other errors propagate."""
+    if not _SCRATCH_DB_NAME_RE.match(db_name):
+        raise ValueError(f"refusing to drop scratch database with unsafe name: {db_name!r}")
+    engine = connect(_maintenance_dsn(admin_dsn))
+    try:
+        engine.execute(f'DROP DATABASE IF EXISTS "{db_name}"')
+    finally:
+        engine.close()
+
+
+def _create_scratch_db(config: Config) -> None:
+    """Create the selftest scratch DB (owned by the workflow role)."""
+    create_scratch_db(config.db_dsn, SCRATCH_DB)
+
+
+def _drop_scratch_db(config: Config) -> None:
+    """Drop the selftest scratch DB if it exists."""
+    drop_scratch_db(config.db_dsn, SCRATCH_DB)
 
 
 def _parse_pytest_tail(output: str) -> dict[str, Any]:
@@ -176,11 +236,15 @@ async def _mcp_contract_async(config: Config) -> dict[str, Any]:
         engine = _connect(config.db_dsn)
         task_id = "selftest-contract-task"
         try:
-            plane = declare_role(engine, "plane", pid=999993, harness="selftest")
             engine.execute(
-                "INSERT INTO projects (project_id, name) VALUES ('selftest', 'selftest') "
-                "ON CONFLICT (project_id) DO NOTHING"
+                "INSERT INTO projects (project_id, name, created_at) VALUES ('selftest', 'selftest', %s) "
+                "ON CONFLICT (project_id) DO NOTHING",
+                (now_epoch(),),
             )
+            # The plane claims the selftest project (design §2.5, item 4):
+            # the project row must exist before the claim.
+            plane = declare_role(engine, "plane", pid=999993, harness="selftest",
+                                 project_id="selftest")
             create_task(engine, "bugfix", "selftest contract check", "selftest",
                         task_id=task_id, agent_id=plane["agent_id"])
             asm = await client.read_resource(f"workflow://assembled/worker/{task_id}")
@@ -235,16 +299,19 @@ def record_verification(config: Config, kind: str, result: dict[str, Any]) -> bo
         engine = connect(config.db_dsn)
         try:
             row = engine.fetchone(
-                "SELECT receipt_id FROM init_receipts WHERE node_id = %s "
+                "SELECT receipt_id, verification FROM init_receipts WHERE node_id = %s "
                 "ORDER BY receipt_id DESC LIMIT 1",
                 (node_id,),
             )
             if row is None:
                 return False
+            # verification is stored as TEXT JSON (design §3.1): merge in
+            # Python and write the whole value back.
+            verification = parse_json(row.get("verification")) or {}
+            verification[kind] = result
             engine.execute(
-                "UPDATE init_receipts SET verification = verification || %s::jsonb "
-                "WHERE receipt_id = %s",
-                (json.dumps({kind: result}), row["receipt_id"]),
+                "UPDATE init_receipts SET verification = %s WHERE receipt_id = %s",
+                (json.dumps(verification), row["receipt_id"]),
             )
             return True
         finally:
@@ -262,7 +329,7 @@ def run_selftest(config: Config | None = None, app_dir: Path | None = None) -> d
     scratch_dsn = _scratch_dsn(config)
     summary: dict[str, Any] = {"pytest": None, "mcp_contract": None, "eval": None}
     try:
-        _create_scratch_db()
+        _create_scratch_db(config)
         engine = connect(scratch_dsn)
         try:
             apply_migrations(engine, app_dir / "migrations")
@@ -273,7 +340,12 @@ def run_selftest(config: Config | None = None, app_dir: Path | None = None) -> d
         finally:
             engine.close()
     finally:
-        _drop_scratch_db()
+        # Best effort: a failed cleanup must not mask the result (the
+        # old drop was check=False for the same reason).
+        try:
+            _drop_scratch_db(config)
+        except Exception:
+            pass
     overall = bool(
         summary["pytest"]
         and summary["pytest"].get("returncode") == 0

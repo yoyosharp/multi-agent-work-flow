@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from workflow_app.db import Engine
+from workflow_app.db import Engine, now_epoch
 from workflow_app.forms import validate_form, validate_status_path
 
 DEFAULT_SEEDS_DIR = Path(__file__).resolve().parent.parent.parent / "seeds"
@@ -34,8 +34,8 @@ def seed_forms(engine: Engine, seeds_dir: Path) -> int:
             engine.execute(
                 """INSERT INTO forms
                    (form_id, form_version, schema_version, phases, gates, artifacts,
-                    charter_requirements, done_criteria, carve_outs)
-                   VALUES (%s, %s, %s, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb, %s::jsonb)
+                    charter_requirements, done_criteria, carve_outs, created_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (form_id, form_version) DO NOTHING""",
                 (
                     form["form_id"],
@@ -47,6 +47,7 @@ def seed_forms(engine: Engine, seeds_dir: Path) -> int:
                     json.dumps(form.get("charter_requirements", [])),
                     json.dumps(form.get("done_criteria", {})),
                     json.dumps(form.get("carve_outs", [])),
+                    now_epoch(),
                 ),
             )
         count += 1
@@ -58,10 +59,10 @@ def seed_transitions(engine: Engine, seeds_dir: Path) -> int:
     count = 0
     for row in data["transitions"]:
         engine.execute(
-            """INSERT INTO transitions (form_id, form_version, from_status, to_status, gate)
-               VALUES (%s, %s, %s, %s, %s)
+            """INSERT INTO transitions (form_id, form_version, from_status, to_status, gate, created_at)
+               VALUES (%s, %s, %s, %s, %s, %s)
                ON CONFLICT DO NOTHING""",
-            (row.get("form_id"), row.get("form_version"), row["from_status"], row["to_status"], row.get("gate")),
+            (row.get("form_id"), row.get("form_version"), row["from_status"], row["to_status"], row.get("gate"), now_epoch()),
         )
         count += 1
     return count
@@ -72,10 +73,10 @@ def seed_agent_roles(engine: Engine, seeds_dir: Path) -> int:
     count = 0
     for role in data["agent_roles"]:
         engine.execute(
-            """INSERT INTO agent_roles (name, template, version)
-               VALUES (%s, %s, %s)
+            """INSERT INTO agent_roles (name, template, workflow_version, created_at)
+               VALUES (%s, %s, %s, %s)
                ON CONFLICT (name) DO NOTHING""",
-            (role["name"], role["template"], role["version"]),
+            (role["name"], role["template"], role["version"], now_epoch()),
         )
         count += 1
     return count
@@ -86,10 +87,10 @@ def seed_config(engine: Engine, seeds_dir: Path) -> int:
     count = 0
     for row in data["config"]:
         engine.execute(
-            """INSERT INTO config (config_key, scope, project_id, config_value)
-               VALUES (%s, %s, %s, %s::jsonb)
+            """INSERT INTO config (config_key, scope, project_id, config_value, changed_at)
+               VALUES (%s, %s, %s, %s, %s)
                ON CONFLICT DO NOTHING""",
-            (row["config_key"], row["scope"], row.get("project_id"), json.dumps(row["config_value"])),
+            (row["config_key"], row["scope"], row.get("project_id"), json.dumps(row["config_value"]), now_epoch()),
         )
         count += 1
     return count
@@ -100,10 +101,10 @@ def seed_guard_policy(engine: Engine, seeds_dir: Path) -> int:
     count = 0
     for row in data["guard_policy"]:
         engine.execute(
-            """INSERT INTO guard_policy (name, rule, changed_by)
-               SELECT %s, %s::jsonb, %s
+            """INSERT INTO guard_policy (name, rule, changed_by, changed_at)
+               SELECT %s, %s, %s, %s
                WHERE NOT EXISTS (SELECT 1 FROM guard_policy WHERE name = %s)""",
-            (row["name"], json.dumps(row["rule"]), row.get("changed_by", "human"), row["name"]),
+            (row["name"], json.dumps(row["rule"]), row.get("changed_by", "human"), now_epoch(), row["name"]),
         )
         count += 1
     return count

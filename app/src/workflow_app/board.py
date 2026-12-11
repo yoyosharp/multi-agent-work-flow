@@ -31,7 +31,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from workflow_app.config import Config, load_config as load_env_config
-from workflow_app.db import Engine, connect
+from workflow_app.db import Engine, connect, epoch_to_iso, now_epoch, parse_json_fields
 from workflow_app.human import fill_decision, pending_gates, release_decision
 from workflow_app.plane import spawn as spawn_tool
 from workflow_app.summary import compose_summary, render_summary_html
@@ -48,27 +48,57 @@ def _escape(value: Any) -> str:
     return html.escape("" if value is None else str(value))
 
 
-def _page(title: str, body: str) -> bytes:
-    """One server-rendered page: left menu bar + content, no JS, no API calls."""
+def _page(title: str, body: str, active: str = "") -> bytes:
+    """One server-rendered page: left menu bar + content, no JS, no API calls.
+
+    Follows the ui_design board design system: canvas #F6F8FB, white
+    panels, accent #3B82F6, secondary #6366F1, Inter + JetBrains Mono.
+    The left menu bar is 240px with three menus — Dashboard, Projects,
+    Setting — and the active menu is the accent color. `active` is the
+    menu key ("dashboard", "projects", "setting"; "" marks nothing)."""
+    def _nav(key: str, href: str, label: str) -> str:
+        cls = ' class="active"' if key == active else ""
+        return f'<a href="{href}"{cls}>{label}</a>'
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head><meta charset="utf-8"><title>{_escape(title)} — workflow board</title>
 <style>
-body {{ font-family: sans-serif; margin: 1em 2em; }}
-.layout {{ display: flex; gap: 2em; }}
-.sidebar {{ width: 160px; flex-shrink: 0; }}
-.sidebar a {{ display: block; margin-bottom: 0.5em; }}
-main {{ flex: 1; min-width: 0; }}
+body {{ font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; background: #F6F8FB; color: #1E293B; margin: 0; font-size: 14px; line-height: 1.45; }}
+.layout {{ display: flex; gap: 0; min-height: 100vh; }}
+.sidebar {{ width: 240px; flex-shrink: 0; background: #FFFFFF; border-right: 1px solid #E2E8F0; padding: 24px 16px; }}
+.sidebar a {{ display: block; padding: 10px 12px; border-radius: 6px; color: #1E293B; text-decoration: none; font-size: 14px; margin-bottom: 4px; }}
+.sidebar a.active {{ color: #3B82F6; font-weight: 600; border-left: 3px solid #3B82F6; }}
+main {{ flex: 1; min-width: 0; padding: 24px 32px; max-width: 1280px; }}
+h1 {{ font-size: 24px; font-weight: 600; letter-spacing: -0.01em; margin: 0 0 24px; }}
+h2 {{ font-size: 20px; font-weight: 600; letter-spacing: -0.01em; margin: 0 0 8px; }}
+p {{ line-height: 1.6; }}
+a {{ color: #3B82F6; }}
+code {{ font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 13px; }}
 table {{ border-collapse: collapse; }}
-th, td {{ border: 1px solid #999; padding: 0.3em 0.6em; text-align: left; }}
+th, td {{ border: 1px solid #E2E8F0; padding: 0.5em 0.75em; text-align: left; font-variant-numeric: tabular-nums; }}
 .warning {{ background: #fff3cd; border: 1px solid #cc9; padding: 0.5em; }}
 section {{ margin-bottom: 1.5em; }}
+input[type="submit"] {{ background: #3B82F6; color: #FFFFFF; border: none; border-radius: 6px; padding: 8px 16px; font-size: 14px; font-weight: 500; cursor: pointer; }}
+input[type="submit"]:hover {{ opacity: 0.9; }}
+select, input[type="text"] {{ padding: 8px; border: 1px solid #E2E8F0; border-radius: 6px; font-size: 14px; background: #FFFFFF; color: #1E293B; }}
+select:focus, input:focus {{ outline: 2px solid #3B82F6; outline-offset: 1px; }}
+a:focus-visible {{ outline: 2px solid #3B82F6; outline-offset: 2px; }}
+.tabs {{ display: flex; gap: 24px; border-bottom: 1px solid #E2E8F0; margin-bottom: 24px; }}
+.tabs a {{ display: block; padding: 8px 2px; color: #64748B; text-decoration: none; font-weight: 500; }}
+.tabs a.active {{ color: #3B82F6; border-bottom: 2px solid #3B82F6; }}
+.version-ok {{ background: #F0FDF4; border: 1px solid #BBF7D0; color: #166534; padding: 12px 16px; border-radius: 8px; }}
+.version-bad {{ background: #FEF2F2; border: 1px solid #FECACA; color: #991B1B; padding: 12px 16px; border-radius: 8px; }}
+pre {{ background: #F6F8FB; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 13px; white-space: pre-wrap; }}
+.panel {{ background: #FFFFFF; border: 1px solid #E2E8F0; border-top: 4px solid #3B82F6; border-radius: 8px; padding: 16px 24px 24px; }}
+.panel-project {{ border-top-color: #6366F1; }}
+.scope-chip {{ display: inline-block; font-size: 13px; font-weight: 600; padding: 2px 10px; border-radius: 999px; border: 1px solid #3B82F6; color: #3B82F6; }}
+.scope-chip-project {{ border-color: #6366F1; color: #6366F1; }}
+.panel .supporting {{ font-size: 13px; color: #64748B; }}
 </style></head>
 <body>
 <div class="layout">
-<nav class="sidebar"><a href="/">Tasks</a><a href="/decisions">Pending gates</a>
-<a href="/summary">Summary</a><a href="/status">Status</a>
-<a href="/settings">Settings</a></nav>
+<nav class="sidebar">{_nav("dashboard", "/", "Dashboard")}{_nav("projects", "/projects", "Projects")}
+{_nav("setting", "/settings", "Setting")}</nav>
 <main>
 <h1>{_escape(title)}</h1>
 {body}
@@ -76,6 +106,15 @@ section {{ margin-bottom: 1.5em; }}
 </div>
 </body>
 </html>""".encode("utf-8")
+
+
+def _this_node_id(config: Config) -> str | None:
+    """This node's install-generated id (the run dir's node_id file)."""
+    node_file = Path(config.run_dir) / "node_id"
+    if not node_file.is_file():
+        return None
+    value = node_file.read_text(encoding="utf-8").strip()
+    return value or None
 
 
 def _living_workers(engine: Engine) -> list[dict[str, Any]]:
@@ -88,12 +127,14 @@ def _living_workers(engine: Engine) -> list[dict[str, Any]]:
         stale_after = int(row["config_value"]) if row is not None else 30
     except (TypeError, ValueError):
         stale_after = 30
+    # Epoch seconds (design §3.1): the liveness window is plain arithmetic.
+    threshold = now_epoch() - stale_after * 60
     return engine.fetchall(
         """SELECT agent_id, task_id, last_heartbeat FROM agents
            WHERE role = 'worker' AND last_heartbeat IS NOT NULL
-           AND last_heartbeat > now() - (%s || ' minutes')::interval
+           AND last_heartbeat > %s
            ORDER BY last_heartbeat DESC""",
-        (str(stale_after),),
+        (threshold,),
     )
 
 
@@ -202,8 +243,9 @@ def _phase_stepper(engine: Engine, task: dict[str, Any]) -> str:
     )
     if form is None:
         return "<p>Unknown form.</p>"
+    # phases is stored as TEXT JSON (design §3.1): parse it at the fetch site.
     items = []
-    for entry in form.get("phases") or []:
+    for entry in parse_json_fields(form, "phases").get("phases") or []:
         name = entry.get("phase")
         mark = " <strong>(current)</strong>" if name == task["phase"] else ""
         items.append(f"<li>{_escape(name)} — {_escape(entry.get('status') or '')}{mark}</li>")
@@ -248,7 +290,7 @@ def _task_detail_html(engine: Engine, task_id: str) -> tuple[int, str]:
         parts.append("<ul>" + "".join(
             f"<li>decision #{row['decision_id']}: gate {_escape(row['gate'])} = "
             f"{_escape(row['verdict'])} ({_escape(row['status'])})"
-            + (f", expires {_escape(row['expires_at'])}" if row.get("expires_at") else "")
+            + (f", expires {_escape(epoch_to_iso(row['expires_at']))}" if row.get("expires_at") else "")
             + "</li>"
             for row in decisions
         ) + "</ul>")
@@ -270,6 +312,9 @@ def _task_detail_html(engine: Engine, task_id: str) -> tuple[int, str]:
         "SELECT gates, phases FROM forms WHERE form_id = %s AND form_version = %s",
         (task["form_id"], task["form_version"]),
     )
+    if form is not None:
+        # gates / phases are stored as TEXT JSON (design §3.1).
+        form = parse_json_fields(form, "gates", "phases")
     gate_name = None
     gate_verdicts: list[str] = []
     if form is not None:
@@ -370,7 +415,7 @@ def _task_detail_html(engine: Engine, task_id: str) -> tuple[int, str]:
     parts.append("<details><summary>Audit trail</summary>")
     if audit:
         parts.append("<ul>" + "".join(
-            f"<li>{_escape(row['created_at'])} — {_escape(row['action'])} "
+            f"<li>{_escape(epoch_to_iso(row['created_at'])) if row.get('created_at') is not None else ''} — {_escape(row['action'])} "
             f"by {_escape(row['actor'] or '')}</li>"
             for row in audit
         ) + "</ul>")
@@ -401,52 +446,226 @@ def _pending_gates_html(engine: Engine) -> str:
     return "\n".join(parts)
 
 
-def _settings_html(engine: Engine) -> str:
-    """The settings page: the MCP registration function. The user picks a
-    project (explicitly — that is the confirmation of which project the
-    hooks target) and a harness (Claude Code or Codex only), then clicks
-    Install. The install splits in two: the MCP server is registered
-    GLOBALLY (once, in the harness's global config — one server serves
-    all projects), and the hooks/guard are installed project-scoped into
-    the project's repo directory only (Claude:
+def _dashboard_html(engine: Engine, query: dict[str, list[str]]) -> str:
+    """The Dashboard: the old contents first, as-is, in one page —
+    Tasks, then Pending gates, then Summary, then Status. Same data,
+    same tables; the old /decisions, /summary and /status URLs redirect
+    to the matching section here."""
+    return "\n".join([
+        '<h2 id="tasks">Tasks</h2>',
+        _task_list_html(engine, query),
+        '<h2 id="gates">Pending gates</h2>',
+        _pending_gates_html(engine),
+        '<div id="summary">',
+        render_summary_html(compose_summary(engine)),
+        "</div>",
+        '<h2 id="status">Status</h2>',
+        _status_html(engine),
+    ])
+
+
+def _mcp_panel() -> str:
+    """MCP registration (global): the user picks a harness (Claude Code
+    or Codex only) and clicks Register. The workflow MCP server is
+    registered once, in the harness's global config — one server serves
+    all projects, so no project is picked here."""
+    return (
+        '<div class="panel">'
+        '<p><span class="scope-chip">Global</span></p>'
+        "<h2>MCP registration (global)</h2>"
+        "<p>The workflow MCP server is registered once, in the harness's "
+        "global config. One server serves all projects, so no project is "
+        "picked here. The harness reaches the app's MCP tools through this "
+        "registration.</p>"
+        "<form method=\"post\" action=\"/settings/mcp-install\">"
+        "Harness <select name=\"harness\"><option value=\"claude\">Claude Code</option>"
+        "<option value=\"codex\">Codex</option></select> "
+        "<input type=\"submit\" value=\"Register\"></form>"
+        "<p class=\"supporting\">Touches: <code>~/.claude.json</code> "
+        "(Claude Code) or <code>~/.codex/config.toml</code> (Codex). "
+        "No project is touched.</p>"
+        "</div>"
+    )
+
+
+def _hooks_panel(engine: Engine, node_id: str | None = None) -> str:
+    """Guard/hook install (project-scoped): the user picks a project
+    (explicitly — that is the confirmation of which project the hooks
+    target) and a harness, then clicks Install. The hooks/guard are
+    installed into the project's repo directory only (Claude:
     <code>.claude/settings.json</code> and hooks; Codex:
     <code>.codex/config.toml</code> <code>[features]</code> and
-    <code>.codex/hooks.json</code>)."""
+    <code>.codex/hooks.json</code>). The guard is project-scoped only,
+    never global. The repo location is per (project_id, node_id): the
+    install targets the repo THIS node holds for the project."""
     projects = engine.fetchall(
-        "SELECT project_id, name, repo FROM projects ORDER BY project_id"
+        """SELECT p.project_id, p.name, pl.repo FROM projects p
+           LEFT JOIN project_locations pl
+             ON pl.project_id = p.project_id AND pl.node_id = %s
+           ORDER BY p.project_id""",
+        (node_id,),
     )
-    parts = [
-        "<p>The MCP server is registered <strong>globally</strong> (once, in "
-        "the harness's global config — Claude <code>~/.claude.json</code>, "
-        "Codex <code>~/.codex/config.toml</code>). One server serves all "
-        "projects. The hooks/guard are installed <strong>project-scoped</strong> "
-        "into the picked project's repo directory only (Claude: "
-        "<code>.claude/settings.json</code> and hooks; Codex: "
-        "<code>.codex/config.toml</code> <code>[features]</code> and "
-        "<code>.codex/hooks.json</code>).</p>"
-        "<p>Codex loads a project <code>.codex/config.toml</code> only for "
-        "trusted projects — trust the project in Codex or the hooks are "
-        "silently ignored.</p>"
-    ]
     if not projects:
-        parts.append(
-            "<p>No projects registered yet — run "
-            "<code>workflow-app install</code> first.</p>"
+        return (
+            '<div class="panel panel-project">'
+            '<p><span class="scope-chip scope-chip-project">Project-scoped</span></p>'
+            "<h2>Guard/hook install (project-scoped)</h2>"
+            "<p>The hooks and guard are installed into the picked project's "
+            "repo directory only. They only fire for that project — the "
+            "guard is project-scoped only, never global.</p>"
+            "<p>No projects registered yet — register one on the "
+            "Register project tab first.</p>"
+            "</div>"
         )
-        return "\n".join(parts)
     options = "".join(
         f"<option value=\"{_escape(row['project_id'])}\">{_escape(row['project_id'])} — "
         f"{_escape(row.get('name') or '')} ({_escape(row.get('repo') or 'no repo dir')})</option>"
         for row in projects
     )
-    parts.append(
-        "<form method=\"post\" action=\"/settings/mcp-install\">"
+    return (
+        '<div class="panel panel-project">'
+        '<p><span class="scope-chip scope-chip-project">Project-scoped</span></p>'
+        "<h2>Guard/hook install (project-scoped)</h2>"
+        "<p>The hooks and guard are installed into the picked project's "
+        "repo directory only. They only fire for that project — the "
+        "guard is project-scoped only, never global.</p>"
+        "<form method=\"post\" action=\"/settings/hooks-install\">"
         "Project <select name=\"project_id\">" + options + "</select> "
         "Harness <select name=\"harness\"><option value=\"claude\">Claude Code</option>"
         "<option value=\"codex\">Codex</option></select> "
         "<input type=\"submit\" value=\"Install\"></form>"
+        "<p class=\"supporting\">Touches: <code>.claude/settings.json</code> "
+        "and hooks (Claude Code), or <code>.codex/config.toml</code> "
+        "<code>[features]</code> and <code>.codex/hooks.json</code> (Codex). "
+        "No global harness config is touched.</p>"
+        "<p class=\"supporting\">Codex loads a project "
+        "<code>.codex/config.toml</code> only for trusted projects — trust "
+        "the project in Codex or the hooks are silently ignored.</p>"
+        "</div>"
     )
-    return "\n".join(parts)
+
+
+def _projects_html(engine: Engine, node_id: str | None = None, tab: str = "register") -> str:
+    """The Projects menu, two tabs: Register project (a board form
+    calling the same init logic the CLI uses) and Install guard/hook
+    (the project-scoped hooks-install form)."""
+    def _tab(href: str, label: str, key: str) -> str:
+        cls = ' class="active"' if key == tab else ""
+        return f'<a href="{href}"{cls}>{label}</a>'
+    tabs = (
+        '<nav class="tabs">'
+        + _tab("/projects?tab=register", "Register project", "register")
+        + _tab("/projects?tab=hooks", "Install guard/hook", "hooks")
+        + "</nav>"
+    )
+    if tab == "hooks":
+        return tabs + _hooks_panel(engine, node_id)
+    node_note = (
+        f"<p>This node: <code>{_escape(node_id)}</code></p>" if node_id
+        else "<p class=\"warning\"><strong>This node is not registered</strong> — "
+        "no node_id file in the run dir. Run "
+        "<code>workflow-app install</code> first; registration refuses until then.</p>"
+    )
+    register = (
+        '<div class="panel panel-project">'
+        '<p><span class="scope-chip scope-chip-project">Project-scoped</span></p>'
+        "<h2>Register project</h2>"
+        "<p>Registers a project on this node: the project row (global), "
+        "this node's repo location, and the guard/hooks served into the "
+        "repo dir — the same init the CLI runs "
+        "(<code>workflow-app init</code>). A project already registered "
+        "on this node is refused.</p>"
+        + node_note +
+        "<form method=\"post\" action=\"/projects/register\">"
+        "Project id <input type=\"text\" name=\"project_id\"> "
+        "Repo path <input type=\"text\" name=\"repo_path\"> "
+        "Harness <select name=\"harness\"><option value=\"claude\">Claude Code</option>"
+        "<option value=\"codex\">Codex</option></select> "
+        "<input type=\"submit\" value=\"Register\"></form>"
+        "<p class=\"supporting\">Touches: the projects and project_locations "
+        "rows for this node, plus the repo dir's guard/hook files. "
+        "No global harness config is touched.</p>"
+        "</div>"
+    )
+    return tabs + register
+
+
+def _general_info_html(engine: Engine, config: Config) -> str:
+    """General info: this node's app version vs the DB's app_version,
+    plus node_id, harness, and facts the app already knows.
+
+    The version display is the operator's view of the MCP version gate:
+    the MCP server refuses to serve when this node's version is lower
+    than app_meta.app_version, so a mismatch reads here as a red banner,
+    not a quiet row."""
+    from workflow_app.mcp_server import _parse_version
+
+    node_id = _this_node_id(config)
+    row = engine.fetchone(
+        "SELECT meta_value FROM app_meta WHERE meta_key = 'app_version'"
+    )
+    db_version = row["meta_value"] if row is not None else None
+    node_row = (
+        engine.fetchone(
+            "SELECT app_version FROM nodes WHERE node_id = %s", (node_id,)
+        ) if node_id is not None else None
+    )
+    node_version = config.app_version
+    if db_version is None:
+        banner = (
+            "<p>The DB records no app_version yet — no update has run, "
+            "so there is nothing to be behind.</p>"
+        )
+    elif _parse_version(node_version) < _parse_version(db_version):
+        banner = (
+            "<p class=\"version-bad\"><strong>Version mismatch:</strong> this node "
+            f"runs {_escape(node_version)} but the DB records "
+            f"{_escape(db_version)}. The MCP server refuses to serve until "
+            "the app is updated to the DB version.</p>"
+        )
+    elif _parse_version(node_version) > _parse_version(db_version):
+        banner = (
+            "<p class=\"version-ok\">This node runs "
+            f"{_escape(node_version)}, ahead of the DB's "
+            f"{_escape(db_version)} — the MCP server serves.</p>"
+        )
+    else:
+        banner = (
+            "<p class=\"version-ok\">This node runs "
+            f"{_escape(node_version)}, matching the DB — the MCP server serves.</p>"
+        )
+    facts = [
+        ("Node id", f"<code>{_escape(node_id)}</code>" if node_id else
+         "not registered — run <code>workflow-app install</code> first"),
+        ("Harness", _escape(config.harness)),
+        ("This node's app version", f"<code>{_escape(node_version)}</code>"),
+        ("DB app_version (app_meta)", f"<code>{_escape(db_version)}</code>" if db_version else "not recorded"),
+        ("Version recorded for this node (nodes)",
+         f"<code>{_escape(node_row['app_version'])}</code>" if node_row is not None and node_row.get("app_version") else "—"),
+        ("Board", f"<code>{_escape(config.board_host)}:{config.board_port}</code> (127.0.0.1 only)"),
+        ("Run dir", f"<code>{_escape(config.run_dir)}</code>"),
+    ]
+    rows = "".join(
+        f"<tr><th>{label}</th><td>{value}</td></tr>" for label, value in facts
+    )
+    return banner + f"<table>{rows}</table>"
+
+
+def _setting_html(engine: Engine, config: Config, tab: str = "general") -> str:
+    """The Setting menu, two tabs: General info (this node, versions)
+    and Register MCP server (the global MCP registration form)."""
+    def _tab(href: str, label: str, key: str) -> str:
+        cls = ' class="active"' if key == tab else ""
+        return f'<a href="{href}"{cls}>{label}</a>'
+    tabs = (
+        '<nav class="tabs">'
+        + _tab("/settings?tab=general", "General info", "general")
+        + _tab("/settings?tab=mcp", "Register MCP server", "mcp")
+        + "</nav>"
+    )
+    if tab == "mcp":
+        return tabs + _mcp_panel()
+    return tabs + _general_info_html(engine, config)
 
 
 def _status_html(engine: Engine) -> str:
@@ -522,19 +741,27 @@ class BoardHandler(BaseHTTPRequestHandler):
             return
         try:
             if parsed.path == "/":
-                self._send(200, _page("Tasks", _task_list_html(engine, query)))
+                self._send(200, _page("Dashboard", _dashboard_html(engine, query), active="dashboard"))
             elif parsed.path.startswith("/tasks/"):
                 task_id = parsed.path[len("/tasks/"):].strip("/")
                 status, body = _task_detail_html(engine, task_id)
-                self._send(status, _page(f"Task {task_id}", body))
+                self._send(status, _page(f"Task {task_id}", body, active="dashboard"))
             elif parsed.path == "/decisions":
-                self._send(200, _page("Pending gates", _pending_gates_html(engine)))
+                self._redirect("/#gates")
             elif parsed.path == "/summary":
-                self._send(200, _page("Control-plane summary", render_summary_html(compose_summary(engine))))
+                self._redirect("/#summary")
             elif parsed.path == "/status":
-                self._send(200, _page("Status", _status_html(engine)))
+                self._redirect("/#status")
+            elif parsed.path == "/projects":
+                tab = (query.get("tab") or ["register"])[0]
+                tab = tab if tab in ("register", "hooks") else "register"
+                self._send(200, _page("Projects", _projects_html(engine, _this_node_id(self.config), tab), active="projects"))
+            elif parsed.path == "/projects/register":
+                self._redirect("/projects?tab=register")
             elif parsed.path == "/settings":
-                self._send(200, _page("Settings", _settings_html(engine)))
+                tab = (query.get("tab") or ["general"])[0]
+                tab = tab if tab in ("general", "mcp") else "general"
+                self._send(200, _page("Setting", _setting_html(engine, self.config, tab), active="setting"))
             else:
                 self._send(404, _page("Not found", f"<p>No such page: {_escape(parsed.path)}</p>"))
         except Exception as exc:  # noqa: BLE001 — a failed read is not a page
@@ -571,17 +798,76 @@ class BoardHandler(BaseHTTPRequestHandler):
                 phase = form.get("phase", "")
                 spawn_tool(engine, "worker", task_id, phase)
                 self._redirect(f"/tasks/{task_id}")
+            elif parsed.path == "/projects/register":
+                # Register project: the board form for the CLI's init —
+                # the same cmd_init, not a reimplementation. It reads the
+                # install-generated node_id and refuses when the node is
+                # not registered (no node_id file, or no nodes row).
+                import argparse
+                import contextlib
+                import io
+
+                from workflow_app.bootstrap import HARNESSES
+                from workflow_app.cli import cmd_init
+
+                project_id = form.get("project_id", "").strip()
+                repo_path = form.get("repo_path", "").strip()
+                harness = form.get("harness", "")
+                if not project_id or not repo_path:
+                    raise ValueError(
+                        "project id and repo path are both required"
+                    )
+                if harness not in HARNESSES:
+                    raise ValueError(
+                        f"unknown harness {harness!r} (only claude and codex)"
+                    )
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    rc = cmd_init(argparse.Namespace(
+                        name=project_id, location=repo_path, harness=harness))
+                log = (out.getvalue() + err.getvalue()).strip()
+                if rc != 0:
+                    self._send(400, _page(
+                        "Refused",
+                        "<p>Project registration was refused:</p>"
+                        f"<pre>{_escape(log)}</pre>"
+                        "<p><a href=\"/projects?tab=register\">Back to Projects</a></p>",
+                        active="projects"))
+                else:
+                    self._send(200, _page(
+                        "Project registered",
+                        f"<p>Project <strong>{_escape(project_id)}</strong> "
+                        "registered on this node.</p>"
+                        f"<pre>{_escape(log)}</pre>"
+                        "<p><a href=\"/projects?tab=register\">Back to Projects</a></p>",
+                        active="projects"))
             elif parsed.path == "/settings/mcp-install":
-                # The MCP registration function, split in two: the MCP
-                # server is registered globally (once, in the harness's
-                # global config), and the hooks/guard are installed
-                # project-scoped into the picked project's repo dir. The
-                # project select IS the confirmation of which project the
-                # hooks target.
+                # MCP registration only, global: the harness picks no
+                # project — one workflow MCP server serves all projects.
+                # No hook or guard file is touched here.
+                from workflow_app.bootstrap import HARNESSES, register_mcp_global
+
+                harness = form.get("harness", "")
+                if harness not in HARNESSES:
+                    raise ValueError(
+                        f"unknown harness {harness!r} (only claude and codex)"
+                    )
+                mcp_note = register_mcp_global(harness)
+                body = (
+                    f"<p>Registered the MCP server <strong>globally</strong> "
+                    f"for harness <strong>{_escape(harness)}</strong> "
+                    f"({_escape(mcp_note)}). No project was touched — the "
+                    f"hooks/guard are installed separately, per project.</p>"
+                    "<p><a href=\"/settings?tab=mcp\">Back to Setting</a></p>"
+                )
+                self._send(200, _page("MCP registered", body, active="setting"))
+            elif parsed.path == "/settings/hooks-install":
+                # Guard/hook install only, project-scoped: the project
+                # select IS the confirmation of which project the hooks
+                # target. No MCP registration is done here.
                 from workflow_app.bootstrap import (
                     HARNESSES,
                     install_static_resources,
-                    register_mcp_global,
                 )
 
                 project_id = form.get("project_id", "")
@@ -591,8 +877,11 @@ class BoardHandler(BaseHTTPRequestHandler):
                         f"unknown harness {harness!r} (only claude and codex)"
                     )
                 row = engine.fetchone(
-                    "SELECT project_id, name, repo FROM projects WHERE project_id = %s",
-                    (project_id,),
+                    """SELECT p.project_id, p.name, pl.repo FROM projects p
+                       LEFT JOIN project_locations pl
+                         ON pl.project_id = p.project_id AND pl.node_id = %s
+                       WHERE p.project_id = %s""",
+                    (_this_node_id(self.config), project_id),
                 )
                 if row is None:
                     raise ValueError(f"no such project: {project_id!r}")
@@ -603,20 +892,17 @@ class BoardHandler(BaseHTTPRequestHandler):
                         f"machine (repo: {repo!r}) — record the repo for the project first, "
                         "or install by hand"
                     )
-                mcp_note = register_mcp_global(harness)
                 installed = install_static_resources(harness, repo)
                 body = (
-                    f"<p>Registered the MCP server <strong>globally</strong> "
-                    f"for harness <strong>{_escape(harness)}</strong> "
-                    f"({mcp_note}), and installed the hooks/guard "
-                    f"project-scoped for project "
-                    f"<strong>{_escape(project_id)}</strong> "
+                    f"<p>Installed the hooks/guard <strong>project-scoped</strong> "
+                    f"for project <strong>{_escape(project_id)}</strong> "
                     f"({_escape(row.get('name') or '')}) into "
-                    f"<code>{_escape(repo)}</code>.</p><ul>"
+                    f"<code>{_escape(repo)}</code>. The guard only fires for "
+                    f"this project — no global harness config was touched.</p><ul>"
                     + "".join(f"<li>{_escape(item)}</li>" for item in installed)
-                    + "</ul><p><a href=\"/settings\">Back to Settings</a></p>"
+                    + "</ul><p><a href=\"/projects?tab=hooks\">Back to Projects</a></p>"
                 )
-                self._send(200, _page("MCP installed", body))
+                self._send(200, _page("Hooks installed", body, active="projects"))
             else:
                 self._send(404, _page("Not found", f"<p>No such action: {_escape(parsed.path)}</p>"))
         except Exception as exc:  # noqa: BLE001 — show the refusal, don't swallow it

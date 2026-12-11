@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from workflow_app.db import Engine
+from workflow_app.db import Engine, parse_json, parse_json_fields
 from workflow_app.tools import _serialise
 
 # What each role may call (design §4). The tools themselves land phase by
@@ -113,8 +113,11 @@ def _effective_config(engine: Engine, project_id: str | None) -> list[dict[str, 
     effective: dict[str, dict[str, Any]] = {}
     for row in rows:
         # Global rows sort before project rows for the same key, so the
-        # project row overwrites the global one.
-        effective[row["config_key"]] = _serialise(row)
+        # project row overwrites the global one. config_value is stored
+        # as TEXT JSON (design §3.1): parse it back at the fetch site.
+        effective[row["config_key"]] = _serialise({
+            **row, "config_value": parse_json(row.get("config_value")),
+        })
     return [effective[key] for key in sorted(effective)]
 
 
@@ -196,6 +199,12 @@ def compose_assembled_instruction(
                       charter_requirements, done_criteria, carve_outs
                FROM forms WHERE form_id = %s AND form_version = %s""",
             (task["form_id"], task["form_version"]),
+        )
+        # The form's JSON columns are stored as TEXT (design §3.1): parse
+        # them back before formatting.
+        form = parse_json_fields(
+            form, "phases", "gates", "artifacts", "charter_requirements",
+            "done_criteria", "carve_outs",
         )
         parts += ["## 2. Your task and form", "", _format_form(form), ""]
         claim = engine.fetchone(

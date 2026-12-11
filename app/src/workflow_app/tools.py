@@ -18,10 +18,9 @@ tool results are JSON-serializable.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
-from workflow_app.db import Engine
+from workflow_app.db import Engine, iso_to_epoch, parse_json, parse_json_fields, serialise_row
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
@@ -34,21 +33,20 @@ def _clamp_limit(limit: int | None) -> int:
 
 
 def _serialise(row: dict[str, Any]) -> dict[str, Any]:
-    """Make a DB row JSON-serializable (datetimes -> ISO strings)."""
-    out: dict[str, Any] = {}
-    for key, value in row.items():
-        if isinstance(value, datetime):
-            out[key] = value.isoformat()
-        else:
-            out[key] = value
-    return out
+    """Make a DB row JSON-serializable (datetimes / epoch ints -> ISO strings)."""
+    return serialise_row(row) or {}
 
 
-def _parse_since(since: str | None) -> datetime | None:
+def _parse_since(since: str | None) -> int | None:
+    """An ISO timestamp as epoch seconds (design §3.1), or None.
+
+    A naive timestamp is read as UTC — the same rule the app uses for
+    every stored timestamp.
+    """
     if since is None:
         return None
     try:
-        return datetime.fromisoformat(since)
+        return iso_to_epoch(since)
     except ValueError:
         raise ValueError(f"since must be an ISO timestamp, got {since!r}") from None
 
@@ -82,10 +80,10 @@ def list_tasks(
     if after_id is not None:
         where.append("task_id > %s")
         params.append(after_id)
-    since_dt = _parse_since(since)
-    if since_dt is not None:
+    since_epoch = _parse_since(since)
+    if since_epoch is not None:
         where.append("created_at >= %s")
-        params.append(since_dt)
+        params.append(since_epoch)
     params.append(_clamp_limit(limit))
     rows = engine.fetchall(
         f"""SELECT task_id, project_id, form_id, form_version, status, phase, goal,
@@ -113,11 +111,19 @@ def get_task(engine: Engine, task_id: str) -> dict[str, Any]:
            FROM forms WHERE form_id = %s AND form_version = %s""",
         (task["form_id"], task["form_version"]),
     )
+    if form is not None:
+        # The form's JSON columns are stored as TEXT (design §3.1).
+        form = parse_json_fields(
+            form, "phases", "gates", "artifacts", "charter_requirements",
+            "done_criteria", "carve_outs",
+        )
     claim = engine.fetchone(
         """SELECT claim_id, worker_id, phase, resource_tokens, status, reason, created_at
            FROM claims WHERE task_id = %s ORDER BY claim_id DESC LIMIT 1""",
         (task_id,),
     )
+    if claim is not None:
+        claim = {**claim, "resource_tokens": parse_json(claim.get("resource_tokens"))}
     decisions = engine.fetchall(
         """SELECT decision_id, gate, verdict, decided_by, expires_at, created_at
            FROM decisions WHERE task_id = %s ORDER BY decision_id""",
@@ -147,10 +153,10 @@ def get_notices(
     if after_id is not None:
         where.append("notice_id > %s")
         params.append(after_id)
-    since_dt = _parse_since(since)
-    if since_dt is not None:
+    since_epoch = _parse_since(since)
+    if since_epoch is not None:
         where.append("created_at >= %s")
-        params.append(since_dt)
+        params.append(since_epoch)
     params.append(_clamp_limit(limit))
     rows = engine.fetchall(
         f"""SELECT notice_id, task_id, recipient_role, notice_type, body, is_pending,
@@ -159,7 +165,9 @@ def get_notices(
             ORDER BY notice_id LIMIT %s""",
         params,
     )
-    return [_serialise(row) for row in rows]
+    return [
+        _serialise({**row, "body": parse_json(row.get("body"))}) for row in rows
+    ]
 
 
 def get_inbox(
@@ -178,10 +186,10 @@ def get_inbox(
     if after_id is not None:
         where.append("inbox_id > %s")
         params.append(after_id)
-    since_dt = _parse_since(since)
-    if since_dt is not None:
+    since_epoch = _parse_since(since)
+    if since_epoch is not None:
         where.append("created_at >= %s")
-        params.append(since_dt)
+        params.append(since_epoch)
     params.append(_clamp_limit(limit))
     rows = engine.fetchall(
         f"""SELECT inbox_id, task_id, sender, recipient_role, message_type, body,
@@ -190,7 +198,9 @@ def get_inbox(
             ORDER BY inbox_id LIMIT %s""",
         params,
     )
-    return [_serialise(row) for row in rows]
+    return [
+        _serialise({**row, "body": parse_json(row.get("body"))}) for row in rows
+    ]
 
 
 def list_forms(engine: Engine) -> list[dict[str, Any]]:
@@ -201,8 +211,8 @@ def list_forms(engine: Engine) -> list[dict[str, Any]]:
     )
     out: list[dict[str, Any]] = []
     for row in rows:
-        phases = row.get("phases") or []
-        gates = row.get("gates") or []
+        phases = parse_json(row.get("phases")) or []
+        gates = parse_json(row.get("gates")) or []
         out.append(
             {
                 "form_id": row["form_id"],
@@ -233,4 +243,7 @@ def get_form(engine: Engine, form_id: str, form_version: int | None = None) -> d
         )
     if row is None:
         raise ValueError(f"no such form: {form_id!r} (version {form_version})")
-    return _serialise(row)
+    return _serialise(parse_json_fields(
+        row, "phases", "gates", "artifacts", "charter_requirements",
+        "done_criteria", "carve_outs",
+    ))

@@ -127,6 +127,41 @@ def _hooks_dir(harness: str, project_dir: str) -> Path:
     return _project_dir(project_dir) / (".claude" if harness == "claude" else ".codex") / "hooks"
 
 
+WORKFLOW_GITIGNORE_CONTENT = "*\n!.gitignore\n"
+
+
+def ensure_workflow_gitignore(project_dir: str) -> str:
+    """Write the self-ignoring ``.gitignore`` inside ``.workflow/`` — the
+    folder git-ignores itself from the inside (everything in
+    ``.workflow/`` is ignored, except the ``.gitignore`` file itself,
+    which stays tracked). It is NOT an entry in the project's root
+    ``.gitignore`` — that file is never created or modified here.
+
+    Idempotent: a file already holding the two lines is left alone. A
+    file with different contents is overwritten — the folder's ignore
+    rules are the app's, not the user's. Best-effort: on any write
+    failure the function returns a WARNING note instead of raising — the
+    git-ignore is a convenience, not a gate — and the caller reports it.
+    """
+    gitignore = Path(project_dir) / ".workflow" / ".gitignore"
+    try:
+        if gitignore.is_file():
+            try:
+                existing = gitignore.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                existing = None
+            if existing == WORKFLOW_GITIGNORE_CONTENT:
+                return "already git-ignored: .workflow/.gitignore is in place"
+        gitignore.parent.mkdir(parents=True, exist_ok=True)
+        gitignore.write_text(WORKFLOW_GITIGNORE_CONTENT, encoding="utf-8")
+        return "created .workflow/.gitignore (the folder ignores itself)"
+    except OSError as exc:  # noqa: BLE001 — best-effort, reported not raised
+        return (
+            "WARNING: could not write .workflow/.gitignore "
+            f"({exc}) — add the two lines (* and !.gitignore) by hand"
+        )
+
+
 def install_static_resources(harness: str, project_dir: str, mcp_command: str = "workflow-app") -> list[str]:
     """Install the static resources for a harness, project-scoped: the hook
     scripts and the static skill (boot instruction) via the static
@@ -139,6 +174,8 @@ def install_static_resources(harness: str, project_dir: str, mcp_command: str = 
     own keys; the rest of the project's config is preserved. Nothing is
     written outside the project dir, and no MCP registration is done here
     — the MCP server is registered globally (see register_mcp_global).
+    A self-ignoring ``.gitignore`` is also written inside ``.workflow/``
+    (best-effort — a failure is reported in the returned notes, not raised).
     """
     if harness not in HARNESSES:
         raise ValueError(f"no bootstrap layout for harness {harness!r} (known: claude, codex)")
@@ -157,6 +194,7 @@ def install_static_resources(harness: str, project_dir: str, mcp_command: str = 
             "NOTE: Codex loads a project .codex/config.toml only for trusted "
             "projects — trust this project in Codex or the hooks are silently ignored."
         )
+    installed.append(ensure_workflow_gitignore(str(project)))
     return installed
 
 

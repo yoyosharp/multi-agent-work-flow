@@ -11,6 +11,7 @@ by design and keeps its rows). The board test serves on 127.0.0.1:18791.
 
 from __future__ import annotations
 
+import json
 import threading
 import urllib.error
 import urllib.parse
@@ -104,7 +105,7 @@ def test_fill_decision_records_held_and_notifies_the_worker() -> None:
             ("test-phase5-fill",),
         )
         assert inbox is not None and inbox["status"] == "HELD"
-        assert inbox["body"]["decision_id"] == filled["decision_id"]
+        assert json.loads(inbox["body"])["decision_id"] == filled["decision_id"]
     finally:
         _cleanup_task(engine, "test-phase5-fill")
         engine.close()
@@ -241,7 +242,7 @@ def test_defer_waiver_covers_the_finding_for_delivery() -> None:
         engine.execute(
             """INSERT INTO reviews (task_id, phase, reviewer, verdict, findings)
                VALUES (%s, 'section-3-1', 'test:959003', 'FAIL',
-                       '[{"finding": "F1", "verdict": "DEFER"}]'::jsonb)""",
+                       '[{"finding": "F1", "verdict": "DEFER"}]')""",
             ("test-phase5-waiver",),
         )
         review = engine.fetchone(

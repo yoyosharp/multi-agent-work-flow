@@ -10,7 +10,12 @@ Rules carried over from v6:
 - An unclaimed session is a plane by default; re-declaring a DIFFERENT role
   is blocked.
 - The node must be registered via install before its agents register (Phase 1
-  note: agents.node_id has no DB-level FK, so the app enforces it here).
+  note: agents.node_id is a FK to nodes.node_id, so the DB enforces it too).
+- A plane claims a project by declaring with project_id; for a running
+  orchestration unit (node_id, project_id) is unique — one live plane per
+  (node, project). A stale plane (heartbeat older than stale_after) does not
+  block, and a plane re-declaring a different project releases the old one.
+- A worker claims only the task it declared (enforced in worker.claim).
 - The agent identity is pid + harness (+ cmdline when the caller knows it);
   the registered identity is preferred over a comm check, so node launchers
   register correctly (v6.6.10 lock-refresh pid gate, carried over).
@@ -26,7 +31,8 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from workflow_app.db import Engine
+from workflow_app.config import STALE_AFTER
+from workflow_app.db import Engine, now_epoch
 
 ROLES = ("plane", "worker", "helper", "scoper")
 
@@ -44,13 +50,55 @@ def compose_agent_id(pid: int | None, harness: str | None, cmdline: str | None =
 
 
 def _node_is_registered(engine: Engine, node_id: str) -> bool:
-    row = engine.fetchone("SELECT 1 AS ok FROM init_receipts WHERE node_id = %s", (node_id,))
+    """True when install registered the node (a row in the nodes table)."""
+    row = engine.fetchone("SELECT 1 AS ok FROM nodes WHERE node_id = %s", (node_id,))
     return row is not None
 
 
 def _check_node(engine: Engine, node_id: str | None) -> None:
     if node_id is not None and not _node_is_registered(engine, node_id):
         raise RoleError(f"node {node_id!r} is not registered via install")
+
+
+def _ladder_value(engine: Engine, key: str, default: int) -> int:
+    """A ladder constant from the global config, falling back to the default."""
+    row = engine.fetchone(
+        "SELECT config_value FROM config WHERE scope = 'global' AND config_key = %s",
+        (f"ladder.{key}",),
+    )
+    if row is None:
+        return default
+    try:
+        return int(row["config_value"])
+    except (TypeError, ValueError):
+        return default
+
+
+def _check_plane_uniqueness(
+    engine: Engine, agent_id: str, node_id: str, project_id: str
+) -> None:
+    """Refuse when another LIVE plane on this node already holds the project.
+
+    (node_id, project_id) is unique among running orchestration units: two
+    planes on the same node cannot claim the same project at the same time.
+    A stale plane (heartbeat older than stale_after) does not block — it has
+    effectively released the project. Re-declaring the same project by the
+    same agent is fine (self is excluded).
+    """
+    stale_after = _ladder_value(engine, "stale_after", STALE_AFTER)
+    threshold = now_epoch() - stale_after * 60
+    clash = engine.fetchone(
+        """SELECT agent_id FROM agents
+           WHERE role = 'plane' AND node_id = %s AND project_id = %s
+             AND agent_id <> %s AND last_heartbeat IS NOT NULL
+             AND last_heartbeat > %s""",
+        (node_id, project_id, agent_id, threshold),
+    )
+    if clash is not None:
+        raise RoleError(
+            f"project {project_id!r} is already claimed by live plane "
+            f"{clash['agent_id']!r} on node {node_id!r}"
+        )
 
 
 def _upsert_agent(
@@ -61,17 +109,29 @@ def _upsert_agent(
     role: str,
     task_id: str | None,
     node_id: str | None,
+    project_id: str | None = None,
 ) -> dict[str, Any]:
     """Insert or refresh the agents row for this identity. Returns the row."""
+    if project_id is not None:
+        project = engine.fetchone(
+            "SELECT 1 AS ok FROM projects WHERE project_id = %s", (project_id,)
+        )
+        if project is None:
+            raise RoleError(f"unknown project: {project_id!r}")
+    if role == "plane" and project_id is not None and node_id is not None:
+        _check_plane_uniqueness(engine, agent_id, node_id, project_id)
+    now = now_epoch()
     with engine.transaction():
         engine.execute(
-            """INSERT INTO agents (agent_id, pid, harness, role, task_id, node_id, last_heartbeat)
-               VALUES (%s, %s, %s, %s, %s, %s, now())
+            """INSERT INTO agents
+               (agent_id, pid, harness, role, task_id, node_id, project_id,
+                last_heartbeat, registered_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                ON CONFLICT (agent_id) DO UPDATE
                SET pid = EXCLUDED.pid, harness = EXCLUDED.harness, role = EXCLUDED.role,
                    task_id = EXCLUDED.task_id, node_id = EXCLUDED.node_id,
-                   last_heartbeat = now()""",
-            (agent_id, pid, harness, role, task_id, node_id),
+                   project_id = EXCLUDED.project_id, last_heartbeat = EXCLUDED.last_heartbeat""",
+            (agent_id, pid, harness, role, task_id, node_id, project_id, now, now),
         )
     row = engine.fetchone("SELECT * FROM agents WHERE agent_id = %s", (agent_id,))
     assert row is not None  # inserted above, in the same transaction
@@ -86,11 +146,17 @@ def declare_role(
     harness: str | None = None,
     node_id: str | None = None,
     cmdline: str | None = None,
+    project_id: str | None = None,
 ) -> dict[str, Any]:
     """Declare this session's role. Re-declaring a DIFFERENT role is blocked.
 
     Returns the agents row (with last_heartbeat = now). An agent that never
     declares is a plane by default (see require_role).
+
+    A plane declares with project_id to claim the project it manages; a
+    plane without a project_id has claimed nothing and its management tools
+    refuse to act until it does. A worker declares with task_id — the task
+    it will claim; a worker with no declared task_id claims nothing.
     """
     if role not in ROLES:
         raise RoleError(f"unknown role: {role!r} (expected one of {', '.join(ROLES)})")
@@ -102,7 +168,7 @@ def declare_role(
             f"agent {agent_id} already declared as {existing['role']!r}; "
             f"re-declaring a different role ({role!r}) is blocked"
         )
-    return _upsert_agent(engine, agent_id, pid, harness, role, task_id, node_id)
+    return _upsert_agent(engine, agent_id, pid, harness, role, task_id, node_id, project_id)
 
 
 def register_agent(
@@ -114,6 +180,7 @@ def register_agent(
     task_id: str | None = None,
     node_id: str | None = None,
     cmdline: str | None = None,
+    project_id: str | None = None,
 ) -> dict[str, Any]:
     """Register a running agent (spawn, rejoin, or after app restart).
 
@@ -127,7 +194,7 @@ def register_agent(
     if role is not None and role not in ROLES:
         raise RoleError(f"unknown role: {role!r} (expected one of {', '.join(ROLES)})")
     effective_role = role or (existing["role"] if existing is not None else "plane")
-    return _upsert_agent(engine, agent_id, pid, harness, effective_role, task_id, node_id)
+    return _upsert_agent(engine, agent_id, pid, harness, effective_role, task_id, node_id, project_id)
 
 
 def require_role(engine: Engine, agent_id: str | None, *roles: str) -> str:
