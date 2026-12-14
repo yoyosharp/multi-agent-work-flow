@@ -1025,11 +1025,16 @@ def transition(
                 f"no transition-table row {task['status']!r} -> 'CANCEL'"
             )
         with engine.transaction():
-            engine.execute(
+            moved = engine.execute(
                 "UPDATE tasks SET status = 'CANCEL', updated_at = %s "
-                "WHERE task_id = %s",
-                (now_epoch(), task_id),
+                "WHERE task_id = %s AND status IS NOT DISTINCT FROM %s",
+                (now_epoch(), task_id, task["status"]),
             )
+            if moved == 0:
+                raise ValueError(
+                    f"task {task_id!r} moved since this call read it "
+                    f"(expected status {task['status']!r}) — re-read and retry"
+                )
             _release_holding_claims(engine, task_id, task["phase"])
             record_audit(engine, "task", task_id, "transition:cancel",
                          agent_id or "plane")
@@ -1098,11 +1103,19 @@ def transition(
     if not gate["ok"]:
         raise ValueError(f"cannot leave phase {task['phase']!r}: {gate['reason']}")
     with engine.transaction():
-        engine.execute(
+        moved = engine.execute(
             "UPDATE tasks SET phase = %s, status = %s, updated_at = %s "
-            "WHERE task_id = %s",
-            (phase, target_status, now_epoch(), task_id),
+            "WHERE task_id = %s AND phase IS NOT DISTINCT FROM %s "
+            "AND status IS NOT DISTINCT FROM %s",
+            (phase, target_status, now_epoch(), task_id,
+             task["phase"], task["status"]),
         )
+        if moved == 0:
+            raise ValueError(
+                f"task {task_id!r} moved since this call read it "
+                f"(expected phase {task['phase']!r}, status "
+                f"{task['status']!r}) — re-read and retry"
+            )
         _release_holding_claims(engine, task_id, task["phase"])
         record_audit(engine, "task", task_id,
                      f"transition:{task['phase']}->{phase}", agent_id or "plane")

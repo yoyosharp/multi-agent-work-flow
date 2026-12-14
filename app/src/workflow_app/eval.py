@@ -45,7 +45,7 @@ REFUSAL_VERDICTS = {"REJECT", "FAIL"}
 
 _CLEANUP_TABLES = (
     "claims", "notices", "inbox", "qa", "reviews", "worklog",
-    "artifacts", "locks", "decisions", "metrics",
+    "artifacts", "decisions", "metrics",
 )
 
 # A minimal valid close evidence (the shape evidence.verify_close_evidence

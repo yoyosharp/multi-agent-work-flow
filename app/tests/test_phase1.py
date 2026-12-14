@@ -39,7 +39,6 @@ EXPECTED_TABLES = {
     "worklog",
     "artifacts",
     "agents",
-    "locks",
     "decisions",
     "init_receipts",
     "defect_ledger",

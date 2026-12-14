@@ -163,14 +163,6 @@ CREATE TABLE IF NOT EXISTS agents (
 );
 CREATE INDEX IF NOT EXISTS agents_role_idx ON agents (role, last_heartbeat);
 
-CREATE TABLE IF NOT EXISTS locks (
-    lock_id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    task_id varchar REFERENCES tasks (task_id),
-    holder varchar,
-    expires_at timestamp,
-    created_at timestamp NOT NULL DEFAULT now()
-);
-
 CREATE TABLE IF NOT EXISTS decisions (
     decision_id int GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     task_id varchar REFERENCES tasks (task_id),

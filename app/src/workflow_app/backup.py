@@ -52,7 +52,7 @@ SHIPPED_BOOTSTRAP_DIR = APP_DIR / "bootstrap"
 # Row counts are recorded for these tables (the workflow-state tables).
 COUNT_TABLES = (
     "tasks", "claims", "notices", "inbox", "qa", "reviews", "worklog",
-    "artifacts", "agents", "locks", "decisions", "init_receipts",
+    "artifacts", "agents", "decisions", "init_receipts",
     "defect_ledger", "guard_policy", "routing_table", "config", "metrics",
     "audit_trail", "scenarios", "import_receipts",
 )

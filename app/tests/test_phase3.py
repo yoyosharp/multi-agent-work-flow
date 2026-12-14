@@ -73,7 +73,7 @@ def _insert_task(engine, task_id: str, form_id: str = "bugfix", status: str = "P
 
 def _cleanup_task(engine, task_id: str) -> None:
     for table in ("claims", "notices", "inbox", "qa", "reviews", "worklog",
-                  "artifacts", "locks", "decisions", "metrics"):
+                  "artifacts", "decisions", "metrics"):
         engine.execute(f"DELETE FROM {table} WHERE task_id = %s", (task_id,))
     engine.execute("DELETE FROM agents WHERE task_id = %s", (task_id,))
     engine.execute("DELETE FROM tasks WHERE task_id = %s", (task_id,))
@@ -441,6 +441,89 @@ def test_transition_moves_phase_and_derives_status():
     finally:
         _cleanup_task(engine, "test-phase3-trans")
         _cleanup_task(engine, "test-phase3-trans2")
+        engine.close()
+
+
+@requires_db
+def test_transition_refuses_when_task_moved_since_read():
+    """Lost-update guard: a task moved between transition's read and its
+    write must be refused, not silently overwritten. The guard is the
+    expected phase/status condition on the UPDATE plus a rowcount check.
+    The concurrent move is simulated by wrapping engine.execute: when the
+    guarded UPDATE is about to run, a competing UPDATE moves the task
+    first (same connection, inside the transaction)."""
+    engine = connect(load_config().db_dsn)
+    try:
+        # --- Phase-move lost update -------------------------------------
+        _insert_task(engine, "test-phase3-lost-update")
+        _insert_claim(engine, "test-phase3-lost-update", "charter", "test:99991",
+                      status="EXECUTING", tokens=["docs"])
+        engine.execute(
+            """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref)
+               VALUES (%s, 'brief-impl.md', 'charter', 'document', true, '')""",
+            ("test-phase3-lost-update",))
+        engine.execute(
+            """INSERT INTO decisions (task_id, gate, verdict, decided_by, status)
+               VALUES (%s, 'charter-gate', 'proceed', 'human', 'RELEASED')""",
+            ("test-phase3-lost-update",))
+        original_execute = engine.execute
+        raced = {"done": False}
+
+        def _racing_execute(query, params=None):
+            if (not raced["done"] and "UPDATE tasks SET phase" in query
+                    and "IS NOT DISTINCT FROM" in query):
+                raced["done"] = True
+                original_execute(
+                    "UPDATE tasks SET phase = 'fix', status = 'IN_PROGRESS', "
+                    "updated_at = %s WHERE task_id = %s",
+                    (now_epoch(), "test-phase3-lost-update"),
+                )
+            return original_execute(query, params)
+
+        engine.execute = _racing_execute
+        try:
+            with pytest.raises(ValueError, match="moved since this call read it"):
+                transition(engine, "test-phase3-lost-update", "impl")
+        finally:
+            engine.execute = original_execute
+        assert raced["done"], "the race did not trigger — the guard was not exercised"
+        # The failed transition rolled back, so the task is untouched.
+        task = engine.fetchone(
+            "SELECT phase, status FROM tasks WHERE task_id = %s",
+            ("test-phase3-lost-update",))
+        assert task["phase"] == "charter" and task["status"] == "PLANNED"
+
+        # --- CANCEL lost update -----------------------------------------
+        _insert_task(engine, "test-phase3-lost-update-cancel")
+        original_execute = engine.execute
+        raced = {"done": False}
+
+        def _racing_execute_cancel(query, params=None):
+            if (not raced["done"] and "UPDATE tasks SET status = 'CANCEL'" in query
+                    and "IS NOT DISTINCT FROM" in query):
+                raced["done"] = True
+                original_execute(
+                    "UPDATE tasks SET status = 'IN_PROGRESS', updated_at = %s "
+                    "WHERE task_id = %s",
+                    (now_epoch(), "test-phase3-lost-update-cancel"),
+                )
+            return original_execute(query, params)
+
+        engine.execute = _racing_execute_cancel
+        try:
+            with pytest.raises(ValueError, match="moved since this call read it"):
+                transition(engine, "test-phase3-lost-update-cancel",
+                           to_status="CANCEL", evidence="human: drop it")
+        finally:
+            engine.execute = original_execute
+        assert raced["done"], "the race did not trigger — the guard was not exercised"
+        task = engine.fetchone(
+            "SELECT phase, status FROM tasks WHERE task_id = %s",
+            ("test-phase3-lost-update-cancel",))
+        assert task["phase"] == "charter" and task["status"] == "PLANNED"
+    finally:
+        _cleanup_task(engine, "test-phase3-lost-update")
+        _cleanup_task(engine, "test-phase3-lost-update-cancel")
         engine.close()
 
 

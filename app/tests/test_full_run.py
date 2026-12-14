@@ -68,7 +68,7 @@ def _ensure_project(engine) -> None:
 
 def _cleanup_task(engine, task_id: str) -> None:
     for table in ("claims", "notices", "inbox", "qa", "reviews", "worklog",
-                  "artifacts", "locks", "decisions", "metrics"):
+                  "artifacts", "decisions", "metrics"):
         engine.execute(f"DELETE FROM {table} WHERE task_id = %s", (task_id,))
     engine.execute("DELETE FROM agents WHERE task_id = %s", (task_id,))
     engine.execute("DELETE FROM tasks WHERE task_id = %s", (task_id,))
