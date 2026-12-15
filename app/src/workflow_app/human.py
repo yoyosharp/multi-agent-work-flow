@@ -38,8 +38,9 @@ from typing import Any
 from workflow_app.audit import record_audit
 from workflow_app.db import (
     Engine, epoch_to_iso, iso_to_epoch, now_epoch, parse_json,
-    parse_json_fields, serialise_row,
+    parse_json_fields, serialise_row, use_actor,
 )
+from workflow_app.stale import touch_task
 from workflow_app.roles import require_role
 
 # Release states (design §5.4).
@@ -308,6 +309,7 @@ def fill_decision(
     the board's gate form Submit (fill+release in one step, on explicit
     Submit only — no autosave, no inferred release).
     """
+    use_actor(agent_id or "human")
     require_role(engine, agent_id, "plane")
     task = _task_or_raise(engine, task_id)
     _validate_gate_and_verdict(engine, task, gate, verdict)
@@ -328,6 +330,9 @@ def fill_decision(
              json.dumps({"decision_id": row["decision_id"], "gate": gate,
                          "verdict": verdict}), now_epoch()),
         )
+        # A human decision action is a touch (design §5.8): it stamps
+        # last_action_at and resumes a parked task.
+        touch_task(engine, task_id, agent_id or "human")
         record_audit(engine, "decision", str(row["decision_id"]), "decision:fill",
                      agent_id or "human")
         if release:
@@ -349,6 +354,7 @@ def release_decision(
     The decision and its linked inbox entry both become RELEASED, so the
     worker can read and ack it (CONSUMED via ack_decision).
     """
+    use_actor(agent_id or "human")
     require_role(engine, agent_id, "plane")
     decision = engine.fetchone(
         """SELECT decision_id, task_id, gate, verdict, decided_by, status,
@@ -358,6 +364,7 @@ def release_decision(
     if decision is None:
         raise ValueError(f"no such decision: {decision_id}")
     with engine.transaction():
+        touch_task(engine, decision["task_id"], agent_id or "human")
         return _release_row(engine, decision, agent_id)
 
 

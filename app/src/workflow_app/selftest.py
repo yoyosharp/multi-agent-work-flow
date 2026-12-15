@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from workflow_app.config import Config, load_config
-from workflow_app.db import connect, now_epoch, parse_json
+from workflow_app.db import connect, now_epoch, parse_json, use_actor
 from workflow_app.update import apply_migrations
 from workflow_app.seeds import apply_seeds
 
@@ -322,6 +322,7 @@ def record_verification(config: Config, kind: str, result: dict[str, Any]) -> bo
 
 def run_selftest(config: Config | None = None, app_dir: Path | None = None) -> dict[str, Any]:
     """Run the full selftest on a scratch DB. Returns the summary."""
+    use_actor("system")
     from workflow_app.eval import run_eval
 
     config = config or load_config()

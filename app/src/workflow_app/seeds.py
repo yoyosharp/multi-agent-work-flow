@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from workflow_app.db import Engine, now_epoch
+from workflow_app.db import Engine, now_epoch, use_actor
 from workflow_app.forms import validate_form, validate_status_path
 
 DEFAULT_SEEDS_DIR = Path(__file__).resolve().parent.parent.parent / "seeds"
@@ -87,7 +87,7 @@ def seed_config(engine: Engine, seeds_dir: Path) -> int:
     count = 0
     for row in data["config"]:
         engine.execute(
-            """INSERT INTO config (config_key, scope, project_id, config_value, changed_at)
+            """INSERT INTO config (config_key, scope, project_id, config_value, updated_at)
                VALUES (%s, %s, %s, %s, %s)
                ON CONFLICT DO NOTHING""",
             (row["config_key"], row["scope"], row.get("project_id"), json.dumps(row["config_value"]), now_epoch()),
@@ -124,6 +124,7 @@ def apply_seeds(engine: Engine, seeds_dir: Path | None = None) -> dict[str, int]
     transitions are loaded: each form's implied status sequence must be a
     legal path through the transition table.
     """
+    use_actor("system")
     seeds_dir = seeds_dir or DEFAULT_SEEDS_DIR
     counts = {
         "forms": seed_forms(engine, seeds_dir),

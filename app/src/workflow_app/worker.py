@@ -66,7 +66,8 @@ import os
 from typing import Any
 
 from workflow_app.audit import record_audit
-from workflow_app.db import Engine, epoch_to_iso, now_epoch, parse_json, parse_json_fields, serialise_row
+from workflow_app.db import Engine, epoch_to_iso, now_epoch, parse_json, parse_json_fields, serialise_row, use_actor
+from workflow_app.stale import require_not_parked, touch_task
 from workflow_app.evidence import tokens_overlap
 from workflow_app.roles import ROLES, RoleError, require_role
 
@@ -210,8 +211,10 @@ def claim(
     claim — the plane may spawn a replacement for the dead worker. A live
     worker's claim still blocks.
     """
+    use_actor(agent_id or "worker")
     require_role(engine, agent_id, "worker")
     task = _task_or_raise(engine, task_id)
+    require_not_parked(task)
     form = _form(engine, task["form_id"], task["form_version"])
     if phase not in _phase_names(form):
         raise ValueError(
@@ -294,6 +297,7 @@ def claim(
                 (task_id, worker_id, phase, json.dumps(tokens), denied_reason, now_epoch()),
             )
             assert row is not None
+            touch_task(engine, task_id, worker_id or "worker")
             record_audit(engine, "claim", str(row["claim_id"]), "claim:denied",
                          worker_id or "worker")
             return _serialise({
@@ -310,6 +314,7 @@ def claim(
             (task_id, worker_id, phase, json.dumps(tokens), reason, now_epoch()),
         )
         assert row is not None
+        touch_task(engine, task_id, worker_id or "worker")
         record_audit(engine, "claim", str(row["claim_id"]), "claim:granted",
                      worker_id or "worker")
         return _serialise({
@@ -445,8 +450,10 @@ def submit_artifact(
     (DECLARED or EXECUTING) for the task + phase. Re-submitting updates
     the row (the latest content wins).
     """
+    use_actor(agent_id or "worker")
     require_role(engine, agent_id, "worker")
     task = _task_or_raise(engine, task_id)
+    require_not_parked(task)
     form = _form(engine, task["form_id"], task["form_version"])
     by_name = {art.get("name"): art for art in form.get("artifacts") or []}
     art = by_name.get(name)
@@ -525,6 +532,7 @@ def submit_artifact(
                 (existing["artifact_id"],),
             )
         assert row is not None
+        touch_task(engine, task_id, agent_id or "worker")
         record_audit(engine, "artifact", str(row["artifact_id"]),
                      f"submit:{name}", agent_id or "worker")
     return _serialise(row)
@@ -545,16 +553,19 @@ def log_work(
     log before claiming — e.g. while reading the task — so no claim is
     required.
     """
+    use_actor(agent_id or "worker")
     require_role(engine, agent_id, "worker")
-    _task_or_raise(engine, task_id)
+    require_not_parked(_task_or_raise(engine, task_id))
     if not (entry or "").strip():
         raise ValueError("log_work needs a non-empty entry")
-    row = engine.fetchone(
-        """INSERT INTO worklog (task_id, agent_id, entry, created_at)
-           VALUES (%s, %s, %s, %s)
-           RETURNING worklog_id, task_id, agent_id, entry, created_at""",
-        (task_id, agent_id, entry, now_epoch()),
-    )
+    with engine.transaction():
+        row = engine.fetchone(
+            """INSERT INTO worklog (task_id, agent_id, entry, created_at)
+               VALUES (%s, %s, %s, %s)
+               RETURNING worklog_id, task_id, agent_id, entry, created_at""",
+            (task_id, agent_id, entry, now_epoch()),
+        )
+        touch_task(engine, task_id, agent_id or "worker")
     assert row is not None
     return _serialise(row)
 
@@ -574,8 +585,9 @@ def send_inbox(
     ack_decision below. The inbox row is the record itself, so it is not
     also written to the audit trail.
     """
+    use_actor(agent_id or "worker")
     require_role(engine, agent_id, "worker")
-    _task_or_raise(engine, task_id)
+    require_not_parked(_task_or_raise(engine, task_id))
     if recipient_role not in ROLES:
         raise RoleError(
             f"unknown recipient role: {recipient_role!r} "
@@ -585,13 +597,15 @@ def send_inbox(
         raise ValueError("send_inbox needs a message_type")
     if body is not None and not isinstance(body, dict):
         raise ValueError("send_inbox body must be a JSON object")
-    row = engine.fetchone(
-        """INSERT INTO inbox (task_id, sender, recipient_role, message_type, body, status, created_at)
-           VALUES (%s, %s, %s, %s, %s, 'HELD', %s)
-           RETURNING inbox_id, task_id, sender, recipient_role, message_type,
-                     body, status, created_at""",
-        (task_id, agent_id, recipient_role, message_type, json.dumps(body or {}), now_epoch()),
-    )
+    with engine.transaction():
+        row = engine.fetchone(
+            """INSERT INTO inbox (task_id, sender, recipient_role, message_type, body, status, created_at)
+               VALUES (%s, %s, %s, %s, %s, 'HELD', %s)
+               RETURNING inbox_id, task_id, sender, recipient_role, message_type,
+                         body, status, created_at""",
+            (task_id, agent_id, recipient_role, message_type, json.dumps(body or {}), now_epoch()),
+        )
+        touch_task(engine, task_id, agent_id or "worker")
     assert row is not None
     return _serialise({**row, "body": parse_json(row.get("body"))})
 
@@ -605,16 +619,19 @@ def ask_qa(
     worker and no answer tool for the plane. The qa row is the record
     itself, so it is not also written to the audit trail.
     """
+    use_actor(agent_id or "worker")
     require_role(engine, agent_id, "worker")
-    _task_or_raise(engine, task_id)
+    require_not_parked(_task_or_raise(engine, task_id))
     if not (question or "").strip():
         raise ValueError("ask_qa needs a non-empty question")
-    row = engine.fetchone(
-        """INSERT INTO qa (task_id, question, answer, status, created_at)
-           VALUES (%s, %s, NULL, 'OPEN', %s)
-           RETURNING qa_id, task_id, question, answer, status, created_at""",
-        (task_id, question, now_epoch()),
-    )
+    with engine.transaction():
+        row = engine.fetchone(
+            """INSERT INTO qa (task_id, question, answer, status, created_at)
+               VALUES (%s, %s, NULL, 'OPEN', %s)
+               RETURNING qa_id, task_id, question, answer, status, created_at""",
+            (task_id, question, now_epoch()),
+        )
+        touch_task(engine, task_id, agent_id or "worker")
     assert row is not None
     return _serialise(row)
 
@@ -638,6 +655,7 @@ def record_review(
     The plane is notified with a notice (notice_type "review_recorded").
     The task moving on or returning to fix is transition's job.
     """
+    use_actor(agent_id or "worker")
     require_role(engine, agent_id, "worker")
     if verdict not in REVIEW_VERDICTS:
         raise ValueError(
@@ -655,6 +673,7 @@ def record_review(
     )
     if review is None:
         raise ValueError(f"no such review slot: {review_id}")
+    require_not_parked(_task_or_raise(engine, review["task_id"]))
     if review.get("verdict") is not None:
         raise ValueError(
             f"review {review_id} already recorded a verdict "
@@ -673,6 +692,7 @@ def record_review(
                 "review_id": review_id, "verdict": verdict,
             }), now_epoch()),
         )
+        touch_task(engine, review["task_id"], agent_id or "worker")
         record_audit(engine, "review", str(review_id), f"record:{verdict}",
                      agent_id or "worker")
     row = engine.fetchone(
@@ -695,6 +715,7 @@ def heartbeat(engine: Engine, agent_id: str | None = None) -> dict[str, Any]:
     Updates last_heartbeat to now. An unregistered agent must register
     first (register_agent) — a heartbeat without a registration is refused.
     """
+    use_actor(agent_id or "worker")
     if agent_id is None:
         raise ValueError("heartbeat needs an agent_id (register first)")
     agent = engine.fetchone(
@@ -814,6 +835,7 @@ def ack_decision(
     and acks). Acking a HELD entry (not released yet) or a CONSUMED entry
     (already acked) is refused. Only the addressed role may ack.
     """
+    use_actor(agent_id or "worker")
     require_role(engine, agent_id, "worker")
     row = engine.fetchone(
         """SELECT inbox_id, task_id, sender, recipient_role, message_type, body,
@@ -837,6 +859,7 @@ def ack_decision(
         raise ValueError(f"inbox entry {inbox_id} is already CONSUMED")
     if row["status"] != "RELEASED":
         raise ValueError(f"inbox entry {inbox_id} has unknown status {row['status']!r}")
+    require_not_parked(_task_or_raise(engine, row["task_id"]))
     with engine.transaction():
         engine.execute(
             "UPDATE inbox SET status = 'CONSUMED' WHERE inbox_id = %s", (inbox_id,)
@@ -852,6 +875,7 @@ def ack_decision(
                    WHERE decision_id = %s AND status = 'RELEASED'""",
                 (decision_id,),
             )
+        touch_task(engine, row["task_id"], agent_id or "worker")
         record_audit(engine, "inbox", str(inbox_id), "ack:consumed",
                      agent_id or "worker")
     updated = engine.fetchone(

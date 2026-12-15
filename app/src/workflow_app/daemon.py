@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 from workflow_app.config import Config, load_config
-from workflow_app.db import Engine, connect
+from workflow_app.db import Engine, connect, use_actor
 from workflow_app.update import apply_migrations
 
 DEFAULT_MIGRATIONS_DIR = Path(__file__).resolve().parent.parent.parent / "migrations"
@@ -35,11 +35,13 @@ def heartbeat_loop(
     DB poller — one thread, one interval. Jobs run in order each cycle:
     (1) MCP version check, (2) wake checks for Codex-like agents (not
     built — an explicit no-op, kept as the slot the path lands in),
-    (3) consume this node's pending spawn notices. All future periodic
-    work goes into this same loop. Runs until stop_event is set; a DB
-    outage does not kill the loop."""
+    (3) consume this node's pending spawn notices, (4) ON_STALE
+    marking (design §5.8). All future periodic work goes into this same
+    loop. Runs until stop_event is set; a DB outage does not kill the
+    loop."""
     from workflow_app.adapters import consume_spawn_notices
     from workflow_app.mcp_server import check_mcp_version
+    from workflow_app.stale import mark_stale_tasks
 
     while not stop_event.wait(timeout=poll_seconds):
         try:
@@ -53,6 +55,10 @@ def heartbeat_loop(
                 # agents pull via get_notices. No-op by design.
                 # (3) Consume this node's pending spawn notices.
                 consume_spawn_notices(engine, harness, log_dir, node_id)
+                # (4) ON_STALE marking: park idle non-final tasks
+                # (conditional, idempotent across nodes).
+                use_actor("system")
+                mark_stale_tasks(engine)
             finally:
                 engine.close()
         except Exception:  # noqa: BLE001 — the loop must not die on a DB outage
@@ -104,7 +110,8 @@ class Daemon:
 
     def _heartbeat(self) -> None:
         """The single heartbeat loop: MCP version check, wake checks
-        (not built), consume this node's spawn notices (design §2.5)."""
+        (not built), consume this node's spawn notices, ON_STALE
+        marking (design §2.5, §5.8)."""
         node_id_file = Path(self.config.run_dir) / "node_id"
         node_id = (
             node_id_file.read_text(encoding="utf-8").strip()

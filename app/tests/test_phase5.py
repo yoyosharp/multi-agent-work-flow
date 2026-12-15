@@ -374,7 +374,7 @@ def test_board_serves_pages_and_the_submit_releases() -> None:
         assert "Living workers" in get("/")
         detail = get("/tasks/test-phase5-board")
         assert "charter-gate" in detail and "Gate form" in detail
-        assert "Artifacts (related files)" in detail
+        assert "<h2>Artifacts</h2>" in detail  # collapsed list, modal on click (v7.0.4)
         assert "Audit trail" in detail
         assert "test-phase5-board" in get("/decisions") or "No gates" in get("/decisions")
         assert "Control-plane summary" in get("/summary")

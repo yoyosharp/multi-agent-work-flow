@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from workflow_app.db import Engine, now_epoch
+from workflow_app.db import Engine, now_epoch, suppress_audit, use_actor
 
 MIGRATIONS_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -71,10 +71,11 @@ def pending_migrations(engine: Engine, migrations_dir: Path) -> list[tuple[str, 
 
 def apply_migrations(engine: Engine, migrations_dir: Path) -> list[str]:
     """Apply all pending migrations in order. Returns the names applied."""
+    use_actor("system")
     applied: list[str] = []
     for name, up, _down in pending_migrations(engine, migrations_dir):
         sql = up.read_text(encoding="utf-8")
-        with engine.transaction():
+        with engine.transaction(), suppress_audit():
             engine.execute(sql)
             engine.execute(
                 "INSERT INTO schema_migrations (migration, checksum, applied_at) VALUES (%s, %s, %s)",
@@ -92,7 +93,8 @@ def rollback_migration(engine: Engine, migrations_dir: Path, name: str) -> None:
     down = migrations_dir / f"{name}.down.sql"
     if not down.is_file():
         raise FileNotFoundError(f"migration {name} has no down file: {down}")
+    use_actor("system")
     sql = down.read_text(encoding="utf-8")
-    with engine.transaction():
+    with engine.transaction(), suppress_audit():
         engine.execute(sql)
         engine.execute("DELETE FROM schema_migrations WHERE migration = %s", (name,))

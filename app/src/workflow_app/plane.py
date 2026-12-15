@@ -64,7 +64,8 @@ from typing import Any
 from workflow_app import __version__
 from workflow_app.assembly import _effective_config
 from workflow_app.audit import record_audit
-from workflow_app.db import Engine, now_epoch, parse_json, parse_json_fields
+from workflow_app.db import Engine, now_epoch, parse_json, parse_json_fields, use_actor
+from workflow_app.stale import require_not_parked, touch_task
 from workflow_app.evidence import verify_close_evidence
 from workflow_app.human import defer_covered
 from workflow_app.roles import ROLES, RoleError, require_role
@@ -250,6 +251,7 @@ def create_task(
     on the first change via migration). The task id is a date-prefixed slug
     from the goal unless the caller supplies one.
     """
+    use_actor(agent_id or "plane")
     require_role(engine, agent_id, "plane")
     if not goal or not goal.strip():
         raise ValueError("create_task needs a non-empty goal")
@@ -268,9 +270,9 @@ def create_task(
         now = now_epoch()
         engine.execute(
             """INSERT INTO tasks (task_id, project_id, form_id, form_version, status, phase, goal,
-                                  created_at, updated_at)
-               VALUES (%s, %s, %s, %s, 'PLANNED', %s, %s, %s, %s)""",
-            (slug, project_id, form_id, form["form_version"], first_phase, goal, now, now),
+                                  created_at, updated_at, last_action_at)
+               VALUES (%s, %s, %s, %s, 'PLANNED', %s, %s, %s, %s, %s)""",
+            (slug, project_id, form_id, form["form_version"], first_phase, goal, now, now, now),
         )
         record_audit(engine, "task", slug, "create", agent_id or "plane")
     return _task_or_raise(engine, slug)
@@ -287,16 +289,19 @@ def update_task(
     Only the goal is updatable here: status and phase go through transition,
     the form is immutable (a granted task keeps its recorded form/version).
     """
+    use_actor(agent_id or "plane")
     require_role(engine, agent_id, "plane")
     if goal is None:
         raise ValueError("update_task needs something to update (goal)")
     task = _task_or_raise(engine, task_id)
     _check_plane_scope(engine, agent_id, task)
+    require_not_parked(task)
     with engine.transaction():
         engine.execute(
             "UPDATE tasks SET goal = %s, updated_at = %s WHERE task_id = %s",
             (goal, now_epoch(), task_id),
         )
+        touch_task(engine, task_id, agent_id or "plane")
         record_audit(engine, "task", task_id, "update", agent_id or "plane")
     return _task_or_raise(engine, task_id)
 
@@ -321,6 +326,7 @@ def load_config_tool(
     (scope 'project' when a project_id is given, else 'global') and records
     the change in the audit trail. The form registry is NOT served here.
     """
+    use_actor(agent_id or "plane")
     require_role(engine, agent_id, "plane")
     if config_key is not None and config_value is not None:
         if project_id is not None:
@@ -339,13 +345,13 @@ def load_config_tool(
             )
             if existing is None:
                 engine.execute(
-                    """INSERT INTO config (config_key, scope, project_id, config_value, changed_at)
+                    """INSERT INTO config (config_key, scope, project_id, config_value, updated_at)
                        VALUES (%s, %s, %s, %s, %s)""",
                     (config_key, scope, project_id, json.dumps(config_value), now_epoch()),
                 )
             else:
                 engine.execute(
-                    """UPDATE config SET config_value = %s, changed_at = %s
+                    """UPDATE config SET config_value = %s, updated_at = %s
                        WHERE config_id = %s""",
                     (json.dumps(config_value), now_epoch(), existing["config_id"]),
                 )
@@ -442,11 +448,13 @@ def spawn(
     the process. The session itself is recorded when the spawned agent
     registers (register_agent).
     """
+    use_actor(agent_id or "plane")
     require_role(engine, agent_id, "plane")
     if role not in ROLES:
         raise RoleError(f"unknown role: {role!r} (expected one of {', '.join(ROLES)})")
     task = _task_or_raise(engine, task_id)
     _check_plane_scope(engine, agent_id, task)
+    require_not_parked(task)
     form = _latest_form(engine, task["form_id"])
     if _phase_entry(form, phase) is None:
         raise ValueError(
@@ -501,6 +509,7 @@ def spawn(
                VALUES (%s, %s, 'spawn', %s, %s)""",
             (task_id, role, json.dumps(body), now_epoch()),
         )
+        touch_task(engine, task_id, agent_id or "plane")
         record_audit(engine, "task", task_id, f"spawn:{role}:{phase}", agent_id or "plane")
     return {
         "spawned": True,
@@ -798,6 +807,7 @@ def ratify(
     Substantive ratification stays with a fresh reviewer agent; the plane
     records that verdict through record_review (Phase 4).
     """
+    use_actor(agent_id or "plane")
     require_role(engine, agent_id, "plane")
     claim = engine.fetchone(
         """SELECT claim_id, task_id, worker_id, phase, resource_tokens, status, reason
@@ -808,6 +818,7 @@ def ratify(
         raise ValueError(f"no such claim: {claim_id}")
     task = _task_or_raise(engine, claim["task_id"])
     _check_plane_scope(engine, agent_id, task)
+    require_not_parked(task)
     checks: dict[str, Any] = {}
     if claim["status"] not in ("DECLARED", "CHALLENGED"):
         checks["claim_state"] = {
@@ -896,6 +907,7 @@ def ratify(
                 "UPDATE claims SET status = 'DENIED', reason = %s WHERE claim_id = %s",
                 (reason_text, claim_id),
             )
+            touch_task(engine, claim["task_id"], agent_id or "plane")
             record_audit(engine, "claim", str(claim_id), "ratify:denied",
                          agent_id or "plane")
         return {"claim_id": claim_id, "ratified": False, "reason": reason_text,
@@ -904,6 +916,7 @@ def ratify(
         engine.execute(
             "UPDATE claims SET status = 'EXECUTING' WHERE claim_id = %s", (claim_id,)
         )
+        touch_task(engine, claim["task_id"], agent_id or "plane")
         record_audit(engine, "claim", str(claim_id), "ratify:granted",
                      agent_id or "plane")
     return {"claim_id": claim_id, "ratified": True,
@@ -930,9 +943,11 @@ def closecheck(
     CLOSE is not verified — the plane tells the worker what to fix; it
     does not raise.
     """
+    use_actor(agent_id or "plane")
     require_role(engine, agent_id, "plane")
     task = _task_or_raise(engine, task_id)
     _check_plane_scope(engine, agent_id, task)
+    require_not_parked(task)
     form = _recorded_form(engine, task)
     checks: dict[str, Any] = {}
     artifacts = _required_artifacts_for_phase(engine, task_id, form, task["phase"])
@@ -967,6 +982,7 @@ def closecheck(
             engine, task_id, task["phase"],
             evidence if isinstance(evidence, dict) else {"raw": evidence},
         )
+        touch_task(engine, task_id, agent_id or "plane")
         record_audit(
             engine, "task", task_id,
             f"closecheck:{'pass' if passed else 'fail'}", agent_id or "plane",
@@ -998,9 +1014,11 @@ def transition(
     phase is unchanged and the task becomes terminal. No transition is
     allowed from a terminal status (CANCEL / DELIVERED).
     """
+    use_actor(agent_id or "plane")
     require_role(engine, agent_id, "plane")
     task = _task_or_raise(engine, task_id)
     _check_plane_scope(engine, agent_id, task)
+    require_not_parked(task)
     if task["status"] in ("CANCEL", "DELIVERED"):
         raise ValueError(
             f"task {task_id!r} is {task['status']!r} (terminal); no transition"
@@ -1036,6 +1054,7 @@ def transition(
                     f"(expected status {task['status']!r}) — re-read and retry"
                 )
             _release_holding_claims(engine, task_id, task["phase"])
+            touch_task(engine, task_id, agent_id or "plane")
             record_audit(engine, "task", task_id, "transition:cancel",
                          agent_id or "plane")
         return _task_or_raise(engine, task_id)
@@ -1117,6 +1136,7 @@ def transition(
                 f"{task['status']!r}) — re-read and retry"
             )
         _release_holding_claims(engine, task_id, task["phase"])
+        touch_task(engine, task_id, agent_id or "plane")
         record_audit(engine, "task", task_id,
                      f"transition:{task['phase']}->{phase}", agent_id or "plane")
     return _task_or_raise(engine, task_id)
@@ -1142,9 +1162,11 @@ def request_review(
     (Phase 4). Spawning the reviewer process is the harness adapter's job
     (Phase 7); this half reserves the slot and routes the notice.
     """
+    use_actor(agent_id or "plane")
     require_role(engine, agent_id, "plane")
     task = _task_or_raise(engine, task_id)
     _check_plane_scope(engine, agent_id, task)
+    require_not_parked(task)
     form = _latest_form(engine, task["form_id"])
     if _phase_entry(form, phase) is None:
         raise ValueError(
@@ -1167,6 +1189,7 @@ def request_review(
             (task_id, json.dumps({"task_id": task_id, "phase": phase,
                                   "review_id": slot["review_id"]}), now_epoch()),
         )
+        touch_task(engine, task_id, agent_id or "plane")
         record_audit(engine, "task", task_id, f"request_review:{phase}",
                      agent_id or "plane")
     return {"review_id": slot["review_id"], "task_id": task_id, "phase": phase,
@@ -1208,6 +1231,7 @@ def prepare_delivery(
     one decision (fill_decision, Phase 5) binds to the exact list returned
     here; the list is recorded in the audit trail.
     """
+    use_actor(agent_id or "plane")
     require_role(engine, agent_id, "plane")
     task = _task_or_raise(engine, task_id)
     _check_plane_scope(engine, agent_id, task)

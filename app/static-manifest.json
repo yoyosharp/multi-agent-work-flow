@@ -1,5 +1,5 @@
 {
-  "app_version": "7.0.3",
+  "app_version": "7.0.4",
   "files": [
     {
       "src": "hooks/domain-guard.sh",
@@ -23,7 +23,7 @@
       "src": "boot-instruction.md",
       "dest": ".workflow/boot-instruction.md",
       "harness": "both",
-      "sha256": "ca3aa9fd82c1ec59fa8d53e3bfe47b8da5f1d60e3312f40298d154468a3dc710"
+      "sha256": "092a4efbb7899f8ffc83e4a2ca932686e83da2dabb240c220edf3f303557c793"
     }
   ]
 }

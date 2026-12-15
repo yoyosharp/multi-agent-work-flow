@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from workflow_app.bootstrap import BOOT_INSTRUCTION
-from workflow_app.db import Engine, parse_json
+from workflow_app.db import Engine, parse_json, use_actor
 
 # Sandbox policy for spawned workers (a harness mechanic, not a design
 # decision): --approve-for-me routes approval requests through automatic
@@ -360,6 +360,7 @@ def consume_spawn_notices(
     """
     from workflow_app.audit import record_audit
 
+    use_actor("system")
     notices = engine.fetchall(
         """SELECT notice_id, task_id, body FROM notices
            WHERE notice_type = 'spawn' AND is_pending ORDER BY notice_id"""

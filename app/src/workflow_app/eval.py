@@ -30,7 +30,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from workflow_app.db import Engine, now_epoch, parse_json, parse_json_fields
+from workflow_app.db import Engine, now_epoch, parse_json, parse_json_fields, use_actor
 from workflow_app.human import fill_decision, release_decision
 from workflow_app.plane import CLOSE_EVIDENCE_ARTIFACT, transition
 from workflow_app.roles import declare_role
@@ -73,6 +73,7 @@ def load_scenarios(engine: Engine) -> list[dict[str, Any]]:
 
 def seed_scenarios(engine: Engine, seeds_dir: Path) -> int:
     """Load seeds/scenarios.json (idempotent). Returns the rows attempted."""
+    use_actor("system")
     data = json.loads((seeds_dir / "scenarios.json").read_text(encoding="utf-8"))
     count = 0
     for scenario in data["scenarios"]:
@@ -337,6 +338,7 @@ def run_scenario(engine: Engine, scenario: dict[str, Any], plane_agent: str) -> 
 
 def run_eval(engine: Engine) -> dict[str, Any]:
     """Run the whole scenario suite. Returns the summary (and audits it)."""
+    use_actor("system")
     from workflow_app.audit import record_audit
 
     scenarios = load_scenarios(engine)

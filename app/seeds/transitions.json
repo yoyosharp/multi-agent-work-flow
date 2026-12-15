@@ -1,5 +1,5 @@
 {
-  "note": "The transition table: the legal status transitions (Layer 1 Q3, RESOLVED). form_id NULL = the global pipeline order. CANCEL is terminal, reachable from PLANNED / IN_PROGRESS / IN_REVIEW, human-ordered only. DONE -> IN_PROGRESS is the reopen edge (human-ordered, CR recorded); the reopened task re-earns DONE. DELIVERED + CR is NOT a reopen — it becomes a new task.",
+  "note": "The transition table: the legal status transitions (Layer 1 Q3, RESOLVED). form_id NULL = the global pipeline order. CANCEL is terminal, reachable from PLANNED / IN_PROGRESS / IN_REVIEW, human-ordered only. DONE -> IN_PROGRESS is the reopen edge (human-ordered, CR recorded); the reopened task re-earns DONE. DELIVERED + CR is NOT a reopen — it becomes a new task. ON_STALE is the parked override status (v7.0.4): park edges from PLANNED / IN_PROGRESS / IN_REVIEW / DONE (gate 'park' — the heartbeat marker or the human on the board; final statuses never park), resume edges back to the phase-derived status (gate 'human-touch'). Phase is preserved across park/resume.",
   "transitions": [
     {
       "form_id": null,
@@ -56,6 +56,62 @@
       "from_status": "DONE",
       "gate": "human-order",
       "to_status": "IN_PROGRESS"
+    },
+    {
+      "form_id": null,
+      "form_version": null,
+      "from_status": "PLANNED",
+      "gate": "park",
+      "to_status": "ON_STALE"
+    },
+    {
+      "form_id": null,
+      "form_version": null,
+      "from_status": "IN_PROGRESS",
+      "gate": "park",
+      "to_status": "ON_STALE"
+    },
+    {
+      "form_id": null,
+      "form_version": null,
+      "from_status": "IN_REVIEW",
+      "gate": "park",
+      "to_status": "ON_STALE"
+    },
+    {
+      "form_id": null,
+      "form_version": null,
+      "from_status": "DONE",
+      "gate": "park",
+      "to_status": "ON_STALE"
+    },
+    {
+      "form_id": null,
+      "form_version": null,
+      "from_status": "ON_STALE",
+      "gate": "human-touch",
+      "to_status": "PLANNED"
+    },
+    {
+      "form_id": null,
+      "form_version": null,
+      "from_status": "ON_STALE",
+      "gate": "human-touch",
+      "to_status": "IN_PROGRESS"
+    },
+    {
+      "form_id": null,
+      "form_version": null,
+      "from_status": "ON_STALE",
+      "gate": "human-touch",
+      "to_status": "IN_REVIEW"
+    },
+    {
+      "form_id": null,
+      "form_version": null,
+      "from_status": "ON_STALE",
+      "gate": "human-touch",
+      "to_status": "DONE"
     }
   ]
 }

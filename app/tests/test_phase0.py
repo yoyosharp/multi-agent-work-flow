@@ -72,14 +72,17 @@ def test_migrations_apply_and_roll_back() -> None:
         # Idempotent: a second apply changes nothing.
         assert apply_migrations(engine, MIGRATIONS_DIR) == []
         # Rollback removes the migration and the table; re-apply restores it.
+        # 0014/0015 also touch app_meta, so they roll back with 0001 and
+        # re-apply after it (0015 restores the current app_version).
+        rollback_migration(engine, MIGRATIONS_DIR, "0015_app_version")
+        rollback_migration(engine, MIGRATIONS_DIR, "0014_audit_columns")
         rollback_migration(engine, MIGRATIONS_DIR, "0001_init")
         assert "0001_init" not in applied_migrations(engine)
-        assert apply_migrations(engine, MIGRATIONS_DIR) == ["0001_init"]
-        # Re-applying 0001 recreates app_meta with the version hard-coded
-        # in 0001 (7.0.0a0); the current version is set by 0013. Restore
-        # it so the shared dev DB is left at the current version for the
-        # next run (otherwise the app_version assertion above fails next
-        # time, and the DB looks like a pre-7.0.1 DB).
+        assert apply_migrations(engine, MIGRATIONS_DIR) == [
+            "0001_init", "0014_audit_columns", "0015_app_version",
+        ]
+        # Restore the version explicitly so the shared dev DB is left at
+        # the current version for the next run.
         engine.execute(
             "UPDATE app_meta SET meta_value = %s WHERE meta_key = 'app_version'",
             (__version__,),

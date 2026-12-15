@@ -1,4 +1,4 @@
-# v7 workflow application — v7.0.3
+# v7 workflow application — v7.0.4
 
 ## 1. Overview
 
@@ -6,7 +6,7 @@ Application-driven orchestration. The plane stays the orchestrator; this app
 holds the state, the tools, and the DB, and provides deterministic tools via
 MCP/CLI that the plane calls. The plane decides; the tool executes and reports.
 
-- Version: **v7.0.3**
+- Version: **v7.0.4**
 - Design: `~/workspace/v7-design.md` (and the live record
   `~/workspace/workflow-app-adaptation-draft.md`)
 - Build plan: `~/workspace/v7-build-plan.md` (10 phases, 0–9)

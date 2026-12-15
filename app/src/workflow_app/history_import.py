@@ -141,7 +141,7 @@ from typing import Any
 
 from workflow_app.audit import record_audit
 from workflow_app.backup import read_manifest
-from workflow_app.db import Engine, iso_to_epoch, now_epoch, parse_json_fields
+from workflow_app.db import Engine, iso_to_epoch, now_epoch, parse_json_fields, use_actor
 
 STATUSES = {"PLANNED", "IN_PROGRESS", "IN_REVIEW", "DONE", "DELIVERED", "CANCEL"}
 TERMINAL_STATUSES = {"DONE", "DELIVERED", "CANCEL"}
@@ -1022,6 +1022,7 @@ def import_history(engine: Engine, history_dir: Path, project_id: str,
     one transaction: all rows or none, with the receipt and one audit row
     in the same transaction. Returns the report dict.
     """
+    use_actor("system")
     history_dir = Path(history_dir)
     backup_dir = Path(backup_dir)
     manifest = read_manifest(backup_dir)
@@ -1296,10 +1297,12 @@ def import_history(engine: Engine, history_dir: Path, project_id: str,
         for task in tasks:
             engine.execute(
                 """INSERT INTO tasks
-                   (task_id, project_id, form_id, form_version, status, phase, goal, created_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                   (task_id, project_id, form_id, form_version, status, phase, goal,
+                    created_at, last_action_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 (task["task_id"], task["project_id"], task["form_id"], task["form_version"],
-                 task["status"], task["phase"], task["goal"], task["created_at"]),
+                 task["status"], task["phase"], task["goal"], task["created_at"],
+                 task["created_at"]),
             )
             for claim in task["claims"]:
                 engine.execute(

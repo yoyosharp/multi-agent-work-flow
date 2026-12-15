@@ -32,7 +32,7 @@ import uuid
 from typing import Any
 
 from workflow_app.config import STALE_AFTER
-from workflow_app.db import Engine, now_epoch
+from workflow_app.db import Engine, now_epoch, use_actor
 
 ROLES = ("plane", "worker", "helper", "scoper")
 
@@ -162,6 +162,7 @@ def declare_role(
         raise RoleError(f"unknown role: {role!r} (expected one of {', '.join(ROLES)})")
     _check_node(engine, node_id)
     agent_id = compose_agent_id(pid, harness, cmdline)
+    use_actor(agent_id)
     existing = engine.fetchone("SELECT role FROM agents WHERE agent_id = %s", (agent_id,))
     if existing is not None and existing["role"] != role:
         raise RoleError(
@@ -190,6 +191,7 @@ def register_agent(
     """
     _check_node(engine, node_id)
     agent_id = agent_id or compose_agent_id(pid, harness, cmdline)
+    use_actor(agent_id)
     existing = engine.fetchone("SELECT role FROM agents WHERE agent_id = %s", (agent_id,))
     if role is not None and role not in ROLES:
         raise RoleError(f"unknown role: {role!r} (expected one of {', '.join(ROLES)})")

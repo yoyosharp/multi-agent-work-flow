@@ -61,7 +61,10 @@ BOOT_INSTRUCTION = (
     "'workflow') and load your role instructions from it (resource "
     "workflow://instructions/<role>). Then call declare_role, and work "
     "through the MCP tools. If the connect fails: do nothing on cached "
-    "state, start the plane-side watcher, tell the human."
+    "state, start the plane-side watcher, tell the human. ON_STALE tasks "
+    "are parked: on boot do not verify their detail; report them from "
+    "the task list only (status, idle time, pending gate if any) until "
+    "the human touches them again."
 )
 
 from workflow_app.static_manifest import BOOTSTRAP_DIR, apply_static_files
@@ -488,3 +491,71 @@ def repair_static_files(harness: str, project_dir: str, mcp_command: str = "work
         merge_codex_features(project / ".codex" / "config.toml")
         merge_codex_hooks(project / ".codex" / "hooks.json", str(hooks_dir))
     return report
+
+
+# ---------------------------------------------------------------------------
+# Detection for the board (v7.0.4, design §5.5): guard/hook install status
+# per project, and harness detection + MCP register status per node.
+# ---------------------------------------------------------------------------
+
+def guard_hook_installed(harness: str, project_dir: str) -> bool:
+    """True only when the full harness install set is present in the repo:
+    the hook scripts, the merged hook entries, the boot instruction, and
+    the installed static manifest. Anything less is not installed."""
+    project = Path(project_dir)
+    if harness not in HARNESSES or not project.is_dir():
+        return False
+    try:
+        scripts = installed_locations(harness, project_dir)
+    except ValueError:
+        return False
+    if not all(path.is_file() for path in scripts.values()):
+        return False
+    if _merged_entries_present(harness, project):
+        return False
+    if harness == "codex":
+        # The [features] hooks flag enables the Codex hook runtime.
+        try:
+            features = _parse_toml(project / ".codex" / "config.toml").get("features") or {}
+        except ValueError:
+            return False
+        if not features.get("hooks"):
+            return False
+    return (
+        (project / ".workflow" / "boot-instruction.md").is_file()
+        and (project / ".workflow" / "static-manifest.json").is_file()
+    )
+
+
+def harness_detected(harness: str) -> bool:
+    """A harness is detected on this node when its binary is on PATH or
+    its global config is present (Claude ~/.claude.json, Codex
+    ~/.codex/config.toml)."""
+    import shutil
+
+    if harness not in HARNESSES:
+        raise ValueError(f"no bootstrap layout for harness {harness!r} (known: claude, codex)")
+    if shutil.which(harness):
+        return True
+    return _global_config_path(harness).is_file()
+
+
+def mcp_registration_entry(harness: str) -> Any | None:
+    """The registered workflow MCP entry for the harness (Claude
+    mcpServers.workflow in ~/.claude.json, Codex mcp_servers.workflow in
+    ~/.codex/config.toml), or None when not registered."""
+    if harness == "claude":
+        try:
+            data = json.loads(_global_config_path("claude").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if isinstance(data, dict):
+            return (data.get("mcpServers") or {}).get("workflow")
+        return None
+    if harness == "codex":
+        try:
+            data = _parse_toml(_global_config_path("codex"))
+        except ValueError:
+            return None
+        return (data.get("mcp_servers") or {}).get("workflow")
+    raise ValueError(f"no bootstrap layout for harness {harness!r} (known: claude, codex)")

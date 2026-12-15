@@ -22,7 +22,7 @@ from pathlib import Path
 from workflow_app import __version__
 from workflow_app.config import load_config
 from workflow_app.daemon import Daemon, shutdown_daemon
-from workflow_app.db import connect
+from workflow_app.db import connect, use_actor
 from workflow_app.mcp_server import serve_http, serve_stdio
 from workflow_app.update import apply_migrations
 from workflow_app.seeds import apply_seeds
@@ -111,7 +111,7 @@ def _seed_project_config(engine, project_id: str) -> None:
     from workflow_app.db import now_epoch
 
     engine.execute(
-        """INSERT INTO config (config_key, scope, project_id, config_value, changed_at)
+        """INSERT INTO config (config_key, scope, project_id, config_value, updated_at)
            SELECT config_key, 'project', %s, config_value, %s
            FROM config WHERE scope = 'global'
            ON CONFLICT DO NOTHING""",
@@ -909,6 +909,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    use_actor("system")
     parser = build_parser()
     args = parser.parse_args(argv)
     handler = {
