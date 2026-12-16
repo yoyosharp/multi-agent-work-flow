@@ -182,10 +182,21 @@ def _parse_pytest_tail(output: str) -> dict[str, Any]:
 
 
 def _run_pytest(app_dir: Path, scratch_dsn: str) -> dict[str, Any]:
-    """The full pytest suite, on the scratch DB, in a subprocess."""
+    """The full pytest suite, on the scratch DB, in a subprocess.
+
+    Env isolation (v7.0.4 fix): the db_url / db_username / db_password
+    parts are the primary DSN form and would override the scratch
+    WORKFLOW_DB_DSN, and a real .env in the app folder would re-supply
+    them — so the parts are popped from the subprocess env and
+    WORKFLOW_DOTENV_PATH points at an absent file. Without this, the
+    suite's destructive schema fixtures run against the real DB on any
+    machine with a real .env."""
     import os
 
     env = dict(os.environ)
+    for key in ("db_url", "db_username", "db_password"):
+        env.pop(key, None)
+    env["WORKFLOW_DOTENV_PATH"] = "/nonexistent/workflow-selftest.env"
     env["WORKFLOW_DB_DSN"] = scratch_dsn
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", str(app_dir / "tests"), "-q"],

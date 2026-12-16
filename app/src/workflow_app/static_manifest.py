@@ -8,24 +8,32 @@ installed manifest and the current manifest, computes the diff
 (add/delete/modify/rename), and applies it to the project dir.
 
 The manifest covers the standalone static files ``init`` installs into a
-project: the hook scripts and the static skill (the minimal boot
-instruction). The merged configs (the hook settings in
+project: the hook scripts, the static skill (the minimal boot
+instruction), and the declare-set command files (.claude/commands/ —
+/control-plane, /worker, /grill, /helper; Claude only, Codex has no
+project-scoped command mechanism). The merged configs (the hook settings in
 ``.claude/settings.json`` / ``.codex/hooks.json``) are not standalone files
 — the merge functions in ``bootstrap.py`` handle them, and the drift check
 verifies them. The MCP registration is global, not a static file, so it is
 not in the manifest.
 
-The hook scripts carry ``{{MCP_COMMAND}}`` / ``{{HOOKS_DIR}}`` placeholders
+The hook scripts carry ``{{APP_COMMAND}}`` / ``{{HOOKS_DIR}}`` placeholders
 that are substituted on install (the same substitution the drift check
-uses). The manifest's ``sha256`` is of the shipped file (placeholders
-intact); the diff compares the installed file against the shipped file
-after substitution, so a substituted install is not reported as drifted.
+uses). ``{{APP_COMMAND}}`` is the absolute path of the running app binary,
+so the hooks never depend on PATH (v7.0.4 fix: a malformed PATH once made
+the fail-closed guard deny every tool call). The manifest's ``sha256`` is
+of the shipped file (placeholders intact); the diff compares the installed
+file against the shipped file after substitution, so a substituted install
+is not reported as drifted.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -43,13 +51,34 @@ SHIPPED_MANIFEST_PATH = BOOTSTRAP_DIR.parent / "static-manifest.json"
 INSTALLED_MANIFEST_NAME = ".workflow/static-manifest.json"
 
 # The static files, as (src relative to the bootstrap tree, dest relative
-# to the project dir, harness). "both" means every harness gets it.
+# to the project dir, harness). "both" means every harness gets it. The
+# declare-set commands are Claude-only: Codex custom prompts are global
+# (~/.codex/prompts), and a global install is refused by design — Codex
+# sessions boot from the boot instruction instead.
 STATIC_FILES: tuple[tuple[str, str, str], ...] = (
     ("hooks/domain-guard.sh", ".claude/hooks/domain-guard.sh", "claude"),
     ("hooks/wake-gate.sh", ".claude/hooks/wake-gate.sh", "claude"),
     ("hooks/domain-guard-codex.sh", ".codex/hooks/domain-guard.sh", "codex"),
     ("boot-instruction.md", ".workflow/boot-instruction.md", "both"),
+    ("commands/control-plane.md", ".claude/commands/control-plane.md", "claude"),
+    ("commands/worker.md", ".claude/commands/worker.md", "claude"),
+    ("commands/grill.md", ".claude/commands/grill.md", "claude"),
+    ("commands/helper.md", ".claude/commands/helper.md", "claude"),
 )
+
+
+def app_binary_path() -> str:
+    """The absolute path of the running app binary (the workflow-app entry
+    point next to the interpreter). MCP registration and the installed
+    hooks record this path so neither depends on PATH. Falls back to a
+    PATH lookup, then the bare name, when the sibling binary is absent
+    (e.g. running from a source tree without an install)."""
+    name = "workflow-app.exe" if os.name == "nt" else "workflow-app"
+    sibling = Path(sys.executable).parent / name
+    if sibling.is_file():
+        return str(sibling.resolve())
+    found = shutil.which("workflow-app")
+    return str(Path(found).resolve()) if found else "workflow-app"
 
 
 def _sha256(data: bytes) -> str:
@@ -57,7 +86,11 @@ def _sha256(data: bytes) -> str:
 
 
 def _substitute(text: str, mcp_command: str, hooks_dir: Path) -> str:
-    return text.replace("{{MCP_COMMAND}}", mcp_command).replace("{{HOOKS_DIR}}", str(hooks_dir))
+    return (
+        text.replace("{{APP_COMMAND}}", mcp_command)
+        .replace("{{MCP_COMMAND}}", mcp_command)
+        .replace("{{HOOKS_DIR}}", str(hooks_dir))
+    )
 
 
 def build_shipped_manifest() -> dict[str, Any]:
@@ -130,7 +163,7 @@ def _expected_hash(entry: dict[str, str], harness: str, project_dir: str | Path,
 
 def compute_diff(installed: dict[str, Any] | None, shipped: dict[str, Any],
                  harness: str, project_dir: str | Path,
-                 mcp_command: str = "workflow-app") -> dict[str, Any]:
+                 mcp_command: str | None = None) -> dict[str, Any]:
     """Diff the installed manifest against the shipped manifest for one
     harness. Returns {added, deleted, modified, renamed, ok}, each a list
     of dest paths (renamed is a list of [old, new] pairs).
@@ -140,6 +173,7 @@ def compute_diff(installed: dict[str, Any] | None, shipped: dict[str, Any],
     When there is no installed manifest, everything shipped is "added"
     and nothing is deleted (the safe fallback: the replace installs the
     current files and never deletes a file it cannot attribute)."""
+    mcp_command = mcp_command or app_binary_path()
     shipped_by_dest: dict[str, dict[str, str]] = {}
     for entry in shipped["files"]:
         if entry["harness"] in (harness, "both"):
@@ -204,7 +238,7 @@ def _installed_entry(dest: str, harness: str, project_dir: str | Path) -> dict[s
 
 
 def apply_static_files(project_dir: str | Path, harness: str,
-                       mcp_command: str = "workflow-app") -> dict[str, Any]:
+                       mcp_command: str | None = None) -> dict[str, Any]:
     """The replace mechanism: read the installed manifest and the shipped
     manifest, compute the diff, and apply it to the project dir (add,
     delete, modify, rename). Writes the new installed manifest. Returns
@@ -218,6 +252,7 @@ def apply_static_files(project_dir: str | Path, harness: str,
     project = Path(project_dir)
     if not project.is_dir():
         raise ValueError(f"project directory {str(project)!r} does not exist")
+    mcp_command = mcp_command or app_binary_path()
     shipped = load_shipped_manifest()
     installed = read_installed_manifest(project)
     diff = compute_diff(installed, shipped, harness, project, mcp_command)

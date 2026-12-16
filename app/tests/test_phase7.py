@@ -118,7 +118,8 @@ def test_guard_policy_seed_matches_migration() -> None:
         seed = json.loads((APP_DIR / "seeds" / "guard_policy.json").read_text(encoding="utf-8"))
         assert rule == seed["guard_policy"][0]["rule"]
         assert sorted(rule.keys()) == [
-            "destructive", "helper_files", "kill_gate", "scratch", "secrets", "write_domains",
+            "destructive", "helper_files", "helper_workflow_paths", "kill_gate",
+            "scratch", "secrets", "write_domains",
         ]
     finally:
         engine.close()
@@ -216,7 +217,7 @@ def test_guard_rule3_write_domains(tmp_path: Path) -> None:
         v = guard_check(engine, "Edit", path=os.path.join(root, "intake.md"),
                         cwd=root, project_root=root, role="scoper")
         assert not v["allowed"] and v["rule"] == "rule-3", v
-        # The helper keeps the v6 allowlist; project code is denied.
+        # The helper denylist: workflow files allowed, project code denied.
         v = guard_check(engine, "Edit", path=os.path.join(root, "docs", "workflow", "x.md"),
                         cwd=root, project_root=root, role="helper")
         assert v["allowed"], v
@@ -303,9 +304,12 @@ def test_guard_role_derivation() -> None:
                      pid=12345, harness="codex", cmdline="codex exec")
         role, slug = resolve_role(engine, 12345, "codex")
         assert role == "worker" and slug == task_id, (role, slug)
-        # Env vars.
+        # Env vars (worker honored; helper is human-declarable only, so
+        # env WORKFLOW_ROLE=helper is NOT honored — plane default).
+        role, slug = resolve_role(engine, None, None, env_role="worker", env_slug=task_id)
+        assert role == "worker" and slug == task_id, (role, slug)
         role, slug = resolve_role(engine, None, None, env_role="helper", env_slug="")
-        assert role == "helper" and slug == "", (role, slug)
+        assert role == "plane" and slug == "", (role, slug)
         # No pid, no env, no worktree: the plane default.
         role, slug = resolve_role(engine, None, None, cwd="/tmp")
         assert role == "plane", (role, slug)
@@ -613,7 +617,8 @@ def test_bootstrap_install_and_drift(tmp_path: Path, monkeypatch) -> None:
         mcp_note = register_mcp_global(harness)
         if harness == "claude":
             mcp = json.loads((home / ".claude.json").read_text(encoding="utf-8"))
-            assert mcp["mcpServers"]["workflow"]["command"] == "workflow-app"
+            # Absolute binary path, never the bare name (no PATH dependence).
+            assert mcp["mcpServers"]["workflow"]["command"] == str(VENV_BIN.resolve())
         else:
             config = (home / ".codex" / "config.toml").read_text(encoding="utf-8")
             assert "[mcp_servers.workflow]" in config

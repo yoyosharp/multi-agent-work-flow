@@ -23,13 +23,22 @@
 #      through.
 #   3. If the app / DB is unreachable, let the wakeup through (the agent
 #      wakes and checks health / starts the watcher, instead of trusting a
-#      stale answer). If workflow-app or python3 is missing, let it through
-#      too — blocking a wake the agent cannot judge would hide the outage.
+#      stale answer). If the app binary or python3 is missing, let it
+#      through too — blocking a wake the agent cannot judge would hide
+#      the outage. The app binary path is recorded at install time
+#      ({{APP_COMMAND}} substituted with the absolute path); PATH lookup
+#      is only a fallback.
 set -u
 
 INPUT=$(cat)
 command -v python3 >/dev/null 2>&1 || exit 0
-command -v workflow-app >/dev/null 2>&1 || exit 0
+APP_COMMAND="{{APP_COMMAND}}"
+if [ ! -x "$APP_COMMAND" ]; then
+  APP_COMMAND=$(command -v workflow-app || true)
+fi
+if [ -z "$APP_COMMAND" ] || [ ! -x "$APP_COMMAND" ]; then
+  exit 0
+fi
 
 SOURCE=$(printf '%s' "$INPUT" | python3 -c '
 import sys, json
@@ -87,4 +96,4 @@ fi
 ARGS=()
 [ -n "$AGENT_PID" ] && ARGS+=(--pid "$AGENT_PID")
 [ -n "$HARNESS" ] && ARGS+=(--harness "$HARNESS")
-exec workflow-app wake-check "${ARGS[@]}" --cwd "$CWD"
+exec "$APP_COMMAND" wake-check "${ARGS[@]}" --cwd "$CWD"

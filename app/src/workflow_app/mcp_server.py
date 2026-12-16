@@ -367,10 +367,11 @@ def build_server(config: Config | None = None) -> MCPServer:
         node_id: str | None = None,
         cmdline: str | None = None,
         project_id: str | None = None,
+        cwd: str | None = None,
     ) -> dict[str, Any]:
-        """Declare this session's role. Re-declaring a DIFFERENT role is blocked. A plane declares with project_id to claim the project it manages; a worker declares with task_id — the task it will claim."""
+        """Declare this session's role. Re-declaring a DIFFERENT role is blocked. A plane declares with project_id to claim the project it manages (or cwd, resolved to the project via the registered repo locations); a worker declares with task_id — the task it will claim. Helper cannot be declared: it is human-declarable only (the human binds the session pid from the board or CLI)."""
         with _engine(cfg) as engine:
-            row = _declare_role(engine, role, task_id, pid, harness, node_id, cmdline, project_id)
+            row = _declare_role(engine, role, task_id, pid, harness, node_id, cmdline, project_id, cwd)
         return _serialise_agent(row)
 
     @server.tool()

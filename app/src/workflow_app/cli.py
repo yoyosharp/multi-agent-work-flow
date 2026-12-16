@@ -834,6 +834,53 @@ def cmd_restore(args: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_bind_helper(args: argparse.Namespace) -> int:
+    """Bind a live session pid as helper (human action). Helper is
+    human-declarable only: agents cannot declare it; the human grants it
+    by binding the pid here or on the board. The binding records the
+    process start time, so pid reuse does not inherit the grant."""
+    from workflow_app.roles import RoleError, bind_helper
+
+    config = load_config()
+    engine = connect(config.db_dsn)
+    try:
+        try:
+            row = bind_helper(
+                engine, args.pid, args.harness, args.project_id,
+                node_id=_read_node_id(config),
+            )
+        except RoleError as exc:
+            print(f"bind-helper: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps({
+            "bound": row["agent_id"], "pid": row["pid"],
+            "harness": row["harness"], "project_id": row["project_id"],
+            "bound_by": row["bound_by"],
+        }, indent=2))
+        return 0
+    finally:
+        engine.close()
+
+
+def cmd_unbind_helper(args: argparse.Namespace) -> int:
+    """Revoke the helper binding for a pid (human action). The session
+    falls back to the plane default."""
+    from workflow_app.roles import unbind_helper
+
+    config = load_config()
+    engine = connect(config.db_dsn)
+    try:
+        result = unbind_helper(engine, args.pid, args.harness)
+        print(json.dumps(result, indent=2))
+        if not result["unbound"]:
+            print(f"unbind-helper: no helper binding for pid {args.pid}",
+                  file=sys.stderr)
+            return 1
+        return 0
+    finally:
+        engine.close()
+
+
 def cmd_version(_args: argparse.Namespace) -> int:
     print(f"workflow-app {__version__}")
     return 0
@@ -903,6 +950,15 @@ def build_parser() -> argparse.ArgumentParser:
     rs_p.add_argument("--confirm", action="store_true", help="required: restore replaces the database")
     mcp_p = sub.add_parser("mcp", help="serve the MCP server (stdio, or streamable-http)")
     mcp_p.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
+    bh_p = sub.add_parser("bind-helper", help="bind a live session pid as helper (human only — agents cannot declare helper)")
+    bh_p.add_argument("--pid", type=int, required=True, help="the agent session pid to bind")
+    bh_p.add_argument("--harness", required=True, choices=["claude", "codex"],
+                      help="which harness the session runs")
+    bh_p.add_argument("--project-id", required=True, help="project the helper works on")
+    uh_p = sub.add_parser("unbind-helper", help="revoke the helper binding for a pid (human only)")
+    uh_p.add_argument("--pid", type=int, required=True, help="the bound session pid")
+    uh_p.add_argument("--harness", default=None, choices=["claude", "codex"],
+                      help="harness (default: any)")
     sub.add_parser("board", help="serve the board only (standalone, for testing the UI)")
     sub.add_parser("version", help="print the version")
     return parser
@@ -931,6 +987,8 @@ def main(argv: list[str] | None = None) -> int:
         "backup": cmd_backup,
         "import-history": cmd_import_history,
         "restore": cmd_restore,
+        "bind-helper": cmd_bind_helper,
+        "unbind-helper": cmd_unbind_helper,
         "version": cmd_version,
     }[args.command]
     return handler(args)

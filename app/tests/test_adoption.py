@@ -126,7 +126,8 @@ def _dsn_test_env(tmp_path: Path, monkeypatch, text: str) -> Path:
     are cleared from the environment first, so nothing leaks in."""
     dotenv = tmp_path / ".env"
     dotenv.write_text(text, encoding="utf-8")
-    for key in ("db_url", "db_username", "db_password", "WORKFLOW_DB_DSN"):
+    for key in ("db_url", "db_username", "db_password", "WORKFLOW_DB_DSN",
+                "WORKFLOW_DOTENV_PATH"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(config_mod, "DOTENV_PATH", dotenv)
     return dotenv
@@ -493,8 +494,9 @@ def test_board_settings_mcp_install_global(tmp_path: Path, monkeypatch) -> None:
         # Claude: global registration only — nothing under the project dir.
         status, body = _board_post("/settings/mcp-install", {"harness": "claude"})
         assert status == 200, body
+        # Absolute binary path, never the bare name (no PATH dependence).
         assert json.loads((home / ".claude.json").read_text(encoding="utf-8"))[
-            "mcpServers"]["workflow"]["command"] == "workflow-app"
+            "mcpServers"]["workflow"]["command"] == str(VENV_BIN.resolve())
         assert not (repo / ".claude").exists()
         assert not (repo / ".mcp.json").exists()
         assert not (home / ".claude").exists()

@@ -218,7 +218,7 @@ def test_config_global_key_is_unique() -> None:
 
 @requires_db
 def test_migrations_roll_forward_and_back() -> None:
-    # Last: it rolls the whole chain back (0015, 0014, 0013, 0012, 0011, 0010, 0009, 0008, 0007, 0006, 0005,
+    # Last: it rolls the whole chain back (0016, 0015, 0014, 0013, 0012, 0011, 0010, 0009, 0008, 0007, 0006, 0005,
     # 0004, 0003, 0002), drops the tables, then re-applies, leaving the DB
     # usable. (Was test_migration_0002_rolls_forward_and_back, when 0002 was
     # the only migration after the scaffold. Rolling back 0002 alone would
@@ -239,6 +239,8 @@ def test_migrations_roll_forward_and_back() -> None:
         assert "0013_app_version" in applied_migrations(engine)
         assert "0014_audit_columns" in applied_migrations(engine)
         assert "0015_app_version" in applied_migrations(engine)
+        assert "0016_helper_binding" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0016_helper_binding")
         rollback_migration(engine, MIGRATIONS_DIR, "0015_app_version")
         rollback_migration(engine, MIGRATIONS_DIR, "0014_audit_columns")
         rollback_migration(engine, MIGRATIONS_DIR, "0013_app_version")
@@ -260,7 +262,7 @@ def test_migrations_roll_forward_and_back() -> None:
             "0005_watcher_template", "0006_status_cancel", "0007_guard_policy",
             "0008_scenarios", "0009_import_receipts", "0010_project_version",
             "0011_app_version", "0012_topology", "0013_app_version",
-            "0014_audit_columns", "0015_app_version",
+            "0014_audit_columns", "0015_app_version", "0016_helper_binding",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)

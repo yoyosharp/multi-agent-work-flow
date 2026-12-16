@@ -954,10 +954,73 @@ def _hooks_panel(engine: Engine, node_id: str | None = None) -> str:
     )
 
 
+def _helper_panel(engine: Engine, node_id: str | None = None) -> str:
+    """Helper binding (human only): helper is human-declarable only — an
+    agent cannot declare itself helper. The human binds a live session
+    pid here (or via `workflow-app bind-helper`); the binding records the
+    process start time, so pid reuse does not inherit the grant, and it
+    is exempt from heartbeat freshness. Unbind revokes it; the session
+    falls back to the plane default."""
+    from workflow_app.roles import list_helper_bindings
+
+    bindings = list_helper_bindings(engine)
+    if bindings:
+        rows = []
+        for row in bindings:
+            rows.append(
+                f"<tr><td>{_escape(row.get('pid'))}</td>"
+                f"<td>{_escape(row.get('harness') or '')}</td>"
+                f"<td>{_escape(row.get('project_id') or '')}</td>"
+                f"<td>{_escape(row.get('bound_by') or '—')}</td>"
+                f"<td>{'live' if row.get('live') else 'dead'}</td>"
+                "<td><form method=\"post\" action=\"/helper/unbind\">"
+                f"<input type=\"hidden\" name=\"pid\" value=\"{_escape(row.get('pid'))}\">"
+                f"<input type=\"hidden\" name=\"harness\" value=\"{_escape(row.get('harness') or '')}\">"
+                "<input type=\"submit\" value=\"Unbind\"></form></td></tr>"
+            )
+        table = (
+            "<table><tr><th>Pid</th><th>Harness</th><th>Project</th>"
+            "<th>Bound by</th><th>Process</th><th></th></tr>"
+            + "".join(rows) + "</table>"
+        )
+    else:
+        table = "<p>No helper bindings.</p>"
+    projects = engine.fetchall(
+        "SELECT project_id, name FROM projects ORDER BY project_id", ()
+    )
+    options = "".join(
+        f"<option value=\"{_escape(row['project_id'])}\">{_escape(row['project_id'])} — "
+        f"{_escape(row.get('name') or '')}</option>"
+        for row in projects
+    )
+    return (
+        '<div class="panel panel-project">'
+        '<p><span class="scope-chip scope-chip-project">Human only</span></p>'
+        "<h2>Helper binding</h2>"
+        "<p>Helper is human-declarable only: an agent cannot declare "
+        "itself helper. Bind a live session pid here and the domain guard "
+        "governs that session as helper (workflow files allowed, project "
+        "files denied) until you unbind it. The binding names the process "
+        "itself, so a reused pid does not inherit it.</p>"
+        + table +
+        "<form method=\"post\" action=\"/helper/bind\">"
+        "Session pid <input type=\"text\" name=\"pid\"> "
+        "Harness <select name=\"harness\"><option value=\"claude\">Claude Code</option>"
+        "<option value=\"codex\">Codex</option></select> "
+        "Project <select name=\"project_id\">" + options + "</select> "
+        "<input type=\"submit\" value=\"Bind as helper\"></form>"
+        "<p class=\"supporting\">CLI form: <code>workflow-app bind-helper "
+        "--pid &lt;pid&gt; --harness &lt;harness&gt; --project-id "
+        "&lt;project-id&gt;</code>; revoke with <code>unbind-helper</code>.</p>"
+        "</div>"
+    )
+
+
 def _projects_html(engine: Engine, node_id: str | None = None, tab: str = "register") -> str:
-    """The Projects menu, two tabs: Register project (a board form
-    calling the same init logic the CLI uses) and Install guard/hook
-    (the project-scoped hooks-install form)."""
+    """The Projects menu, three tabs: Register project (a board form
+    calling the same init logic the CLI uses), Install guard/hook
+    (the project-scoped hooks-install form), and Helper binding
+    (human-only pid binding)."""
     def _tab(href: str, label: str, key: str) -> str:
         cls = ' class="active"' if key == tab else ""
         return f'<a href="{href}"{cls}>{label}</a>'
@@ -965,10 +1028,13 @@ def _projects_html(engine: Engine, node_id: str | None = None, tab: str = "regis
         '<nav class="tabs">'
         + _tab("/projects?tab=register", "Register project", "register")
         + _tab("/projects?tab=hooks", "Install guard/hook", "hooks")
+        + _tab("/projects?tab=helper", "Helper binding", "helper")
         + "</nav>"
     )
     if tab == "hooks":
         return tabs + _hooks_panel(engine, node_id)
+    if tab == "helper":
+        return tabs + _helper_panel(engine, node_id)
     node_note = (
         f"<p>This node: <code>{_escape(node_id)}</code></p>" if node_id
         else "<p class=\"warning\"><strong>This node is not registered</strong> — "
@@ -1170,7 +1236,7 @@ class BoardHandler(BaseHTTPRequestHandler):
                 self._redirect("/#status")
             elif parsed.path == "/projects":
                 tab = (query.get("tab") or ["register"])[0]
-                tab = tab if tab in ("register", "hooks") else "register"
+                tab = tab if tab in ("register", "hooks", "helper") else "register"
                 self._send(200, _page("Projects", _projects_html(engine, _this_node_id(self.config), tab), active="projects"))
             elif parsed.path == "/projects/register":
                 self._redirect("/projects?tab=register")
@@ -1332,6 +1398,35 @@ class BoardHandler(BaseHTTPRequestHandler):
                     + "</ul><p><a href=\"/projects?tab=hooks\">Back to Projects</a></p>"
                 )
                 self._send(200, _page("Hooks installed", body, active="projects"))
+            elif parsed.path == "/helper/bind":
+                # Helper binding (human only): bind a live session pid.
+                from workflow_app.roles import bind_helper
+
+                pid = int(form.get("pid", ""))
+                row = bind_helper(
+                    engine, pid, form.get("harness", ""),
+                    form.get("project_id", ""),
+                    node_id=_this_node_id(self.config),
+                )
+                body = (
+                    f"<p>Bound pid <strong>{pid}</strong> "
+                    f"({_escape(row['agent_id'])}) as helper for project "
+                    f"<strong>{_escape(row.get('project_id') or '')}</strong>.</p>"
+                    "<p><a href=\"/projects?tab=helper\">Back to Helper binding</a></p>"
+                )
+                self._send(200, _page("Helper bound", body, active="projects"))
+            elif parsed.path == "/helper/unbind":
+                from workflow_app.roles import unbind_helper
+
+                pid = int(form.get("pid", ""))
+                result = unbind_helper(engine, pid, form.get("harness") or None)
+                body = (
+                    f"<p>Unbound pid <strong>{pid}</strong> "
+                    f"({len(result['unbound'])} binding(s) revoked). The "
+                    "session falls back to the plane default.</p>"
+                    "<p><a href=\"/projects?tab=helper\">Back to Helper binding</a></p>"
+                )
+                self._send(200, _page("Helper unbound", body, active="projects"))
             else:
                 self._send(404, _page("Not found", f"<p>No such action: {_escape(parsed.path)}</p>"))
         except Exception as exc:  # noqa: BLE001 — show the refusal, don't swallow it

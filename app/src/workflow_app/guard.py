@@ -26,7 +26,13 @@ carve-out does not apply):
      blocked except rule 1): 0.scratch/ writable by every role for reports;
      plane — no project writes (its state is in the DB); worker — only its
      own worktree (.worktree/<slug>/); scoper — 0.scratch/ only (its intake
-     goes through the app); helper — the workflow install (the allowlist).
+     goes through the app); helper — denylist: everything except project
+     files (workflow files explicitly allowed, incl. settings/hooks —
+     helper is exempt from the rule-1 guard-files block; the universal
+     secrets and destructive-shell rules still apply). Helper is
+     human-declarable only: the role resolves only from a live
+     human-bound agents row (bound_by='human', process identity checked),
+     never from env or self-declaration.
      Out-of-repo paths are outside the workflow's jurisdiction: allow
      (rule 1 still applies).
   4. Claim-row domain (worker only, best effort): when the holding claim's
@@ -36,7 +42,11 @@ carve-out does not apply):
 Role derivation (hook -> guard_check CLI): the agents table by pid +
 harness -> env vars WORKFLOW_ROLE / WORKFLOW_SLUG -> cwd derivation (under
 .worktree/<slug> -> worker, else plane) -> plane default (an unclaimed
-session is a plane, never a helper or scoper).
+session is a plane, never a helper or scoper). A non-helper row governs
+only while its heartbeat is fresh (stale_after) — a reused pid does not
+inherit a dead agent's role. A helper row governs only while human-bound
+and process-live (roles.helper_binding_live); env WORKFLOW_ROLE=helper is
+not honored.
 
 Denials are logged to the audit trail when the DB is reachable (the caller
 is already connected). A denial is a governance event, not a code path.
@@ -52,8 +62,17 @@ from pathlib import Path
 from typing import Any
 
 from workflow_app.audit import record_audit
-from workflow_app.db import Engine, parse_json
-from workflow_app.roles import ROLES
+from workflow_app.config import STALE_AFTER
+from workflow_app.db import Engine, now_epoch, parse_json
+from workflow_app.roles import (
+    AGENT_DECLARABLE_ROLES,
+    ROLES,
+    _ladder_value,
+    helper_binding_live,
+    is_agent_cmd,
+    pid_alive,
+    proc_cmdline,
+)
 
 # The guard policy row this engine reads (seeded by migration 0007).
 POLICY_NAME = "domain-guard-v1"
@@ -92,27 +111,13 @@ def _under(path: str, directory: str) -> bool:
     return path == directory or path.startswith(directory.rstrip("/") + "/")
 
 
-def _is_agent_cmd(cmdline: str) -> bool:
-    """The v6 agent-cmd matcher, extended for codex (kept identical in the
-    hook scripts; a test diffs the two). argv0 basename is claude/codex, or
-    sh|bash|dash|zsh|node + argv1 basename claude/codex."""
-    parts = cmdline.split()
-    if not parts:
-        return False
-    first = os.path.basename(parts[0])
-    if first in ("claude", "codex"):
-        return True
-    if first in ("sh", "bash", "dash", "zsh", "node") and len(parts) > 1:
-        return os.path.basename(parts[1]) in ("claude", "codex")
-    return False
-
-
-def _proc_cmdline(pid: int) -> str:
-    try:
-        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
-    except OSError:
-        return ""
-    return raw.replace(b"\0", b" ").decode("utf-8", "replace").strip()
+# The agent-cmd matcher and process identity live in roles.py (the helper
+# binding lifecycle needs them there); these aliases keep the guard's
+# historical names. The hook scripts carry the same matcher in shell; a
+# test diffs the two.
+_is_agent_cmd = is_agent_cmd
+_proc_cmdline = proc_cmdline
+_pid_alive = pid_alive
 
 
 def _proc_cwd(pid: int) -> str:
@@ -120,16 +125,6 @@ def _proc_cwd(pid: int) -> str:
         return os.readlink(f"/proc/{pid}/cwd")
     except OSError:
         return ""
-
-
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
 
 
 def find_agent_pid(start_pid: int | None = None) -> int | None:
@@ -164,25 +159,46 @@ def resolve_role(
     Precedence: the agents table by pid (+ harness) -> env vars
     WORKFLOW_ROLE / WORKFLOW_SLUG -> cwd derivation (under
     .worktree/<slug> -> worker, else plane) -> plane default.
+
+    A helper row governs only while human-bound and process-live
+    (exempt from heartbeat freshness). Any other row governs only while
+    its heartbeat is fresh (ladder stale_after minutes) — pid reuse does
+    not inherit a dead agent's role. Env WORKFLOW_ROLE=helper is not
+    honored: helper is human-declarable only.
     """
     if pid is not None:
         if harness:
-            row = engine.fetchone(
-                """SELECT role, task_id FROM agents WHERE pid = %s AND harness = %s
-                   ORDER BY last_heartbeat DESC LIMIT 1""",
+            rows = engine.fetchall(
+                """SELECT role, task_id, pid, harness, bound_by,
+                          process_start_time, last_heartbeat
+                   FROM agents WHERE pid = %s AND harness = %s
+                   ORDER BY last_heartbeat DESC""",
                 (pid, harness),
             )
         else:
-            row = engine.fetchone(
-                """SELECT role, task_id FROM agents WHERE pid = %s
-                   ORDER BY last_heartbeat DESC LIMIT 1""",
+            rows = engine.fetchall(
+                """SELECT role, task_id, pid, harness, bound_by,
+                          process_start_time, last_heartbeat
+                   FROM agents WHERE pid = %s
+                   ORDER BY last_heartbeat DESC""",
                 (pid,),
             )
-        if row is not None and row.get("role") in ROLES:
-            return str(row["role"]), str(row.get("task_id") or "")
+        stale_after = _ladder_value(engine, "stale_after", STALE_AFTER)
+        threshold = now_epoch() - stale_after * 60
+        for row in rows:
+            role = row.get("role")
+            if role not in ROLES:
+                continue
+            if role == "helper":
+                if row.get("bound_by") == "human" and helper_binding_live(row):
+                    return "helper", str(row.get("task_id") or "")
+                continue
+            heartbeat = row.get("last_heartbeat")
+            if heartbeat is not None and int(heartbeat) > threshold:
+                return str(role), str(row.get("task_id") or "")
     role = env_role or os.environ.get("WORKFLOW_ROLE") or os.environ.get("WF_ROLE") or ""
     slug = env_slug or os.environ.get("WORKFLOW_SLUG") or os.environ.get("WF_SLUG") or ""
-    if role in ROLES:
+    if role in AGENT_DECLARABLE_ROLES:
         return role, slug
     if cwd and project_root:
         wt = os.path.join(project_root, ".worktree")
@@ -457,7 +473,10 @@ def guard_check(
         for frag in secrets.get("basename_contains") or []:
             if frag in os.path.basename(apath):
                 return deny("rule-1", f"secret path blocked: {path}")
-        if tool in ("Edit", "Write"):
+        # Guard files (settings/hooks): protected from every role except
+        # helper — touching workflow files is the helper's job. The
+        # secrets dirs/suffixes above still apply to helper.
+        if tool in ("Edit", "Write") and role != "helper":
             for gf in secrets.get("guard_files") or []:
                 gf_abs = _norm(os.path.join(project_root, gf), cwd)
                 gf_home = _norm(os.path.join(home, gf), cwd) if not gf.startswith("~") else os.path.expanduser(gf)
@@ -514,18 +533,25 @@ def guard_check(
         if role == "scoper":
             return deny("rule-3", f"scoper may write only under 0.scratch/ (its intake goes through the app): {path}")
         if role == "helper":
-            for entry in domains:
+            # Denylist: everything except project files. Workflow-owned
+            # paths and files are allowed (settings/hooks included — see
+            # the rule-1 exemption); anything else in the repo is a
+            # project file and denied.
+            workflow_paths = policy.get("helper_workflow_paths") or [
+                ".workflow/", ".history/", ".claude/", ".codex/", ".agent/",
+                ".agents/", "0.scratch/", "docs/workflow/",
+            ]
+            for entry in workflow_paths:
                 if _under(apath, os.path.join(project_root, entry.strip("/"))):
-                    if entry.rstrip("/").endswith("_bin") and not apath.endswith((".sh", ".ps1")):
-                        return deny("rule-3", f"helper may edit only scripts under .history/_bin/ (api-config.env is plane-owned): {path}")
-                    return {"allowed": True, "reason": f"helper allowlist: {entry}", "rule": None}
-            for pattern in policy.get("helper_files") or []:
+                    return {"allowed": True, "reason": f"helper workflow path: {entry}", "rule": None}
+            for pattern in policy.get("helper_files") or ["MEMORY.md", "*.local.json"]:
                 if fnmatch.fnmatch(os.path.basename(apath), pattern):
-                    return {"allowed": True, "reason": f"helper allowlist: {pattern}", "rule": None}
+                    return {"allowed": True, "reason": f"helper workflow file: {pattern}", "rule": None}
             return deny(
                 "rule-3",
-                "helper may write only to the workflow install (docs/workflow/, _bin/ scripts, "
-                "_templates/, .agent/, .claude/, .agents/, .codex/, 0.scratch/, MEMORY.md, "
-                "project_*.md, *.local.json) — never to project/task files: " + str(path),
+                "helper may write workflow files only (.workflow/, .history/, "
+                ".claude/, .codex/, .agent/, .agents/, 0.scratch/, "
+                "docs/workflow/, MEMORY.md, *.local.json) — project files "
+                "are denied: " + str(path),
             )
     return {"allowed": True, "reason": "allowed", "rule": None}

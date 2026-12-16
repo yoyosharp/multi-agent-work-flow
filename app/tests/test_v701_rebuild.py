@@ -132,7 +132,7 @@ def test_shipped_manifest_lists_files_with_sha256() -> None:
 
     manifest = build_shipped_manifest()
     assert manifest["app_version"] == APP_VERSION
-    assert len(manifest["files"]) == 4
+    assert len(manifest["files"]) == 8
     for entry in manifest["files"]:
         assert entry["sha256"]
         assert (BOOTSTRAP_DIR / entry["src"]).is_file()
@@ -216,11 +216,15 @@ def test_apply_static_files_and_installed_manifest(tmp_path: Path) -> None:
         ".claude/hooks/domain-guard.sh",
         ".claude/hooks/wake-gate.sh",
         ".workflow/boot-instruction.md",
+        ".claude/commands/control-plane.md",
+        ".claude/commands/worker.md",
+        ".claude/commands/grill.md",
+        ".claude/commands/helper.md",
     }
     # Applying again is a no-op: everything is ok.
     report = apply_static_files(str(project), "claude")
     assert not report["added"] and not report["modified"] and not report["deleted"]
-    assert len(report["ok"]) == 3
+    assert len(report["ok"]) == 7
     # A drifted file is restored, and a stale file (recorded in the
     # installed manifest and still on disk) is removed. A stray file on
     # disk that the manifest never recorded is NOT removed — the app

@@ -67,7 +67,7 @@ BOOT_INSTRUCTION = (
     "the human touches them again."
 )
 
-from workflow_app.static_manifest import BOOTSTRAP_DIR, apply_static_files
+from workflow_app.static_manifest import BOOTSTRAP_DIR, app_binary_path, apply_static_files
 
 # The shipped bootstrap files, relative to app/bootstrap/. BOOTSTRAP_DIR is
 # defined in static_manifest.py (re-exported here so existing imports keep
@@ -114,9 +114,14 @@ def installed_locations(harness: str, project_dir: str) -> dict[str, Path]:
     project = _project_dir(project_dir)
     if harness == "claude":
         hooks = project / ".claude" / "hooks"
+        commands = project / ".claude" / "commands"
         return {
             "hooks/domain-guard.sh": hooks / "domain-guard.sh",
             "hooks/wake-gate.sh": hooks / "wake-gate.sh",
+            "commands/control-plane.md": commands / "control-plane.md",
+            "commands/worker.md": commands / "worker.md",
+            "commands/grill.md": commands / "grill.md",
+            "commands/helper.md": commands / "helper.md",
         }
     if harness == "codex":
         hooks = project / ".codex" / "hooks"
@@ -165,7 +170,7 @@ def ensure_workflow_gitignore(project_dir: str) -> str:
         )
 
 
-def install_static_resources(harness: str, project_dir: str, mcp_command: str = "workflow-app") -> list[str]:
+def install_static_resources(harness: str, project_dir: str, mcp_command: str | None = None) -> list[str]:
     """Install the static resources for a harness, project-scoped: the hook
     scripts and the static skill (boot instruction) via the static
     manifest, plus the hook settings merges (Claude
@@ -212,7 +217,7 @@ def _global_config_path(harness: str) -> Path:
     raise ValueError(f"no bootstrap layout for harness {harness!r} (known: claude, codex)")
 
 
-def register_mcp_global(harness: str, mcp_command: str = "workflow-app") -> str:
+def register_mcp_global(harness: str, mcp_command: str | None = None) -> str:
     """Register the workflow MCP server globally for a harness (once — one
     server serves all projects). Claude: merge ``mcpServers.workflow``
     into ``~/.claude.json``. Codex: append ``[mcp_servers.workflow]`` to
@@ -220,6 +225,7 @@ def register_mcp_global(harness: str, mcp_command: str = "workflow-app") -> str:
     the global config is preserved. Returns a note."""
     if harness not in HARNESSES:
         raise ValueError(f"no bootstrap layout for harness {harness!r} (known: claude, codex)")
+    mcp_command = mcp_command or app_binary_path()
     if harness == "claude":
         return merge_claude_mcp(_global_config_path("claude"), mcp_command)
     return merge_codex_mcp(_global_config_path("codex"), mcp_command)
@@ -279,7 +285,7 @@ def _hook_present(entries: list, script: str) -> bool:
     return False
 
 
-def merge_claude_mcp(mcp_path: Path, mcp_command: str = "workflow-app") -> str:
+def merge_claude_mcp(mcp_path: Path, mcp_command: str | None = None) -> str:
     """Merge the workflow MCP server into a project .mcp.json (only the
     mcpServers.workflow entry is touched; other servers are preserved).
     Creates the file when none exists. Returns a note."""
@@ -291,6 +297,7 @@ def merge_claude_mcp(mcp_path: Path, mcp_command: str = "workflow-app") -> str:
             raise ValueError(f"cannot merge {mcp_path}: invalid JSON: {exc}")
         if not isinstance(data, dict):
             raise ValueError(f"cannot merge {mcp_path}: top level is not an object")
+    mcp_command = mcp_command or app_binary_path()
     servers = data.setdefault("mcpServers", {})
     if not isinstance(servers, dict):
         raise ValueError(f"cannot merge {mcp_path}: mcpServers is not an object")
@@ -345,18 +352,38 @@ def _parse_toml(config_path: Path) -> dict[str, Any]:
         raise ValueError(f"cannot merge {config_path}: invalid TOML: {exc}")
 
 
-def merge_codex_mcp(config_path: Path, mcp_command: str = "workflow-app") -> str:
+def merge_codex_mcp(config_path: Path, mcp_command: str | None = None) -> str:
     """Merge ``[mcp_servers.workflow]`` into a Codex config file (only that
     table is touched; the rest is preserved). Used for the GLOBAL config
     (``~/.codex/config.toml``) — the MCP registration is global, never
     project-scoped. Creates the file when none exists. Returns a note."""
+    mcp_command = mcp_command or app_binary_path()
     data = _parse_toml(config_path)
     servers = data.get("mcp_servers") or {}
     if not isinstance(servers, dict):
         raise ValueError(f"cannot merge {config_path}: mcp_servers is not a table")
     text = config_path.read_text(encoding="utf-8") if config_path.is_file() else ""
     if "workflow" in servers:
-        return f"[mcp_servers.workflow] already in {config_path}"
+        existing = servers["workflow"]
+        if isinstance(existing, dict) and existing.get("command") == mcp_command:
+            return f"[mcp_servers.workflow] already in {config_path}"
+        # A stale entry (e.g. the bare name): rewrite its command line in
+        # place, preserving the rest of the file.
+        lines = text.split("\n")
+        in_table = False
+        for i, line in enumerate(lines):
+            stripped = line.strip()
+            if stripped.startswith("["):
+                in_table = stripped == "[mcp_servers.workflow]"
+            elif in_table and stripped.startswith("command"):
+                lines[i] = f'command = "{mcp_command}"'
+                text = "\n".join(lines)
+                config_path.write_text(text, encoding="utf-8")
+                return f"updated [mcp_servers.workflow] command in {config_path}"
+        raise ValueError(
+            f"cannot merge {config_path}: [mcp_servers.workflow] exists "
+            "without a command line to update"
+        )
     fragment = (BOOTSTRAP_DIR / "codex" / "mcp-servers.toml").read_text(encoding="utf-8")
     fragment = fragment.replace("{{MCP_COMMAND}}", mcp_command)
     text = (text.rstrip("\n") + "\n" + fragment) if text.strip() else fragment
@@ -475,7 +502,7 @@ def drift_check(harness: str, project_dir: str) -> dict[str, Any]:
     return {"drifted": drifted, "missing": missing, "ok": len(diff["ok"])}
 
 
-def repair_static_files(harness: str, project_dir: str, mcp_command: str = "workflow-app") -> dict[str, Any]:
+def repair_static_files(harness: str, project_dir: str, mcp_command: str | None = None) -> dict[str, Any]:
     """The drift-check repair: apply the static manifest (add/delete/
     modify/rename the static files) and re-merge the hook settings
     entries. Returns the apply report. Used by `drift-check --repair`

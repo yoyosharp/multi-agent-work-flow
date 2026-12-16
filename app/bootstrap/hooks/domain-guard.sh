@@ -11,7 +11,10 @@
 # the agent pid (walk up to the agent CLI process), finds the project root
 # (walk up from the cwd to a .git dir), and asks the app
 # (`workflow-app guard-check`). If the app is down, guard-check denies
-# (fail closed). If workflow-app or python3 is missing, deny too.
+# (fail closed). The app binary path is recorded at install time
+# ({{APP_COMMAND}} substituted with the absolute path) so the hook does
+# not depend on PATH; PATH lookup is only a fallback. If the binary or
+# python3 is missing, deny too.
 #
 # The is_agent_cmd matcher is kept identical in workflow_app/guard.py
 # (find_agent_pid) and here; a test diffs the two.
@@ -19,7 +22,14 @@ set -u
 
 INPUT=$(cat)
 command -v python3 >/dev/null 2>&1 || { echo "domain-guard: python3 is required" >&2; exit 2; }
-command -v workflow-app >/dev/null 2>&1 || { echo "domain-guard: workflow-app is not on PATH — denying (fail closed)" >&2; exit 2; }
+APP_COMMAND="{{APP_COMMAND}}"
+if [ ! -x "$APP_COMMAND" ]; then
+  APP_COMMAND=$(command -v workflow-app || true)
+fi
+if [ -z "$APP_COMMAND" ] || [ ! -x "$APP_COMMAND" ]; then
+  echo "domain-guard: workflow-app binary not found (recorded path missing, not on PATH) — denying (fail closed)" >&2
+  exit 2
+fi
 
 SEP=$(printf '\037')
 RAW=$(printf '%s' "$INPUT" | python3 -c '
@@ -90,5 +100,5 @@ while [ "$ROOT" != "/" ] && [ ! -d "$ROOT/.git" ]; do ROOT=$(dirname "$ROOT"); d
 ARGS=()
 [ -n "$AGENT_PID" ] && ARGS+=(--pid "$AGENT_PID")
 [ -n "$HARNESS" ] && ARGS+=(--harness "$HARNESS")
-exec workflow-app guard-check "${ARGS[@]}" \
+exec "$APP_COMMAND" guard-check "${ARGS[@]}" \
   --tool "$TOOL" --path "$FPATH" --command "$CMD" --cwd "$CWD" --project-root "$ROOT"

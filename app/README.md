@@ -55,11 +55,10 @@ ALTER USER workflow CREATEDB;   -- needed for the selftest scratch DB
 - **Claude Code or Codex, installed** — only needed if you register the MCP
   server into a harness from the board settings (see §4). No other harness
   is offered.
-- **`workflow-app` on PATH** — the MCP registration points at the bare
-  `workflow-app` command (stdio server), so the harness must be able to
-  spawn it, and the hook scripts call it too. Add
-  `<app-folder>/app/.venv/bin` to PATH (see §3.5), or use the full
-  venv path. Check: `workflow-app version`
+- **`workflow-app` runnable** — the MCP registration and the installed
+  hook scripts record the absolute path of the app binary, so neither
+  depends on PATH. PATH is only for your own shell convenience (see
+  §3.5). Check: `<app-folder>/app/.venv/bin/workflow-app version`
 
 ## 3. Install the app
 
@@ -164,7 +163,8 @@ A real project is registered separately with `init` (see §5).
 
 ### 3.5 Run
 
-Register `workflow-app` on PATH, then start the application:
+Start the application (PATH registration is optional convenience —
+the MCP registration and hooks record the absolute binary path):
 
 ```bash
 export PATH="$PWD/.venv/bin:$PATH"   # or add it to your shell profile
@@ -199,9 +199,11 @@ hooks/guard install are independent and can happen in either order:
   project is picked here. One server, not one per project.
   - **Claude Code:** the user-level MCP configuration (`~/.claude.json`).
   - **Codex:** the user-level configuration (`~/.codex/config.toml`).
-  The harness spawns `workflow-app mcp` per session (stdio), or point the
-  MCP client at the daemon's streamable HTTP endpoint
-  (http://127.0.0.1:8792) while `boot` is running.
+  The registration records the absolute path of the running app binary
+  (never the bare name, so it does not depend on PATH; re-registering
+  updates a stale bare-name entry). The harness spawns it per session
+  (stdio), or point the MCP client at the daemon's streamable HTTP
+  endpoint (http://127.0.0.1:8792) while `boot` is running.
 - **Hooks / guard — project-scoped.** Pick the project (the project select
   is the confirmation of which project the install targets, and the page
   shows the project's repo directory), pick the harness, and click
@@ -224,16 +226,28 @@ Settings page is the only way. `init` does not depend on the MCP
 registration: registering a project and registering the MCP server are
 independent and can happen in either order.
 
-Starting an agent in a project (human-launched): the app uses the boot
-instruction as a constant when it spawns a worker; a human-launched agent
-gets no automatic copy. Paste the contents of
-`app/bootstrap/boot-instruction.md` to the agent yourself (or tell it to
-read that file), then have it connect to the MCP server — with the
-registration above, the harness spawns `workflow-app mcp` per session
-(stdio), or point the MCP client at the daemon's streamable HTTP endpoint
-(http://127.0.0.1:8792) while `boot` is running. The agent then loads its
-role instructions from the `workflow://instructions/<role>` resource and
-calls `declare_role`.
+Starting an agent in a project (human-launched): for Claude Code, the
+declare-set commands are installed project-scoped in
+`.claude/commands/` — `/control-plane`, `/worker <task-id>`, `/grill`,
+`/helper`. Each is a thin boot sequence: connect to the `workflow` MCP
+server, load the role instructions from
+`workflow://instructions/<role>`, and declare the role (the project is
+resolved from the session cwd; command bodies are identical in every
+project). Codex has no project-scoped command mechanism (its custom
+prompts are global, and a global install is refused), so Codex sessions
+boot from the boot instruction: tell the agent to read
+`.workflow/boot-instruction.md` in the project, connect to the MCP
+server, load its role instructions, and call `declare_role`.
+
+Helper is human-declarable only: an agent cannot declare or register
+itself as helper. The human binds a live session pid as helper from the
+board (Projects -> Helper binding) or the CLI
+(`workflow-app bind-helper --pid <pid> --harness <harness> --project-id
+<project-id>`; revoke with `unbind-helper`). The binding names the
+process itself (start time recorded), so a reused pid does not inherit
+it, and it does not expire on heartbeat age. A bound helper may write
+workflow files (settings and hooks included) but never project files;
+the secrets and destructive-shell rules still apply.
 
 ## 5. Migrate a project
 
@@ -440,9 +454,12 @@ lifecycle tools — `create_task`, `update_task`, `transition`, `claim`,
 `liveness`. Read tools take an id cursor (`after_id`, primary) and a time
 filter (`since`); `list_tasks` also takes status / form / project filters
 and a limit (default 50, max 200). `declare_role` blocks re-declaring a
-different role; `register_agent` is idempotent; both refuse an agent whose
-node was not registered via `install`. An unregistered caller counts as
-the plane (unclaimed = plane).
+different role, resolves the project from `cwd` when no `project_id` is
+given, and refuses `helper` (human-declarable only, bound by pid from
+the board/CLI); `register_agent` is idempotent and refuses `helper` the
+same way; both refuse an agent whose node was not registered via
+`install`, and refuse a pid the human has bound as helper until it is
+unbound. An unregistered caller counts as the plane (unclaimed = plane).
 
 ## 9. Local dev setup (this VM)
 

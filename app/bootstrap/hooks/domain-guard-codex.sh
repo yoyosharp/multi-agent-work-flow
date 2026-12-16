@@ -11,8 +11,10 @@
 #
 # Like the Claude hook, this script enforces nothing itself: it asks the
 # app (`workflow-app guard-check`). If the app is down, guard-check denies
-# (fail closed) and this script prints the JSON deny. If workflow-app or
-# python3 is missing, deny too.
+# (fail closed) and this script prints the JSON deny. The app binary path
+# is recorded at install time ({{APP_COMMAND}} substituted with the
+# absolute path) so the hook does not depend on PATH; PATH lookup is only
+# a fallback. If the binary or python3 is missing, deny too.
 #
 # Codex hook parity is deferred until verifiable (Layer 4 Q5): the hook
 # mechanics here (the script + the guard-check CLI) are verifiable, but
@@ -23,7 +25,13 @@ set -u
 INPUT=$(cat)
 deny_json() { printf '{"decision": "deny", "reason": %s}\n' "$(printf '%s' "$1" | python3 -c 'import sys, json; print(json.dumps(sys.stdin.read()))' 2>/dev/null || printf '""')"; exit 0; }
 command -v python3 >/dev/null 2>&1 || deny_json "domain-guard: python3 is required"
-command -v workflow-app >/dev/null 2>&1 || deny_json "domain-guard: workflow-app is not on PATH — denying (fail closed)"
+APP_COMMAND="{{APP_COMMAND}}"
+if [ ! -x "$APP_COMMAND" ]; then
+  APP_COMMAND=$(command -v workflow-app || true)
+fi
+if [ -z "$APP_COMMAND" ] || [ ! -x "$APP_COMMAND" ]; then
+  deny_json "domain-guard: workflow-app binary not found (recorded path missing, not on PATH) — denying (fail closed)"
+fi
 
 SEP=$(printf '\037')
 RAW=$(printf '%s' "$INPUT" | python3 -c '
@@ -90,7 +98,7 @@ while [ "$ROOT" != "/" ] && [ ! -d "$ROOT/.git" ]; do ROOT=$(dirname "$ROOT"); d
 ARGS=()
 [ -n "$AGENT_PID" ] && ARGS+=(--pid "$AGENT_PID")
 [ -n "$HARNESS" ] && ARGS+=(--harness "$HARNESS")
-OUT=$(workflow-app guard-check "${ARGS[@]}" \
+OUT=$("$APP_COMMAND" guard-check "${ARGS[@]}" \
   --tool "$TOOL" --path "$FPATH" --command "$CMD" --cwd "$CWD" --project-root "$ROOT" 2>/dev/null)
 RC=$?
 if [ "$RC" -eq 0 ]; then
