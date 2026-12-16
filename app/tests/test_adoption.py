@@ -30,12 +30,13 @@ from workflow_app.board import BoardHandler
 from workflow_app.cli import SAMPLE_PROJECT_ID, SAMPLE_PROJECT_NAME, cmd_install
 from workflow_app.config import Config, load_config, load_dotenv, write_dotenv_values
 from workflow_app.db import connect
+from workflow_app.static_manifest import app_binary_path
 
 APP_DIR = Path(__file__).resolve().parent.parent
 # The CLI binary lives next to the interpreter running the tests — derive
 # it from sys.executable, not from a hardcoded venv path: the venv is at
 # the repo root on the dev VM and at app/.venv on a README-layout install.
-VENV_BIN = Path(sys.executable).parent / "workflow-app"
+VENV_BIN = Path(app_binary_path())
 BOARD_PORT = 18793
 
 
@@ -414,7 +415,8 @@ def test_install_eval_gate_blocks_registration(tmp_path: Path, monkeypatch) -> N
 # --- board settings: MCP registration (global) and hook install (project-scoped)
 
 def _start_board() -> tuple[ThreadingHTTPServer, threading.Thread]:
-    cfg = Config(board_port=BOARD_PORT, db_dsn=load_config().db_dsn)
+    loaded = load_config()
+    cfg = Config(board_port=BOARD_PORT, db_dsn=loaded.db_dsn, run_dir=loaded.run_dir)
     BoardHandler.config = cfg
     server = ThreadingHTTPServer(("127.0.0.1", BOARD_PORT), BoardHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -462,6 +464,16 @@ def _ensure_settings_project(engine, project_id: str, name: str, repo: str | Non
         )
 
 
+def _prepare_run_dir(tmp_path: Path, monkeypatch) -> str:
+    """A per-test run dir with a node_id file (a clean machine has none)."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(exist_ok=True)
+    node_id = "test-adoption-node"
+    (run_dir / "node_id").write_text(node_id + "\n", encoding="utf-8")
+    monkeypatch.setenv("WORKFLOW_RUN_DIR", str(run_dir))
+    return node_id
+
+
 @requires_db
 def test_board_settings_mcp_install_global(tmp_path: Path, monkeypatch) -> None:
     """The MCP registration is its own item on the Setting page (Register
@@ -476,6 +488,7 @@ def test_board_settings_mcp_install_global(tmp_path: Path, monkeypatch) -> None:
     home.mkdir()
     repo.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    _prepare_run_dir(tmp_path, monkeypatch)
     engine = connect(load_config().db_dsn)
     server, _thread = _start_board()
     try:
@@ -530,6 +543,7 @@ def test_board_settings_hooks_install_project_scoped(tmp_path: Path, monkeypatch
     home.mkdir()
     repo.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    _prepare_run_dir(tmp_path, monkeypatch)
     engine = connect(load_config().db_dsn)
     server, _thread = _start_board()
     try:
@@ -590,6 +604,7 @@ def test_board_projects_register_via_init(tmp_path: Path, monkeypatch) -> None:
     home.mkdir()
     repo.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    _prepare_run_dir(tmp_path, monkeypatch)
     engine = connect(load_config().db_dsn)
     server, _thread = _start_board()
     try:

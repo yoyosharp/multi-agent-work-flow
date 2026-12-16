@@ -73,7 +73,11 @@ def _db_available() -> bool:
 
 requires_db = pytest.mark.skipif(not _db_available(), reason="no local Postgres")
 requires_codex = pytest.mark.skipif(
-    not shutil.which("codex"), reason="no codex binary")
+    not shutil.which("codex")
+    or bool(os.environ.get("CODEX_PERMISSION_PROFILE")),
+    reason="no codex binary, or running inside a Codex sandbox that blocks "
+           "nested codex exec",
+)
 
 
 def _ensure_project(engine, repo: str | None = None) -> None:
@@ -101,6 +105,7 @@ def _cleanup_task(engine, task_id: str) -> None:
         engine.execute(f"DELETE FROM {table} WHERE task_id = %s", (task_id,))
     engine.execute("DELETE FROM agents WHERE task_id = %s", (task_id,))
     engine.execute("DELETE FROM tasks WHERE task_id = %s", (task_id,))
+    engine.execute("DELETE FROM project_locations WHERE project_id = %s", (PROJECT,))
 
 
 def _cleanup_agent(engine, agent_id: str) -> None:

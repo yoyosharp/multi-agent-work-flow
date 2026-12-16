@@ -30,7 +30,10 @@ APP_VERSION = "7.0.4"
 
 
 def _scratch_dsn() -> str:
-    return f"postgresql://workflow@localhost:5432/{SCRATCH_DB}"
+    base = load_config().db_dsn
+    if "/" in base:
+        return base.rsplit("/", 1)[0] + "/" + SCRATCH_DB
+    return base + "/" + SCRATCH_DB
 
 
 def _create_scratch_db() -> None:

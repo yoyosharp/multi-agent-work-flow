@@ -32,6 +32,13 @@ MIGRATIONS_DIR = APP_DIR / "migrations"
 SCRATCH_DB = "workflow_v702_test"
 
 
+def _scratch_dsn() -> str:
+    base = load_config().db_dsn
+    if "/" in base:
+        return base.rsplit("/", 1)[0] + "/" + SCRATCH_DB
+    return base + "/" + SCRATCH_DB
+
+
 def _db_available() -> bool:
     try:
         engine = connect(load_config().db_dsn)
@@ -121,7 +128,7 @@ def test_migration_0011_records_app_version() -> None:
     admin_dsn = load_config().db_dsn
     create_scratch_db(admin_dsn, SCRATCH_DB)
     try:
-        engine = connect(f"postgresql://workflow@localhost:5432/{SCRATCH_DB}")
+        engine = connect(_scratch_dsn())
         try:
             apply_migrations(engine, MIGRATIONS_DIR)
             assert "0011_app_version" in applied_migrations(engine)
