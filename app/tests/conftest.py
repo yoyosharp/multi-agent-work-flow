@@ -37,7 +37,10 @@ def _effective_dsn() -> tuple[str, bool]:
     WORKFLOW_DB_DSN is the fallback."""
     dotenv_path = _config._dotenv_path()
     file_values = _config._parse_dotenv(dotenv_path)
-    merged = {**file_values, **os.environ}
+    merged: dict[str, object] = {}
+    for source in (file_values, os.environ):
+        for key, value in source.items():
+            merged[key.lower()] = value
     url = (merged.get("db_url") or "").strip()
     user = (merged.get("db_username") or "").strip()
     password = merged.get("db_password") or ""
@@ -51,7 +54,7 @@ def _effective_dsn() -> tuple[str, bool]:
     if parts_present:
         # Partial parts: the app fails closed; so does the guard.
         return "", real_config
-    return merged.get("WORKFLOW_DB_DSN", _config.Config.db_dsn), real_config
+    return merged.get("workflow_db_dsn", _config.Config.db_dsn), real_config
 
 
 def _refuse_unless_scratch() -> None:

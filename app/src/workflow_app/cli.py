@@ -638,7 +638,12 @@ def cmd_guard_check(args: argparse.Namespace) -> int:
     DB, or any error denies.
     """
     from workflow_app.guard import guard_check, resolve_role
-    from workflow_app.roles import compose_agent_id
+    from workflow_app.roles import (
+        agent_from_cmdline,
+        compose_agent_id,
+        find_agent_pid,
+        proc_cmdline,
+    )
 
     try:
         config = load_config()
@@ -648,16 +653,23 @@ def cmd_guard_check(args: argparse.Namespace) -> int:
         print(f"guard-check: cannot reach the app: {exc}", file=sys.stderr)
         return 2
     try:
+        pid = args.pid
+        harness = args.harness
+        start_pid = getattr(args, "start_pid", None)
+        if pid is None and start_pid is not None:
+            pid = find_agent_pid(start_pid)
+        if pid is not None and harness is None:
+            harness = agent_from_cmdline(proc_cmdline(pid))
         role, slug = resolve_role(
             engine,
-            args.pid,
-            args.harness,
+            pid,
+            harness,
             cwd=args.cwd,
             project_root=args.project_root,
         )
         role = args.role or role
         slug = args.slug or slug
-        agent_id = compose_agent_id(args.pid, args.harness) if args.pid and args.harness else None
+        agent_id = compose_agent_id(pid, harness) if pid and harness else None
         try:
             verdict = guard_check(
                 engine,
@@ -692,6 +704,7 @@ def cmd_wake_check(args: argparse.Namespace) -> int:
     (the v6 rule-3 analogue: the agent wakes and checks health).
     """
     from workflow_app.guard import resolve_role
+    from workflow_app.roles import agent_from_cmdline, find_agent_pid, proc_cmdline
     from workflow_app.wake import wake_needed
 
     try:
@@ -701,8 +714,15 @@ def cmd_wake_check(args: argparse.Namespace) -> int:
         print(json.dumps({"needed": True, "reasons": [f"cannot reach the app: {exc}"]}))
         return 0
     try:
+        pid = args.pid
+        harness = args.harness
+        start_pid = getattr(args, "start_pid", None)
+        if pid is None and start_pid is not None:
+            pid = find_agent_pid(start_pid)
+        if pid is not None and harness is None:
+            harness = agent_from_cmdline(proc_cmdline(pid))
         role, slug = resolve_role(
-            engine, args.pid, args.harness, cwd=args.cwd, project_root=args.project_root
+            engine, pid, harness, cwd=args.cwd, project_root=args.project_root
         )
         role = args.role or role
         task_id = args.task_id or args.slug or slug or None
@@ -913,6 +933,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("shutdown", help="signal the running daemon to stop")
     gc_p = sub.add_parser("guard-check", help="evaluate one tool call against the guard policy (the hook's entry)")
     gc_p.add_argument("--pid", type=int, default=None, help="agent CLI pid (the hook's parent)")
+    gc_p.add_argument("--start-pid", type=int, default=None,
+                      help="walk up from this pid to find the agent CLI (Windows hooks)")
     gc_p.add_argument("--harness", default=None, help="harness (claude, codex)")
     gc_p.add_argument("--role", default=None, help="role (overrides derivation)")
     gc_p.add_argument("--slug", default=None, help="task slug (overrides derivation)")
@@ -925,6 +947,8 @@ def build_parser() -> argparse.ArgumentParser:
     gc_p.add_argument("--project-root", default=None, help="project root")
     wc_p = sub.add_parser("wake-check", help="is a wake needed for this agent? (the wake-gate hook's entry)")
     wc_p.add_argument("--pid", type=int, default=None, help="agent CLI pid (the hook's parent)")
+    wc_p.add_argument("--start-pid", type=int, default=None,
+                      help="walk up from this pid to find the agent CLI (Windows hooks)")
     wc_p.add_argument("--harness", default=None, help="harness (claude, codex)")
     wc_p.add_argument("--role", default=None, help="role (overrides derivation)")
     wc_p.add_argument("--slug", default=None, help="task slug (overrides derivation)")

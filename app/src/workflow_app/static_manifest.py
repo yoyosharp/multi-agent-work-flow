@@ -59,6 +59,9 @@ STATIC_FILES: tuple[tuple[str, str, str], ...] = (
     ("hooks/domain-guard.sh", ".claude/hooks/domain-guard.sh", "claude"),
     ("hooks/wake-gate.sh", ".claude/hooks/wake-gate.sh", "claude"),
     ("hooks/domain-guard-codex.sh", ".codex/hooks/domain-guard.sh", "codex"),
+    ("hooks/domain-guard.ps1", ".claude/hooks/domain-guard.ps1", "claude"),
+    ("hooks/wake-gate.ps1", ".claude/hooks/wake-gate.ps1", "claude"),
+    ("hooks/domain-guard-codex.ps1", ".codex/hooks/domain-guard.ps1", "codex"),
     ("boot-instruction.md", ".workflow/boot-instruction.md", "both"),
     ("commands/control-plane.md", ".claude/commands/control-plane.md", "claude"),
     ("commands/worker.md", ".claude/commands/worker.md", "claude"),
@@ -74,11 +77,42 @@ def app_binary_path() -> str:
     PATH lookup, then the bare name, when the sibling binary is absent
     (e.g. running from a source tree without an install)."""
     name = "workflow-app.exe" if os.name == "nt" else "workflow-app"
-    sibling = Path(sys.executable).parent / name
-    if sibling.is_file():
-        return str(sibling.resolve())
+    interpreter_dir = Path(sys.executable).resolve().parent
+    candidates = [interpreter_dir / name]
+    if os.name == "nt":
+        candidates.append(interpreter_dir / "Scripts" / name)
+    for candidate in candidates:
+        if candidate.is_file():
+            return str(candidate.resolve())
     found = shutil.which("workflow-app")
-    return str(Path(found).resolve()) if found else "workflow-app"
+    if found:
+        return str(Path(found).resolve())
+    if os.name == "nt":
+        # Source-tree fallback: run from the repo without a pip console
+        # script. The launcher is an absolute command path, so MCP/hook
+        # registration never depends on PATH.
+        launcher = Path(__file__).resolve().parent.parent.parent / "workflow-app.cmd"
+        if launcher.is_file():
+            return str(launcher.resolve())
+    return "workflow-app"
+
+
+def home_dir() -> Path:
+    """The user home directory, honoring HOME before the Windows profile.
+
+    ``Path.home()`` ignores HOME on Windows and reads USERPROFILE, which
+    makes test homes and POSIX-style tool configs disagree. Prefer HOME when
+    set, then USERPROFILE, then pathlib's native fallback."""
+    for key in ("HOME", "USERPROFILE"):
+        value = os.environ.get(key)
+        if value:
+            return Path(value)
+    return Path.home()
+
+
+def _static_text(path: Path) -> str:
+    """Read a shipped static file with platform-independent LF endings."""
+    return path.read_text(encoding="utf-8")
 
 
 def _sha256(data: bytes) -> str:
@@ -86,9 +120,11 @@ def _sha256(data: bytes) -> str:
 
 
 def _substitute(text: str, mcp_command: str, hooks_dir: Path) -> str:
+    ps_command = "'" + mcp_command.replace("'", "''") + "'"
     return (
         text.replace("{{APP_COMMAND}}", mcp_command)
         .replace("{{MCP_COMMAND}}", mcp_command)
+        .replace("{{PS_APP_COMMAND}}", ps_command)
         .replace("{{HOOKS_DIR}}", str(hooks_dir))
     )
 
@@ -103,7 +139,8 @@ def build_shipped_manifest() -> dict[str, Any]:
         if not path.is_file():
             raise FileNotFoundError(f"static file missing from the bootstrap tree: {path}")
         files.append(
-            {"src": src, "dest": dest, "harness": harness, "sha256": _sha256(path.read_bytes())}
+            {"src": src, "dest": dest, "harness": harness,
+             "sha256": _sha256(_static_text(path).encode("utf-8"))}
         )
     return {"app_version": __version__, "files": files}
 
@@ -157,7 +194,7 @@ def _expected_hash(entry: dict[str, str], harness: str, project_dir: str | Path,
     """The hash the installed file should have: the shipped file after the
     install substitution. Files with no placeholders hash identically."""
     src = BOOTSTRAP_DIR / entry["src"]
-    text = src.read_text(encoding="utf-8")
+    text = _static_text(src)
     return _sha256(_substitute(text, mcp_command, _hooks_dir(harness, project_dir)).encode("utf-8"))
 
 
@@ -265,20 +302,20 @@ def apply_static_files(project_dir: str | Path, harness: str,
     for dest in diff["added"] + diff["modified"]:
         entry = shipped_by_dest[dest]
         src = BOOTSTRAP_DIR / entry["src"]
-        text = _substitute(src.read_text(encoding="utf-8"), mcp_command, hooks_dir)
+        text = _substitute(_static_text(src), mcp_command, hooks_dir)
         target = project / dest
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
+        target.write_text(text, encoding="utf-8", newline="\n")
         if target.suffix == ".sh":
             target.chmod(0o755)
         applied.append(str(target))
     for old, new in diff["renamed"]:
         entry = shipped_by_dest[new]
         src = BOOTSTRAP_DIR / entry["src"]
-        text = _substitute(src.read_text(encoding="utf-8"), mcp_command, hooks_dir)
+        text = _substitute(_static_text(src), mcp_command, hooks_dir)
         target = project / new
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
+        target.write_text(text, encoding="utf-8", newline="\n")
         if target.suffix == ".sh":
             target.chmod(0o755)
         applied.append(str(target))
@@ -287,13 +324,20 @@ def apply_static_files(project_dir: str | Path, harness: str,
         (project / dest).unlink(missing_ok=True)
     # The installed manifest records the new state (the files now in the
     # project, with their installed hashes, and the app version).
-    new_files: list[dict[str, str]] = []
+    new_files_by_dest: dict[str, dict[str, str]] = {}
+    if installed is not None:
+        for entry in installed["files"]:
+            if entry.get("harness") not in (harness, "both"):
+                dest = str(entry.get("dest") or "")
+                if dest:
+                    new_files_by_dest[dest] = dict(entry)
     for dest, entry in shipped_by_dest.items():
-        new_files.append(_installed_entry(dest, entry["harness"], project))
+        new_files_by_dest[dest] = _installed_entry(dest, entry["harness"], project)
+    new_files = [new_files_by_dest[dest] for dest in sorted(new_files_by_dest)]
     manifest_path = installed_manifest_path(project)
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(
         json.dumps({"app_version": __version__, "files": new_files}, indent=2) + "\n",
-        encoding="utf-8",
+        encoding="utf-8", newline="\n",
     )
     return {**diff, "installed": applied, "manifest": str(manifest_path)}

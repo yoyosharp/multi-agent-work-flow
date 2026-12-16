@@ -38,7 +38,12 @@ with the caller's agent_id. An unregistered caller counts as the plane
 from __future__ import annotations
 
 import os
+import re
+import shutil
+import signal
+import socket
 import subprocess
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -74,27 +79,441 @@ def compose_agent_id(pid: int | None, harness: str | None, cmdline: str | None =
 
 
 # --- live-process identity (helper binding liveness) -----------------------
-# The guard hook scripts carry the same is_agent_cmd matcher in shell; a
-# test diffs the two. These live here (not guard.py) because the helper
-# binding lifecycle needs them and guard.py already imports from roles.
+# The POSIX hook scripts carry the same is_agent_cmd matcher in shell; the
+# Windows hooks delegate process discovery to the app CLI, so the logic lives
+# here once. The matcher covers native executables, npm .cmd shims, and the
+# node/cmd wrappers those shims use.
+
+_CMD_TOKEN_RE = re.compile(r'"([^"]*)"|\'([^\']*)\'|(\S+)')
+_AGENT_STEMS = ("claude", "codex")
+_WRAPPER_STEMS = {
+    "sh", "bash", "dash", "zsh", "node", "nodejs", "cmd", "powershell",
+    "pwsh", "python", "python3", "py",
+}
+_WRAPPER_SWITCHES = {
+    "-c", "-m", "-file", "-command", "-encodedcommand", "-noprofile",
+    "-noninteractive", "-executionpolicy", "-version", "/c", "/k", "/d", "/s",
+}
+_WRAPPER_WORDS = {"call", "start", "&"}
+_EXEC_SUFFIXES = (".exe", ".cmd", ".bat", ".com", ".ps1", ".js", ".mjs", ".cjs")
+
+
+def _cmd_tokens(cmdline: str) -> list[str]:
+    tokens: list[str] = []
+    for quoted, single, plain in _CMD_TOKEN_RE.findall(cmdline or ""):
+        token = quoted or single or plain
+        if token:
+            tokens.append(token)
+    return tokens
+
+
+def _basename_any(path: str) -> str:
+    return re.split(r"[\\/]", path.strip().strip("\"'"))[-1]
+
+
+def _stem_any(token: str) -> str:
+    base = _basename_any(token).lower()
+    for suffix in _EXEC_SUFFIXES:
+        if base.endswith(suffix):
+            return base[: -len(suffix)]
+    return base
+
+
+def _agent_from_token(token: str) -> str | None:
+    stem = _stem_any(token)
+    if stem in _AGENT_STEMS:
+        return stem
+    normalized = token.replace("\\", "/").lower()
+    if "/@openai/codex/" in normalized or normalized.endswith("/codex.js"):
+        return "codex"
+    if "/@anthropic-ai/claude-code/" in normalized or "/claude-code/" in normalized:
+        return "claude"
+    return None
+
+
+def agent_from_cmdline(cmdline: str) -> str | None:
+    """The harness name carried by a process command line, or None."""
+    tokens = _cmd_tokens(cmdline)
+    if not tokens:
+        return None
+    first = _stem_any(tokens[0])
+    direct = _agent_from_token(tokens[0])
+    if direct:
+        return direct
+    if first not in _WRAPPER_STEMS:
+        return None
+    for token in tokens[1:]:
+        lowered = token.lower()
+        if lowered in _WRAPPER_SWITCHES or lowered in _WRAPPER_WORDS:
+            continue
+        if lowered.startswith("-"):
+            continue
+        found = _agent_from_token(token)
+        if found:
+            return found
+        if _stem_any(token) in _WRAPPER_STEMS:
+            continue
+        return None
+    return None
+
 
 def is_agent_cmd(cmdline: str) -> bool:
-    """The v6 agent-cmd matcher, extended for codex (kept identical in the
-    hook scripts; a test diffs the two). argv0 basename is claude/codex, or
-    sh|bash|dash|zsh|node + argv1 basename claude/codex."""
-    parts = cmdline.split()
-    if not parts:
-        return False
-    first = os.path.basename(parts[0])
-    if first in ("claude", "codex"):
-        return True
-    if first in ("sh", "bash", "dash", "zsh", "node") and len(parts) > 1:
-        return os.path.basename(parts[1]) in ("claude", "codex")
-    return False
+    """True for a direct agent executable or a shell/node/cmd wrapper around
+    one. Handles both POSIX and Windows path separators and extensions."""
+    return agent_from_cmdline(cmdline) is not None
+
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
+    _iphlp = ctypes.WinDLL("iphlpapi", use_last_error=True)
+    _PTR_SIZE = ctypes.sizeof(ctypes.c_void_p)
+    _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    _PROCESS_QUERY_INFORMATION = 0x0400
+    _PROCESS_VM_READ = 0x0010
+    _PROCESS_TERMINATE = 0x0001
+    _SYNCHRONIZE = 0x00100000
+    _ERROR_INSUFFICIENT_BUFFER = 122
+    _ERROR_ACCESS_DENIED = 5
+    _CREATE_NO_WINDOW = 0x08000000
+    _STILL_ACTIVE = 259
+    _WAIT_OBJECT_0 = 0
+    _WAIT_TIMEOUT = 0x102
+
+    _k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _k32.OpenProcess.restype = wintypes.HANDLE
+    _k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _k32.CloseHandle.restype = wintypes.BOOL
+    _k32.ReadProcessMemory.argtypes = [
+        wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t),
+    ]
+    _k32.ReadProcessMemory.restype = wintypes.BOOL
+    _k32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    _k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+    _k32.GetProcessTimes.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME),
+        ctypes.POINTER(wintypes.FILETIME),
+    ]
+    _k32.GetProcessTimes.restype = wintypes.BOOL
+    _k32.GetExitCodeProcess.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD),
+    ]
+    _k32.GetExitCodeProcess.restype = wintypes.BOOL
+    _k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    _k32.WaitForSingleObject.restype = wintypes.DWORD
+    _k32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    _k32.TerminateProcess.restype = wintypes.BOOL
+    _k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    _k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    _k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    _k32.Process32FirstW.restype = wintypes.BOOL
+    _k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    _k32.Process32NextW.restype = wintypes.BOOL
+    _ntdll.NtQueryInformationProcess.argtypes = [
+        wintypes.HANDLE, wintypes.ULONG, ctypes.c_void_p,
+        wintypes.ULONG, ctypes.POINTER(wintypes.ULONG),
+    ]
+    _ntdll.NtQueryInformationProcess.restype = wintypes.ULONG
+    _iphlp.GetExtendedTcpTable.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL,
+        wintypes.ULONG, wintypes.ULONG, wintypes.ULONG,
+    ]
+    _iphlp.GetExtendedTcpTable.restype = wintypes.DWORD
+
+    class _PROCESS_BASIC_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("Reserved1", ctypes.c_void_p),
+            ("PebBaseAddress", ctypes.c_void_p),
+            ("Reserved2", ctypes.c_void_p * 2),
+            ("UniqueProcessId", ctypes.c_void_p),
+            ("InheritedFromUniqueProcessId", ctypes.c_void_p),
+        ]
+
+    class _PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.c_void_p),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", wintypes.WCHAR * 260),
+        ]
+
+    class _MIB_TCPROW_OWNER_PID(ctypes.Structure):
+        _fields_ = [
+            ("dwState", wintypes.DWORD),
+            ("dwLocalAddr", wintypes.DWORD),
+            ("dwLocalPort", wintypes.DWORD),
+            ("dwRemoteAddr", wintypes.DWORD),
+            ("dwRemotePort", wintypes.DWORD),
+            ("dwOwningPid", wintypes.DWORD),
+        ]
+
+    class _MIB_TCP6ROW_OWNER_PID(ctypes.Structure):
+        _fields_ = [
+            ("ucLocalAddr", ctypes.c_ubyte * 16),
+            ("dwLocalScopeId", wintypes.DWORD),
+            ("dwLocalPort", wintypes.DWORD),
+            ("ucRemoteAddr", ctypes.c_ubyte * 16),
+            ("dwRemoteScopeId", wintypes.DWORD),
+            ("dwRemotePort", wintypes.DWORD),
+            ("dwState", wintypes.DWORD),
+            ("dwOwningPid", wintypes.DWORD),
+        ]
+
+    def _open_process(pid: int, access: int) -> int | None:
+        if pid <= 0:
+            return None
+        handle = _k32.OpenProcess(access, False, int(pid))
+        return int(handle) if handle else None
+
+    def _close_handle(handle: int) -> None:
+        try:
+            _k32.CloseHandle(handle)
+        except Exception:
+            pass
+
+    def _read_process_memory(handle: int, address: int, size: int) -> bytes | None:
+        if not address or size <= 0:
+            return None
+        buf = ctypes.create_string_buffer(size)
+        read = ctypes.c_size_t()
+        ok = _k32.ReadProcessMemory(
+            handle, ctypes.c_void_p(address), buf, size, ctypes.byref(read)
+        )
+        if not ok:
+            return None
+        return buf.raw[: read.value]
+
+    def _read_unicode_string(handle: int, address: int) -> str:
+        head_size = _PTR_SIZE * 2
+        raw = _read_process_memory(handle, address, head_size)
+        if not raw or len(raw) < 4:
+            return ""
+        length = int.from_bytes(raw[:2], "little")
+        if length <= 0 or length > 65535:
+            return ""
+        buf_ptr = int.from_bytes(raw[_PTR_SIZE : _PTR_SIZE * 2], "little")
+        data = _read_process_memory(handle, buf_ptr, length)
+        return data.decode("utf-16-le", "replace") if data else ""
+
+    def _query_pbi(handle: int) -> _PROCESS_BASIC_INFORMATION | None:
+        pbi = _PROCESS_BASIC_INFORMATION()
+        returned = wintypes.ULONG()
+        status = _ntdll.NtQueryInformationProcess(
+            handle, 0, ctypes.byref(pbi), ctypes.sizeof(pbi), ctypes.byref(returned)
+        )
+        return pbi if status == 0 else None
+
+    def _windows_peb_details(pid: int) -> tuple[str, str, int | None]:
+        handle = _open_process(pid, _PROCESS_QUERY_INFORMATION | _PROCESS_VM_READ)
+        if handle is None:
+            return "", "", None
+        try:
+            pbi = _query_pbi(handle)
+            if pbi is None:
+                return "", "", None
+            ppid = int(pbi.InheritedFromUniqueProcessId or 0) or None
+            peb = int(pbi.PebBaseAddress or 0)
+            params_off = 0x20 if _PTR_SIZE == 8 else 0x10
+            raw_params = _read_process_memory(handle, peb + params_off, _PTR_SIZE)
+            if not raw_params:
+                return "", "", ppid
+            params = int.from_bytes(raw_params, "little")
+            cmd_off = 0x70 if _PTR_SIZE == 8 else 0x40
+            cwd_off = 0x38 if _PTR_SIZE == 8 else 0x24
+            return (
+                _read_unicode_string(handle, params + cmd_off),
+                _read_unicode_string(handle, params + cwd_off),
+                ppid,
+            )
+        finally:
+            _close_handle(handle)
+
+    def _windows_image_path(pid: int) -> str:
+        handle = _open_process(
+            pid, _PROCESS_QUERY_LIMITED_INFORMATION | _SYNCHRONIZE
+        )
+        if handle is None:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(32768)
+            size = wintypes.DWORD(len(buf))
+            if _k32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return buf.value
+            return ""
+        finally:
+            _close_handle(handle)
+
+    def _windows_cim_cmdline(pid: int) -> str:
+        ps = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
+        if not ps:
+            return ""
+        script = (
+            "$p = Get-CimInstance Win32_Process -Filter "
+            f"'ProcessId = {int(pid)}' -ErrorAction SilentlyContinue; "
+            "if ($p) { $p.CommandLine }"
+        )
+        try:
+            out = subprocess.run(
+                [ps, "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True, text=True, timeout=5,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+            return out.stdout.strip() if out.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    def _windows_parent_map() -> dict[int, int]:
+        snapshot = _k32.CreateToolhelp32Snapshot(0x2, 0)
+        if not snapshot or int(snapshot) == -1:
+            return {}
+        result: dict[int, int] = {}
+        try:
+            entry = _PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+            if _k32.Process32FirstW(snapshot, ctypes.byref(entry)):
+                while True:
+                    result[int(entry.th32ProcessID)] = int(entry.th32ParentProcessID)
+                    if not _k32.Process32NextW(snapshot, ctypes.byref(entry)):
+                        break
+        finally:
+            _close_handle(snapshot)
+        return result
+
+    def _windows_listening_pids(port: int) -> set[int]:
+        owners: set[int] = set()
+        for family, row_type in (
+            (2, _MIB_TCPROW_OWNER_PID),               # AF_INET
+            (23, _MIB_TCP6ROW_OWNER_PID),             # AF_INET6
+        ):
+            size = wintypes.DWORD(0)
+            status = _iphlp.GetExtendedTcpTable(
+                None, ctypes.byref(size), False, family, 3, 0
+            )
+            if status != _ERROR_INSUFFICIENT_BUFFER:
+                continue
+            buf = ctypes.create_string_buffer(size.value)
+            status = _iphlp.GetExtendedTcpTable(
+                ctypes.cast(buf, ctypes.c_void_p), ctypes.byref(size),
+                False, family, 3, 0,
+            )
+            if status != 0 or len(buf.raw) < 4:
+                continue
+            count = int.from_bytes(buf.raw[:4], "little")
+            offset = 4
+            row_size = ctypes.sizeof(row_type)
+            for _ in range(count):
+                raw = buf.raw[offset : offset + row_size]
+                if len(raw) < row_size:
+                    break
+                row = row_type.from_buffer_copy(raw)
+                if socket.ntohs(int(row.dwLocalPort) & 0xFFFF) == port:
+                    owners.add(int(row.dwOwningPid))
+                offset += row_size
+        return owners
+
+    def _windows_start_time(pid: int) -> int | None:
+        handle = _open_process(pid, _PROCESS_QUERY_LIMITED_INFORMATION)
+        if handle is None:
+            handle = _open_process(pid, _PROCESS_QUERY_INFORMATION)
+        if handle is None:
+            return None
+        try:
+            created = wintypes.FILETIME()
+            exited = wintypes.FILETIME()
+            kernel = wintypes.FILETIME()
+            user = wintypes.FILETIME()
+            if not _k32.GetProcessTimes(
+                handle, ctypes.byref(created), ctypes.byref(exited),
+                ctypes.byref(kernel), ctypes.byref(user),
+            ):
+                return None
+            return (int(created.dwHighDateTime) << 32) | int(created.dwLowDateTime)
+        finally:
+            _close_handle(handle)
+
+    def _windows_pid_alive(pid: int) -> bool:
+        if pid <= 0:
+            return False
+        handle = _open_process(pid, _PROCESS_QUERY_LIMITED_INFORMATION)
+        if handle is None:
+            # Access denied means the process exists but is protected; any
+            # other failure (invalid parameter) means it is gone.
+            return ctypes.get_last_error() == _ERROR_ACCESS_DENIED
+        try:
+            wait = _k32.WaitForSingleObject(handle, 0)
+            if wait == _WAIT_TIMEOUT:
+                return True
+            if wait == _WAIT_OBJECT_0:
+                return False
+            code = wintypes.DWORD()
+            if _k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return int(code.value) == _STILL_ACTIVE
+            return False
+        finally:
+            _close_handle(handle)
+
+    def _windows_descendants(pid: int) -> list[int]:
+        children: dict[int, list[int]] = {}
+        for child, parent in _windows_parent_map().items():
+            children.setdefault(parent, []).append(child)
+        ordered: list[int] = []
+        queue = [pid]
+        seen = {pid}
+        while queue:
+            current = queue.pop(0)
+            for child in children.get(current, []):
+                if child in seen:
+                    continue
+                seen.add(child)
+                ordered.append(child)
+                queue.append(child)
+        return ordered
+
+    def _windows_terminate_pid(pid: int) -> bool:
+        handle = _open_process(pid, _PROCESS_TERMINATE)
+        if handle is None:
+            return False
+        try:
+            return bool(_k32.TerminateProcess(handle, 1))
+        finally:
+            _close_handle(handle)
+
+    def _windows_terminate_tree(pid: int) -> bool:
+        if not _windows_pid_alive(pid):
+            return False
+        descendants = list(reversed(_windows_descendants(pid)))
+        killed = False
+        for target in [*descendants, pid]:
+            if _windows_terminate_pid(target):
+                killed = True
+        return killed
 
 
 def proc_cmdline(pid: int) -> str:
-    """The process cmdline (Linux /proc; Darwin ps). '' when unreadable."""
+    """The process command line. Linux: /proc; macOS/BSD: ps; Windows:
+    PEB first (works under the Codex sandbox), then CIM, then image path."""
+    if os.name == "nt":
+        cmdline, _, _ = _windows_peb_details(pid)
+        if cmdline.strip():
+            return cmdline.strip()
+        cmdline = _windows_cim_cmdline(pid)
+        if cmdline:
+            return cmdline
+        return _windows_image_path(pid)
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
         return raw.replace(b"\0", b" ").decode("utf-8", "replace").strip()
@@ -110,7 +529,83 @@ def proc_cmdline(pid: int) -> str:
         return ""
 
 
+def proc_cwd(pid: int) -> str:
+    """The live working directory of a process, or '' when unreadable."""
+    if os.name == "nt":
+        _, cwd, _ = _windows_peb_details(pid)
+        return cwd
+    try:
+        return os.readlink(f"/proc/{pid}/cwd")
+    except OSError:
+        pass
+    try:
+        out = subprocess.run(
+            ["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
+            capture_output=True, text=True, timeout=5,
+        )
+        for line in out.stdout.splitlines():
+            if line.startswith("n"):
+                return line[1:]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
+def proc_parent_pid(pid: int) -> int | None:
+    """The parent process id, or None when it cannot be read."""
+    if os.name == "nt":
+        parent = _windows_parent_map().get(int(pid))
+        if parent:
+            return parent
+        handle = _open_process(pid, _PROCESS_QUERY_LIMITED_INFORMATION)
+        if handle is None:
+            return None
+        try:
+            pbi = _query_pbi(handle)
+            if pbi is None or not pbi.InheritedFromUniqueProcessId:
+                return None
+            return int(pbi.InheritedFromUniqueProcessId)
+        finally:
+            _close_handle(handle)
+    try:
+        status = Path(f"/proc/{pid}/status").read_text(encoding="utf-8", errors="replace")
+        return int(status.split("PPid:")[1].split()[0])
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        out = subprocess.run(
+            ["ps", "-o", "ppid=", "-p", str(pid)],
+            capture_output=True, text=True, timeout=5,
+        )
+        text = out.stdout.strip()
+        return int(text) if text else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def find_agent_pid(start_pid: int | None = None) -> int | None:
+    """Walk up from start_pid (default: this process) to the agent CLI
+    process. The Windows hooks rely on the CLI doing this walk because WMI is
+    unavailable inside the Codex sandbox."""
+    pid = int(start_pid or os.getpid())
+    seen: set[int] = set()
+    while pid and pid not in (0, 1) and pid not in seen:
+        seen.add(pid)
+        ppid = proc_parent_pid(pid)
+        if not ppid or ppid == pid:
+            return None
+        if is_agent_cmd(proc_cmdline(ppid)):
+            return ppid
+        pid = ppid
+    return None
+
+
 def pid_alive(pid: int) -> bool:
+    if os.name == "nt":
+        try:
+            return _windows_pid_alive(int(pid))
+        except (OSError, ValueError):
+            return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -123,10 +618,12 @@ def pid_alive(pid: int) -> bool:
 
 
 def process_start_time(pid: int) -> int | None:
-    """The process start time, stable for the life of the process and
-    different for a later process reusing the pid. Linux: /proc/<pid>/stat
-    starttime (clock ticks since boot). Darwin: `ps -o lstart=` as epoch
-    seconds. None when it cannot be read."""
+    """A process start stamp, stable for the life of the process and
+    different for a later process reusing the pid. Linux uses clock ticks
+    since boot, macOS epoch seconds, and Windows the FILETIME creation
+    stamp. None when it cannot be read."""
+    if os.name == "nt":
+        return _windows_start_time(pid)
     try:
         stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
         # comm (field 2) may contain spaces/parens; fields after the last
@@ -148,6 +645,116 @@ def process_start_time(pid: int) -> int | None:
         return int(datetime.strptime(text, "%a %b %d %H:%M:%S %Y").timestamp())
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
+
+
+def pid_holds_port(pid: int, port: int) -> bool:
+    """True when pid owns a listening TCP socket on the port."""
+    if os.name == "nt":
+        return int(pid) in _windows_listening_pids(int(port))
+    try:
+        hexport = f"{port:04X}"
+    except (TypeError, ValueError):
+        return False
+    inodes: set[str] = set()
+    for name in ("tcp", "tcp6"):
+        try:
+            lines = Path(f"/proc/net/{name}").read_text().splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 10 or parts[1].split(":")[-1] != hexport or parts[3] != "0A":
+                continue
+            inode = parts[9]
+            if inode != "0":
+                inodes.add(inode)
+    if not inodes:
+        return False
+    fd_dir = Path(f"/proc/{pid}/fd")
+    try:
+        for fd in fd_dir.iterdir():
+            try:
+                link = os.readlink(fd)
+            except OSError:
+                continue
+            if link.startswith("socket:[") and link[8:-1] in inodes:
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def terminate_process_tree(pid: int) -> bool:
+    """Force-terminate a process and its children. Returns False when the
+    process was already gone."""
+    target_pid = int(pid)
+    if not pid_alive(target_pid):
+        return False
+    if os.name == "nt":
+        try:
+            _windows_terminate_tree(target_pid)
+        except OSError:
+            pass
+        deadline = time.time() + 5.0
+        while time.time() < deadline:
+            if not pid_alive(target_pid):
+                return True
+            time.sleep(0.05)
+        taskkill = shutil.which("taskkill.exe") or shutil.which("taskkill")
+        if taskkill:
+            try:
+                result = subprocess.run(
+                    [taskkill, "/PID", str(target_pid), "/T", "/F"],
+                    capture_output=True, text=True, timeout=15,
+                    creationflags=_CREATE_NO_WINDOW,
+                )
+                if result.returncode == 0:
+                    deadline = time.time() + 5.0
+                    while time.time() < deadline:
+                        if not pid_alive(target_pid):
+                            return True
+                        time.sleep(0.05)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        try:
+            os.kill(target_pid, signal.SIGTERM)
+            deadline = time.time() + 2.0
+            while time.time() < deadline:
+                if not pid_alive(target_pid):
+                    return True
+                time.sleep(0.05)
+            return not pid_alive(target_pid)
+        except (ProcessLookupError, PermissionError, OSError):
+            return False
+    import sys
+
+    signalled = False
+    try:
+        os.killpg(pid, signal.SIGTERM)
+        signalled = True
+    except (ProcessLookupError, PermissionError):
+        pass
+    try:
+        os.kill(pid, signal.SIGTERM)
+        signalled = True
+    except (ProcessLookupError, PermissionError):
+        pass
+    if not signalled:
+        return False
+    deadline = time.time() + 5.0
+    while time.time() < deadline:
+        if not pid_alive(pid):
+            return True
+        time.sleep(0.1)
+    for killer in (
+        lambda: os.killpg(pid, signal.SIGKILL),
+        lambda: os.kill(pid, signal.SIGKILL),
+    ):
+        try:
+            killer()
+        except (ProcessLookupError, PermissionError):
+            pass
+    return not pid_alive(pid)
 
 
 def helper_binding_live(row: dict[str, Any]) -> bool:
@@ -282,7 +889,13 @@ def resolve_project_from_cwd(
     matches: list[tuple[int, str]] = []
     for row in rows:
         repo = os.path.normpath(os.path.abspath(str(row.get("repo") or "")))
-        if cwd_abs == repo or cwd_abs.startswith(repo.rstrip("/") + "/"):
+        try:
+            contained = os.path.commonpath(
+                [os.path.normcase(cwd_abs), os.path.normcase(repo)]
+            ) == os.path.normcase(repo)
+        except ValueError:
+            contained = False
+        if contained:
             matches.append((len(repo), str(row["project_id"])))
     if not matches:
         raise RoleError(

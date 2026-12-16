@@ -240,6 +240,8 @@ def test_migrations_roll_forward_and_back() -> None:
         assert "0014_audit_columns" in applied_migrations(engine)
         assert "0015_app_version" in applied_migrations(engine)
         assert "0016_helper_binding" in applied_migrations(engine)
+        assert "0017_windows_guard_policy" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0017_windows_guard_policy")
         rollback_migration(engine, MIGRATIONS_DIR, "0016_helper_binding")
         rollback_migration(engine, MIGRATIONS_DIR, "0015_app_version")
         rollback_migration(engine, MIGRATIONS_DIR, "0014_audit_columns")
@@ -263,6 +265,7 @@ def test_migrations_roll_forward_and_back() -> None:
             "0008_scenarios", "0009_import_receipts", "0010_project_version",
             "0011_app_version", "0012_topology", "0013_app_version",
             "0014_audit_columns", "0015_app_version", "0016_helper_binding",
+            "0017_windows_guard_policy",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)

@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 import os
-import signal
+import shutil
 import subprocess
 import time
 from dataclasses import dataclass
@@ -35,6 +35,12 @@ from typing import Any
 
 from workflow_app.bootstrap import BOOT_INSTRUCTION
 from workflow_app.db import Engine, parse_json, use_actor
+from workflow_app.roles import (
+    agent_from_cmdline,
+    pid_alive,
+    proc_cmdline,
+    terminate_process_tree,
+)
 
 # Sandbox policy for spawned workers (a harness mechanic, not a design
 # decision): --approve-for-me routes approval requests through automatic
@@ -72,53 +78,18 @@ class Adapter:
         raise NotImplementedError
 
     def stop(self, pid: int) -> bool:
-        """Terminate a spawned agent process. SIGTERM to the process group,
-        then SIGKILL if it lingers; waits for it to actually die (a zombie
-        still answers kill(pid, 0) but has an empty cmdline, so is_alive is
-        the real liveness check). Returns True if a process was signalled."""
-        signalled = False
-        try:
-            os.killpg(pid, signal.SIGTERM)
-            signalled = True
-        except (ProcessLookupError, PermissionError):
-            pass
-        try:
-            os.kill(pid, signal.SIGTERM)
-            signalled = True
-        except (ProcessLookupError, PermissionError):
-            pass
-        if not signalled:
-            return False
-        for sig in (None, signal.SIGKILL):
-            deadline = time.time() + 5.0
-            while time.time() < deadline:
-                if not self.is_alive(pid):
-                    return True
-                time.sleep(0.1)
-            if sig is not None:
-                break
-            try:
-                os.killpg(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
-        return not self.is_alive(pid)
+        """Terminate a spawned agent and its children (process group on
+        POSIX, taskkill /T /F on Windows). Returns False when already gone."""
+        return terminate_process_tree(pid)
 
     def is_alive(self, pid: int) -> bool:
         """True iff the pid is alive AND it is still the harness agent process."""
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+        if not pid_alive(pid):
             return False
-        except PermissionError:
-            return True
         return self._is_agent_process(pid)
 
     def _is_agent_process(self, pid: int) -> bool:
-        raise NotImplementedError
+        return agent_from_cmdline(proc_cmdline(pid)) == self.harness
 
     def rejoin(
         self, session_id: str, prompt: str, cwd: str, log_dir: str
@@ -127,11 +98,7 @@ class Adapter:
 
 
 def _proc_cmdline(pid: int) -> str:
-    try:
-        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
-    except OSError:
-        return ""
-    return raw.replace(b"\0", b" ").decode("utf-8", "replace").strip()
+    return proc_cmdline(pid)
 
 
 def _log_path(log_dir: str, task_id: str, phase: str) -> Path:
@@ -167,20 +134,54 @@ def _wait_for_session(log_path: Path, key: str, timeout_s: float = 5.0) -> str |
 
 def _launch(command: list[str], cwd: str, log_path: Path) -> subprocess.Popen:
     """Start a detached agent process (new session, stdin closed, output to the log)."""
+    launch_command = _resolve_launch_command(command)
     log_file = log_path.open("ab")
     try:
-        proc = subprocess.Popen(
-            command,
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=log_file,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-            close_fds=True,
-        )
+        options: dict[str, Any] = {
+            "cwd": cwd,
+            "stdin": subprocess.DEVNULL,
+            "stdout": log_file,
+            "stderr": subprocess.STDOUT,
+            "close_fds": True,
+        }
+        if os.name == "nt":
+            options["creationflags"] = (
+                getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+                | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            )
+        else:
+            options["start_new_session"] = True
+        proc = subprocess.Popen(launch_command, **options)
     finally:
         log_file.close()
     return proc
+
+
+def _resolve_launch_command(command: list[str]) -> list[str]:
+    """Resolve Windows npm/shell shims into a directly spawnable command.
+
+    CreateProcess does not execute .cmd/.bat or .ps1 files directly, and npm
+    installs the harness CLIs as .cmd shims on Windows. POSIX commands pass
+    through unchanged."""
+    if os.name != "nt" or not command:
+        return command
+    head = str(command[0])
+    resolved = shutil.which(head) or head
+    suffix = Path(resolved).suffix.lower()
+    if suffix in (".cmd", ".bat"):
+        comspec = os.environ.get("COMSPEC") or "cmd.exe"
+        return [comspec, "/d", "/c", "call", resolved, *command[1:]]
+    if suffix == ".ps1":
+        powershell = (
+            shutil.which("powershell.exe")
+            or shutil.which("pwsh.exe")
+            or "powershell.exe"
+        )
+        return [
+            powershell, "-NoProfile", "-NonInteractive",
+            "-ExecutionPolicy", "Bypass", "-File", resolved, *command[1:],
+        ]
+    return [resolved, *command[1:]]
 
 
 class CodexAdapter(Adapter):
@@ -211,9 +212,6 @@ class CodexAdapter(Adapter):
         proc = _launch(command, cwd, log)
         session_id = _wait_for_session(log, "thread_id")
         return SpawnResult(proc.pid, "codex", session_id, str(log), command)
-
-    def _is_agent_process(self, pid: int) -> bool:
-        return os.path.basename(_proc_cmdline(pid).split(" ")[0]) == "codex"
 
     def rejoin(
         self, session_id: str, prompt: str, cwd: str, log_dir: str
@@ -252,18 +250,6 @@ class ClaudeAdapter(Adapter):
         proc = _launch(command, cwd, log)
         session_id = _wait_for_session(log, "session_id")
         return SpawnResult(proc.pid, "claude", session_id, str(log), command)
-
-    def _is_agent_process(self, pid: int) -> bool:
-        cmdline = _proc_cmdline(pid)
-        if not cmdline:
-            return False
-        parts = cmdline.split(" ")
-        first = os.path.basename(parts[0])
-        if first == "claude":
-            return True
-        if first in ("sh", "bash", "dash", "zsh", "node") and len(parts) > 1:
-            return os.path.basename(parts[1]) == "claude"
-        return False
 
     def rejoin(
         self, session_id: str, prompt: str, cwd: str, log_dir: str

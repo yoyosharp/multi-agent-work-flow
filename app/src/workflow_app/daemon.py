@@ -22,6 +22,7 @@ from pathlib import Path
 
 from workflow_app.config import Config, load_config
 from workflow_app.db import Engine, connect, use_actor
+from workflow_app.roles import pid_alive, terminate_process_tree
 from workflow_app.update import apply_migrations
 
 DEFAULT_MIGRATIONS_DIR = Path(__file__).resolve().parent.parent.parent / "migrations"
@@ -160,17 +161,11 @@ def is_daemon_running(config: Config | None = None) -> bool:
         pid = int(pidfile.read_text(encoding="utf-8").strip())
     except ValueError:
         return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True  # the pid exists but is not ours — treat as running
-    return True
+    return pid_alive(pid)
 
 
 def shutdown_daemon(config: Config | None = None) -> bool:
-    """Send SIGTERM to the recorded daemon pid. Returns True if one was signalled."""
+    """Stop the recorded daemon pid. Returns True if one was signalled."""
     cfg = config or load_config()
     pidfile = Path(cfg.run_dir) / "daemon.pid"
     if not pidfile.exists():
@@ -179,9 +174,7 @@ def shutdown_daemon(config: Config | None = None) -> bool:
         pid = int(pidfile.read_text(encoding="utf-8").strip())
     except ValueError:
         return False
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
+    if not terminate_process_tree(pid):
         pidfile.unlink(missing_ok=True)
         return False
     return True

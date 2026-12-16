@@ -34,16 +34,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from workflow_app import __version__
 from workflow_app.config import Config
 from workflow_app.db import Engine
+from workflow_app.static_manifest import home_dir
 from workflow_app.update import applied_migrations
 
 APP_DIR = Path(__file__).resolve().parent.parent.parent
@@ -72,25 +74,51 @@ def _dsn_parts(dsn: str) -> dict[str, str]:
     if parsed.scheme not in ("postgresql", "postgres"):
         raise ValueError(f"not a postgres DSN: {dsn!r}")
     return {
-        "user": parsed.username or "",
+        "user": unquote(parsed.username or ""),
+        "password": unquote(parsed.password or ""),
         "host": parsed.hostname or "localhost",
         "port": str(parsed.port or 5432),
         "dbname": (parsed.path or "").lstrip("/") or "",
     }
 
 
-def _run(command: list[str], what: str) -> None:
+def _run(command: list[str], what: str, password: str = "") -> None:
     """Run a subprocess command; raise with its stderr on failure."""
-    result = subprocess.run(command, capture_output=True, text=True, timeout=600)
+    env = os.environ.copy()
+    if password:
+        env["PGPASSWORD"] = password
+    result = subprocess.run(command, capture_output=True, text=True, timeout=600, env=env)
     if result.returncode != 0:
         raise RuntimeError(
             f"{what} failed (exit {result.returncode}): {result.stderr.strip()}"
         )
 
 
+def _pg_tool(name: str) -> str:
+    """Resolve a PostgreSQL client tool, including the default Windows
+    Program Files install location when its bin directory is not on PATH."""
+    found = shutil.which(name)
+    if found:
+        return found
+    if os.name == "nt":
+        roots = [
+            Path(os.environ.get(key, "")) / "PostgreSQL"
+            for key in ("ProgramFiles", "ProgramFiles(x86)")
+            if os.environ.get(key)
+        ]
+        for root in roots:
+            if not root.is_dir():
+                continue
+            for bin_dir in sorted(root.glob("*/bin"), reverse=True):
+                candidate = bin_dir / f"{name}.exe"
+                if candidate.is_file():
+                    return str(candidate)
+    return name
+
+
 def _installed_hook_files(config: Config) -> list[Path]:
     """The hook scripts the app installed for this node's harness, if any."""
-    hooks_dir = Path.home() / (".claude" if config.harness == "claude" else ".codex") / "hooks"
+    hooks_dir = home_dir() / (".claude" if config.harness == "claude" else ".codex") / "hooks"
     if not hooks_dir.is_dir():
         return []
     return sorted(p for p in hooks_dir.iterdir() if p.is_file())
@@ -112,9 +140,10 @@ def create_backup(engine: Engine, config: Config, out_dir: Path) -> dict[str, An
 
     dump_path = out_dir / "db.dump"
     _run(
-        ["pg_dump", "-h", parts["host"], "-p", parts["port"], "-U", parts["user"],
+        [_pg_tool("pg_dump"), "-h", parts["host"], "-p", parts["port"], "-U", parts["user"],
          "-d", parts["dbname"], "-Fc", "-f", str(dump_path)],
         "pg_dump",
+        password=parts["password"],
     )
 
     files: list[dict[str, str]] = []
@@ -189,9 +218,10 @@ def restore_backup(config: Config, backup_dir: Path,
             f"backup is for database {manifest['db_name']!r}, not {parts['dbname']!r}"
         )
     _run(
-        ["pg_restore", "--clean", "--if-exists", "-h", parts["host"], "-p", parts["port"],
+        [_pg_tool("pg_restore"), "--clean", "--if-exists", "-h", parts["host"], "-p", parts["port"],
          "-U", parts["user"], "-d", parts["dbname"], str(Path(backup_dir) / manifest["dump_file"])],
         "pg_restore",
+        password=parts["password"],
     )
     restored_files: list[str] = []
     inst_dir = Path(backup_dir) / "instruction-files"
@@ -200,7 +230,7 @@ def restore_backup(config: Config, backup_dir: Path,
         restored_files.append("bootstrap/")
     installed = inst_dir / "installed-hooks"
     if installed.is_dir():
-        hooks_dir = Path.home() / (".claude" if config.harness == "claude" else ".codex") / "hooks"
+        hooks_dir = home_dir() / (".claude" if config.harness == "claude" else ".codex") / "hooks"
         hooks_dir.mkdir(parents=True, exist_ok=True)
         for path in sorted(installed.iterdir()):
             if path.is_file():
