@@ -25,6 +25,7 @@ from workflow_app.roles import (
 )
 from workflow_app.static_manifest import (
     BOOTSTRAP_DIR,
+    app_binary_path,
     build_shipped_manifest,
     load_shipped_manifest,
 )
@@ -69,6 +70,58 @@ def test_shipped_manifest_includes_powershell_hooks() -> None:
         ".claude/hooks/wake-gate.ps1",
         ".codex/hooks/domain-guard.ps1",
     } <= dests
+
+
+def test_app_binary_path_prefers_unresolved_interpreter_sibling(
+    tmp_path: Path, monkeypatch
+) -> None:
+    interpreter_dir = tmp_path / "venv-bin"
+    interpreter_dir.mkdir()
+    interpreter = interpreter_dir / "python"
+    try:
+        interpreter.symlink_to(sys.executable)
+    except OSError as exc:
+        pytest.skip(f"cannot create interpreter symlink: {exc}")
+    name = "workflow-app.exe" if os.name == "nt" else "workflow-app"
+    sibling = interpreter_dir / name
+    sibling.write_text("", encoding="utf-8")
+    empty_path = tmp_path / "empty-path"
+    empty_path.mkdir()
+    monkeypatch.setenv("PATH", str(empty_path))
+    monkeypatch.setattr(sys, "executable", str(interpreter))
+
+    assert app_binary_path() == str(sibling.resolve())
+
+
+@pytest.mark.skipif(
+    not Path("/proc").is_dir(),
+    reason="zombie process state inspection requires /proc",
+)
+def test_posix_pid_alive_treats_zombie_as_dead() -> None:
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    try:
+        deadline = time.time() + 5
+        state = ""
+        while time.time() < deadline:
+            try:
+                stat = Path(f"/proc/{child.pid}/stat").read_text(
+                    encoding="utf-8", errors="replace"
+                )
+            except OSError:
+                time.sleep(0.01)
+                continue
+            end = stat.rfind(")")
+            fields = stat[end + 1:].split() if end >= 0 else []
+            state = fields[0] if fields else ""
+            if state == "Z":
+                break
+            time.sleep(0.01)
+        assert state == "Z"
+        assert not pid_alive(child.pid)
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=5)
 
 
 @requires_windows

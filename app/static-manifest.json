@@ -23,19 +23,19 @@
       "src": "hooks/domain-guard.ps1",
       "dest": ".claude/hooks/domain-guard.ps1",
       "harness": "claude",
-      "sha256": "cb3f40df2cdef7676244d970a62699679cbb6a0c38f93e32d018abbd7d3f886f"
+      "sha256": "201f8af8d33a5d4dfe4c6690cfd8db70035ecba669b585cc9d34b63ae6b8ed12"
     },
     {
       "src": "hooks/wake-gate.ps1",
       "dest": ".claude/hooks/wake-gate.ps1",
       "harness": "claude",
-      "sha256": "43322383acd4ed78fa38c108cb3df2113a0ff9de1ca1d9eb4f2e2886798c381d"
+      "sha256": "a0542f35f2a47d7b4d1c89c1773ae5d0aef88ea9029f7294fca83f5fae6e191d"
     },
     {
       "src": "hooks/domain-guard-codex.ps1",
       "dest": ".codex/hooks/domain-guard.ps1",
       "harness": "codex",
-      "sha256": "fb3f524d723b92f616b730eae808218a86fbb4196bd126b98c19c1b951eb1702"
+      "sha256": "43e9346039ecb3498f43193a361b5d3d1a20688ea5b7617cc77b8aff2f1bb4e6"
     },
     {
       "src": "boot-instruction.md",

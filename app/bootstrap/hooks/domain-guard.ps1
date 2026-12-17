@@ -1,4 +1,4 @@
-# domain-guard.ps1 - PreToolUse hook for the v7 workflow app (Claude, Windows).
+﻿# domain-guard.ps1 - PreToolUse hook for the v7 workflow app (Claude, Windows).
 #
 # Contract: stdin is the harness hook JSON. Exit 0 allows; exit 2 blocks and
 # writes the reason to stderr. Process and project discovery is delegated to

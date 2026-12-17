@@ -1,4 +1,4 @@
-# wake-gate.ps1 - UserPromptSubmit hook for the v7 workflow app (Claude, Windows).
+﻿# wake-gate.ps1 - UserPromptSubmit hook for the v7 workflow app (Claude, Windows).
 #
 # Only scheduled wakeups are gated. The app decides whether a judgment event
 # is pending; an outage or missing binary lets the wake through so the agent

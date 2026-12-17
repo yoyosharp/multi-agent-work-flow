@@ -1,4 +1,4 @@
-# domain-guard-codex.ps1 - PreToolUse hook for the v7 workflow app (Codex, Windows).
+﻿# domain-guard-codex.ps1 - PreToolUse hook for the v7 workflow app (Codex, Windows).
 #
 # Contract: stdin is the hook JSON. Output is a JSON decision and the process
 # ALWAYS exits 0 (a non-zero hook exit is treated as a hook error by Codex).

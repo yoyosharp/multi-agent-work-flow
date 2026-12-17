@@ -1,4 +1,4 @@
--- 0017_windows_guard_policy down: restore the prior policy (as a new
+-- 0020_windows_guard_policy down: restore the prior policy (as a new
 -- latest row) without the Windows server script.
 
 INSERT INTO guard_policy (name, rule, changed_by)

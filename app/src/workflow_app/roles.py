@@ -614,6 +614,23 @@ def pid_alive(pid: int) -> bool:
         return True
     except OSError:
         return False
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        if Path("/proc").is_dir():
+            return True
+        try:
+            state = subprocess.run(
+                ["ps", "-o", "state=", "-p", str(pid)],
+                capture_output=True, text=True, timeout=5,
+            ).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return True
+        return not state.upper().startswith("Z")
+    end = stat.rfind(")")
+    fields = stat[end + 1:].split() if end >= 0 else []
+    if fields and fields[0] == "Z":
+        return False
     return True
 
 
@@ -726,8 +743,6 @@ def terminate_process_tree(pid: int) -> bool:
             return not pid_alive(target_pid)
         except (ProcessLookupError, PermissionError, OSError):
             return False
-    import sys
-
     signalled = False
     try:
         os.killpg(pid, signal.SIGTERM)

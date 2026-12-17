@@ -1,4 +1,4 @@
--- 0017_windows_guard_policy — bless the Windows server stop script
+-- 0020_windows_guard_policy — bless the Windows server stop script
 -- (v7.0.4 Windows adaptation).
 --
 -- The Windows platform mirror of server.sh is

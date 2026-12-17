@@ -77,10 +77,16 @@ def app_binary_path() -> str:
     PATH lookup, then the bare name, when the sibling binary is absent
     (e.g. running from a source tree without an install)."""
     name = "workflow-app.exe" if os.name == "nt" else "workflow-app"
-    interpreter_dir = Path(sys.executable).resolve().parent
-    candidates = [interpreter_dir / name]
-    if os.name == "nt":
-        candidates.append(interpreter_dir / "Scripts" / name)
+    unresolved = Path(os.path.abspath(sys.executable))
+    resolved = unresolved.resolve()
+    interpreter_dirs = [unresolved.parent]
+    if resolved.parent != unresolved.parent:
+        interpreter_dirs.append(resolved.parent)
+    candidates: list[Path] = []
+    for interpreter_dir in interpreter_dirs:
+        candidates.append(interpreter_dir / name)
+        if os.name == "nt":
+            candidates.append(interpreter_dir / "Scripts" / name)
     for candidate in candidates:
         if candidate.is_file():
             return str(candidate.resolve())
