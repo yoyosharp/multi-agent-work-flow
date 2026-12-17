@@ -594,12 +594,35 @@ def cmd_boot(_args: argparse.Namespace) -> int:
     """Start the daemon: connect, migrate, run until stopped."""
     daemon = Daemon()
     applied = daemon.start()
-    print(f"boot: daemon pid {os.getpid()}; migrations applied: {applied or 'none pending'}")
+    print(f"boot: daemon pid {os.getpid()}; migrations applied: {applied or 'none pending'}", flush=True)
+    print(f"boot: log file {daemon.log_path} (stream it: workflow-app logs --follow)", flush=True)
     try:
         daemon.run()
     finally:
         daemon.stop()
     print("boot: stopped cleanly")
+    return 0
+
+
+def cmd_logs(args: argparse.Namespace) -> int:
+    """Print the daemon log tail; --follow streams it live (kubectl-style)."""
+    from workflow_app.daemon_log import daemon_log_path, follow_log, read_log_tail
+
+    path = daemon_log_path(load_config().run_dir)
+    if not path.is_file():
+        print(
+            f"logs: no daemon log at {path} — the daemon has not booted"
+            " on this node yet (start it: workflow-app boot)",
+            file=sys.stderr,
+        )
+        return 1
+    for line in read_log_tail(path, args.lines):
+        print(line)
+    if args.follow:
+        try:
+            follow_log(path, lambda line: print(line, flush=True))
+        except KeyboardInterrupt:
+            pass
     return 0
 
 
@@ -910,6 +933,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("eval", help="run the scenario suite (the pre-live form validation)")
     sub.add_parser("selftest", help="run the full selftest (pytest on a scratch DB + MCP contract + eval)")
     sub.add_parser("boot", help="start the daemon")
+    logs_p = sub.add_parser("logs", help="print the daemon log tail (--follow streams it live)")
+    logs_p.add_argument("--follow", action="store_true",
+                        help="stream new log lines as they are written (Ctrl-C to stop)")
+    logs_p.add_argument("--lines", type=int, default=100,
+                        help="tail lines to print first (default: 100)")
     sub.add_parser("shutdown", help="signal the running daemon to stop")
     gc_p = sub.add_parser("guard-check", help="evaluate one tool call against the guard policy (the hook's entry)")
     gc_p.add_argument("--pid", type=int, default=None, help="agent CLI pid (the hook's parent)")
@@ -977,6 +1005,7 @@ def main(argv: list[str] | None = None) -> int:
         "eval": cmd_eval,
         "selftest": cmd_selftest,
         "boot": cmd_boot,
+        "logs": cmd_logs,
         "shutdown": cmd_shutdown,
         "mcp": cmd_mcp,
         "board": cmd_board,

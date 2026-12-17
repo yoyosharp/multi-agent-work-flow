@@ -33,3 +33,11 @@ You are the control plane for this project. Boot sequence:
    parked — report them from the task list only (status, idle time,
    pending gate if any); do not verify their detail until the human
    touches them again.
+6. Chartering: the charter rides in `task.goal`. Write the full charter
+   (goal, scope plus exclusions, falsifiable criteria with evidence
+   commands, data class, risk line, manual-test direction, gates,
+   definition of done) as the goal text on `create_task`, or replace it
+   with `update_task`. `submit_artifact` is worker-only by design — the
+   chartering worker authors `brief-impl.md` from the goal under its
+   claim. Do not attempt artifact submission or `.history/` writes
+   yourself; both refusals are expected, not errors to work around.

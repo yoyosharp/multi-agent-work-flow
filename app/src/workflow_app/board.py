@@ -28,7 +28,7 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from workflow_app.config import Config, load_config as load_env_config
 from workflow_app.audit import record_audit
@@ -96,6 +96,58 @@ pre {{ background: #F6F8FB; border: 1px solid #E2E8F0; border-radius: 8px; paddi
 .scope-chip {{ display: inline-block; font-size: 13px; font-weight: 600; padding: 2px 10px; border-radius: 999px; border: 1px solid #3B82F6; color: #3B82F6; }}
 .scope-chip-project {{ border-color: #6366F1; color: #6366F1; }}
 .panel .supporting {{ font-size: 13px; color: #64748B; }}
+.supporting {{ font-size: 13px; color: #64748B; }}
+.toolbar {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; }}
+.toolbar .toolbar-label {{ font-size: 13px; font-weight: 600; color: #64748B; }}
+.toolbar form {{ display: inline-flex; align-items: center; gap: 8px; margin: 0; }}
+.toolbar select, .toolbar input[type="text"] {{ padding: 5px 8px; font-size: 13px; }}
+.toolbar input[type="submit"] {{ padding: 5px 12px; font-size: 13px; }}
+.chip {{ display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 500; padding: 4px 10px; border-radius: 999px; border: 1px solid #CBD5E1; color: #64748B; background: #FFFFFF; text-decoration: none; }}
+.chip:hover {{ border-color: #3B82F6; color: #3B82F6; }}
+.chip .chip-count {{ font-variant-numeric: tabular-nums; font-size: 12px; color: inherit; opacity: 0.75; }}
+.chip-on {{ background: #3B82F6; border-color: #3B82F6; color: #FFFFFF; }}
+.chip-on:hover {{ color: #FFFFFF; opacity: 0.92; }}
+.clear-filter {{ font-size: 13px; margin-left: auto; }}
+table.grid {{ width: 100%; background: #FFFFFF; font-size: 13px; }}
+table.grid th {{ background: #F8FAFC; color: #64748B; font-weight: 600; text-align: left; padding: 6px 10px; }}
+table.grid td {{ padding: 6px 10px; vertical-align: top; }}
+table.grid tr:hover td {{ background: #F8FAFC; }}
+table.grid .row-num {{ color: #94A3B8; text-align: right; width: 2.5em; }}
+table.grid .goal-cell {{ color: #475569; max-width: 340px; }}
+.row-toggle {{ background: none; border: none; color: #64748B; cursor: pointer; font-size: 12px; padding: 0 4px 0 0; }}
+.row-toggle:hover {{ color: #3B82F6; }}
+.phase-detail-row td {{ background: #F8FAFC; }}
+.mini-phase {{ display: inline-block; font-size: 12px; padding: 2px 8px; margin: 0 4px 4px 0; border: 1px solid #CBD5E1; border-radius: 999px; color: #64748B; background: #FFFFFF; }}
+.mini-phase-current {{ border-color: #3B82F6; color: #3B82F6; font-weight: 600; }}
+.mini-phase-done {{ border-color: #BBF7D0; color: #166534; }}
+.pill {{ display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 999px; border: 1px solid; white-space: nowrap; }}
+.pill-planned {{ color: #475569; border-color: #CBD5E1; background: #F8FAFC; }}
+.pill-in-progress {{ color: #1D4ED8; border-color: #BFDBFE; background: #EFF6FF; }}
+.pill-in-review {{ color: #6D28D9; border-color: #DDD6FE; background: #F5F3FF; }}
+.pill-done {{ color: #166534; border-color: #BBF7D0; background: #F0FDF4; }}
+.pill-delivered {{ color: #FFFFFF; border-color: #16A34A; background: #16A34A; }}
+.pill-cancel {{ color: #991B1B; border-color: #FECACA; background: #FEF2F2; }}
+.pill-on-stale {{ color: #92400E; border-color: #FDE68A; background: #FFFBEB; }}
+.footer-counts {{ display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; color: #64748B; margin-top: 10px; font-variant-numeric: tabular-nums; }}
+.footer-counts strong {{ color: #1E293B; }}
+.pager {{ font-size: 13px; margin-top: 8px; }}
+.phase-cards {{ display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; margin: 12px 0; }}
+.phase-card {{ text-align: left; font: inherit; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 10px 12px; min-width: 150px; max-width: 210px; cursor: pointer; color: #1E293B; }}
+.phase-card:hover {{ border-color: #3B82F6; }}
+.phase-card:focus-visible {{ outline: 2px solid #3B82F6; outline-offset: 2px; }}
+.phase-card .phase-name {{ font-weight: 600; font-size: 14px; margin-bottom: 6px; }}
+.phase-card .phase-meta {{ font-size: 12px; color: #64748B; margin-top: 6px; line-height: 1.5; }}
+.phase-done {{ border-color: #BBF7D0; }}
+.phase-done .phase-name {{ color: #166534; }}
+.phase-current {{ border: 2px solid #3B82F6; box-shadow: 0 1px 4px rgba(59,130,246,0.18); }}
+.phase-upcoming {{ opacity: 0.62; }}
+.phase-arrow {{ align-self: center; color: #94A3B8; }}
+.gate-badge {{ display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid #FCA5A5; color: #B91C1C; background: #FEF2F2; }}
+dialog.phase-modal, dialog#artifact-modal {{ border: 1px solid #E2E8F0; border-radius: 10px; padding: 20px 24px; max-width: 720px; width: calc(100% - 48px); color: #1E293B; }}
+dialog::backdrop {{ background: rgba(15,23,42,0.35); }}
+dialog h2 {{ margin-top: 0; }}
+.artifact-open {{ background: none; border: none; color: #3B82F6; cursor: pointer; font: inherit; padding: 0; text-decoration: underline; }}
+.missing {{ color: #B91C1C; }}
 </style></head>
 <body>
 <div class="layout">
@@ -171,6 +223,36 @@ ALL_STATUSES = ("PLANNED", "IN_PROGRESS", "IN_REVIEW", "DONE",
 DEFAULT_STATUSES = tuple(s for s in ALL_STATUSES if s not in ("DELIVERED", "CANCEL"))
 
 
+def _status_pill(status: Any) -> str:
+    """A workflow status as a colored pill (color is functional: it maps
+    to the workflow's own states, same everywhere on the board)."""
+    label = str(status or "")
+    return f'<span class="pill pill-{label.lower().replace("_", "-")}">{_escape(label)}</span>'
+
+
+def _filter_url(statuses: list[str], form_id: str | None,
+                project_id: str | None, search: str | None,
+                page: int = 1, per_page: int = DEFAULT_PER_PAGE) -> str:
+    """A dashboard URL carrying the whole filter, so chips and
+    pagination never drop each other's state. An empty status set is
+    written as status=NONE (no status param means the default set, so
+    "nothing selected" needs its own spelling)."""
+    pairs: list[tuple[str, str]] = [("status", s) for s in statuses]
+    if not statuses:
+        pairs.append(("status", "NONE"))
+    if form_id:
+        pairs.append(("form_id", form_id))
+    if project_id:
+        pairs.append(("project_id", project_id))
+    if search:
+        pairs.append(("q", search))
+    if page > 1:
+        pairs.append(("page", str(page)))
+    if per_page != DEFAULT_PER_PAGE:
+        pairs.append(("per_page", str(per_page)))
+    return "/?" + urlencode(pairs)
+
+
 def _idle_text(last_action_at: Any) -> str:
     if last_action_at is None:
         return "—"
@@ -196,16 +278,24 @@ def _park_resume_form(task: dict[str, Any]) -> str:
 
 
 def _task_list_html(engine: Engine, query: dict[str, list[str]]) -> str:
-    """The task list: status multi-select filter (default excludes
-    DELIVERED and CANCEL), ordered by last_action_at desc so parked
-    tasks sink; paginated; living workers shown."""
+    """The task list: status toggle chips with counts (click toggles and
+    applies; default excludes DELIVERED and CANCEL), form/project
+    dropdowns from actual values, search, dense grid, footer counts,
+    ordered by last_action_at desc so parked tasks sink; paginated
+    with the filter preserved; living workers shown.
+
+    URL contract unchanged: status=... repeatable. status=NONE is the
+    explicit empty set (no status param = the default set)."""
     raw_statuses = query.get("status")
-    if raw_statuses:
-        statuses = [s for s in raw_statuses if s in ALL_STATUSES] or list(DEFAULT_STATUSES)
-    else:
+    if raw_statuses is None:
         statuses = list(DEFAULT_STATUSES)
+    elif raw_statuses == ["NONE"]:
+        statuses = []
+    else:
+        statuses = [st for st in raw_statuses if st in ALL_STATUSES] or list(DEFAULT_STATUSES)
     form_id = (query.get("form_id") or [None])[0] or None
     project_id = (query.get("project_id") or [None])[0] or None
+    search = (query.get("q") or [None])[0] or None
     try:
         page = max(1, int((query.get("page") or ["1"])[0]))
     except ValueError:
@@ -214,61 +304,166 @@ def _task_list_html(engine: Engine, query: dict[str, list[str]]) -> str:
         per_page = min(MAX_PER_PAGE, max(1, int((query.get("per_page") or [str(DEFAULT_PER_PAGE)])[0])))
     except ValueError:
         per_page = DEFAULT_PER_PAGE
-    where = ["status = ANY(%s)"]
-    params: list[Any] = [statuses]
+
+    # Non-status filters apply to the list, the chip counts, and the
+    # footer alike, so every number on the page agrees.
+    extra_where: list[str] = []
+    extra_params: list[Any] = []
     if form_id is not None:
-        where.append("form_id = %s")
-        params.append(form_id)
+        extra_where.append("form_id = %s")
+        extra_params.append(form_id)
     if project_id is not None:
-        where.append("project_id = %s")
-        params.append(project_id)
-    tasks = engine.fetchall(
-        """SELECT task_id, project_id, form_id, form_version, status, phase, goal,
-                  last_action_at
-           FROM tasks
-           WHERE """ + " AND ".join(where) + """
-           ORDER BY last_action_at DESC NULLS LAST, created_at DESC""",
-        params,
-    )
+        extra_where.append("project_id = %s")
+        extra_params.append(project_id)
+    if search:
+        extra_where.append("(task_id ILIKE %s OR goal ILIKE %s)")
+        extra_params.extend([f"%{search}%", f"%{search}%"])
+    extra_sql = (" WHERE " + " AND ".join(extra_where)) if extra_where else ""
+
+    counts = {st: 0 for st in ALL_STATUSES}
+    for row in engine.fetchall(
+        "SELECT status, COUNT(*) AS n FROM tasks" + extra_sql + " GROUP BY status",
+        extra_params,
+    ):
+        if row["status"] in counts:
+            counts[row["status"]] = int(row["n"])
+
+    if statuses:
+        where = ["status = ANY(%s)"] + extra_where
+        params: list[Any] = [statuses] + extra_params
+        tasks = engine.fetchall(
+            """SELECT task_id, project_id, form_id, form_version, status, phase, goal,
+                      last_action_at
+               FROM tasks
+               WHERE """ + " AND ".join(where) + """
+               ORDER BY last_action_at DESC NULLS LAST, created_at DESC""",
+            params,
+        )
+    else:
+        tasks = []
     total = len(tasks)
     shown = tasks[(page - 1) * per_page: page * per_page]
-    options = "".join(
-        f"<option value=\"{s}\"{' selected' if s in statuses else ''}>{s}</option>"
-        for s in ALL_STATUSES
-    )
+
+    # Toolbar: status chips (links that toggle), then form/project/search.
+    chips = []
+    for st in ALL_STATUSES:
+        toggled = [x for x in statuses if x != st] if st in statuses else statuses + [st]
+        ordered = [x for x in ALL_STATUSES if x in toggled]
+        cls = "chip chip-on" if st in statuses else "chip"
+        chips.append(
+            f'<a class="{cls}" href="{_escape(_filter_url(ordered, form_id, project_id, search, per_page=per_page))}">'
+            f'{_escape(st)} <span class="chip-count">{counts[st]}</span></a>'
+        )
+    form_values = [row["form_id"] for row in engine.fetchall(
+        "SELECT DISTINCT form_id FROM forms ORDER BY form_id")]
+    if form_id and form_id not in form_values:
+        form_values.append(form_id)
+    project_values = [row["project_id"] for row in engine.fetchall(
+        "SELECT project_id FROM projects ORDER BY project_id")]
+    if project_id and project_id not in project_values:
+        project_values.append(project_id)
+
+    def _options(values: list[str], current: str | None, all_label: str) -> str:
+        out = [f'<option value="">{_escape(all_label)}</option>']
+        for value in values:
+            selected = " selected" if value == current else ""
+            out.append(f'<option value="{_escape(value)}"{selected}>{_escape(value)}</option>')
+        return "".join(out)
+
+    hidden_status = "".join(
+        f'<input type="hidden" name="status" value="{_escape(st)}">' for st in statuses
+    ) or '<input type="hidden" name="status" value="NONE">'
     parts = [_migration_warning(engine)]
     parts.append(
-        "<form method=\"get\">"
-        f"Status <select name=\"status\" multiple size=\"{len(ALL_STATUSES)}\">{options}</select> "
-        "Form <input name=\"form_id\" value=\"" + _escape(form_id or "") + "\"> "
-        "Project <input name=\"project_id\" value=\"" + _escape(project_id or "") + "\"> "
-        "<input type=\"submit\" value=\"Filter\"></form>"
-        "<p class=\"supporting\">Default filter excludes DELIVERED and "
-        "CANCEL; ordered by last action, newest first.</p>"
+        '<div class="toolbar"><span class="toolbar-label">Status</span>'
+        + "".join(chips)
+        + '<form method="get" action="/">' + hidden_status
+        + f'<select name="form_id">{_options(form_values, form_id, "All forms")}</select>'
+        + f'<select name="project_id">{_options(project_values, project_id, "All projects")}</select>'
+        + f'<input type="text" name="q" value="{_escape(search or "")}" placeholder="Search task / goal">'
+        + '<input type="submit" value="Filter"></form>'
+        + '<a class="clear-filter" href="/">Clear filter</a></div>'
+        + '<p class="supporting">Default filter excludes DELIVERED and '
+          'CANCEL; ordered by last action, newest first. Click a status '
+          'chip to toggle it.</p>'
     )
     parts.append(f"<p>{total} task(s), page {page} (showing {len(shown)}).</p>")
+
+    # Phase names per (form, version) for the expandable rows.
+    phase_names: dict[tuple[str, int], list[str]] = {}
+    for task in shown:
+        key = (task["form_id"], task["form_version"])
+        if key in phase_names:
+            continue
+        form = engine.fetchone(
+            "SELECT phases FROM forms WHERE form_id = %s AND form_version = %s", key)
+        entries = parse_json_fields(form, "phases").get("phases") or [] if form else []
+        phase_names[key] = [str(e.get("phase") or "") for e in entries]
+
     parts.append(
-        "<table><tr><th>Task</th><th>Status</th><th>Phase</th>"
+        '<table class="grid"><tr><th></th><th>Task</th><th>Status</th><th>Phase</th>'
         "<th>Form</th><th>Project</th><th>Last action</th><th>Goal</th>"
         "<th>Action</th></tr>"
     )
-    for task in shown:
+    for index, task in enumerate(shown):
+        names = phase_names.get((task["form_id"], task["form_version"]), [])
+        current = names.index(task["phase"]) if task["phase"] in names else -1
+        toggle = (
+            f'<button type="button" class="row-toggle" data-target="phases-{index}" '
+            f'title="Show phases">&#9656; {len(names)}</button>'
+        ) if names else ""
+        goal = str(task["goal"] or "")
+        if len(goal) > 140:
+            goal = goal[:140] + "…"
         parts.append(
-            f"<tr><td><a href=\"/tasks/{_escape(task['task_id'])}\">"
-            f"{_escape(task['task_id'])}</a></td>"
-            f"<td>{_escape(task['status'])}</td><td>{_escape(task['phase'])}</td>"
+            f'<tr><td class="row-num">{(page - 1) * per_page + index + 1}</td>'
+            f'<td>{toggle}<a href="/tasks/{_escape(task["task_id"])}">'
+            f'{_escape(task["task_id"])}</a></td>'
+            f"<td>{_status_pill(task['status'])}</td><td>{_escape(task['phase'])}</td>"
             f"<td>{_escape(task['form_id'])} v{task['form_version']}</td>"
             f"<td>{_escape(task['project_id'])}</td>"
             f"<td>{_escape(epoch_to_iso(task['last_action_at']) or '—')} "
             f"({_idle_text(task.get('last_action_at'))})</td>"
-            f"<td>{_escape(task['goal'] or '')}</td>"
+            f'<td class="goal-cell">{_escape(goal)}</td>'
             f"<td>{_park_resume_form(task)}</td></tr>"
         )
+        if names:
+            minis = []
+            for i, name in enumerate(names):
+                cls = "mini-phase"
+                if i < current:
+                    cls += " mini-phase-done"
+                elif i == current:
+                    cls += " mini-phase-current"
+                minis.append(f'<span class="{cls}">{_escape(name)}</span>')
+            parts.append(
+                f'<tr class="phase-detail-row" id="phases-{index}" hidden>'
+                f'<td></td><td colspan="8">{"".join(minis)}'
+                f'<a href="/tasks/{_escape(task["task_id"])}">Open task</a></td></tr>'
+            )
     parts.append("</table>")
-    if total > page * per_page:
-        parts.append(f"<p><a href=\"/?page={page + 1}\">Next page</a></p>")
+    parts.append(
+        "<script>document.querySelectorAll('.row-toggle').forEach(function(b){"
+        "b.addEventListener('click',function(){"
+        "var row=document.getElementById(b.dataset.target);"
+        "if(row){row.hidden=!row.hidden;}});});</script>"
+    )
+    pager = []
     if page > 1:
-        parts.append(f"<p><a href=\"/?page={page - 1}\">Previous page</a></p>")
+        pager.append(
+            f'<a href="{_escape(_filter_url(statuses, form_id, project_id, search, page - 1, per_page))}">Previous page</a>')
+    if total > page * per_page:
+        pager.append(
+            f'<a href="{_escape(_filter_url(statuses, form_id, project_id, search, page + 1, per_page))}">Next page</a>')
+    if pager:
+        parts.append('<p class="pager">' + " · ".join(pager) + "</p>")
+    footer = "".join(
+        f"<span>{_escape(st)} <strong>{counts[st]}</strong></span>" for st in ALL_STATUSES
+    )
+    parts.append(
+        f'<div class="footer-counts"><span>All <strong>{sum(counts.values())}</strong></span>'
+        + footer + "</div>"
+    )
     workers = _living_workers(engine)
     parts.append("<h2>Living workers</h2>")
     if workers:
@@ -281,10 +476,15 @@ def _task_list_html(engine: Engine, query: dict[str, list[str]]) -> str:
     return "\n".join(parts)
 
 
-def _phase_stepper(engine: Engine, task: dict[str, Any]) -> str:
-    """Phase sequence chart (design §5.5): the recorded form's phases in
-    order — completed marked, current highlighted, upcoming ahead, gate
-    points marked — with the task status alongside."""
+def _phase_cards(engine: Engine, task: dict[str, Any]) -> str:
+    """Phase sequence as cards (design §5.5, board fix 2026-12-17):
+    one card per phase of the recorded form — completed green-checked,
+    current accent-bordered, upcoming muted, gate badge, holding
+    claim, artifacts submitted vs required. Clicking a card opens a
+    modal with that phase's detail: required artifacts (submitted /
+    missing, click-through to the artifact modal), gate decisions,
+    reviews, worklog, claim history. Server-rendered; the only JS
+    opens the <dialog> (same pattern as the artifact modal)."""
     form = engine.fetchone(
         "SELECT phases FROM forms WHERE form_id = %s AND form_version = %s",
         (task["form_id"], task["form_version"]),
@@ -294,29 +494,191 @@ def _phase_stepper(engine: Engine, task: dict[str, Any]) -> str:
     entries = parse_json_fields(form, "phases").get("phases") or []
     names = [entry.get("phase") for entry in entries]
     current = names.index(task["phase"]) if task["phase"] in names else -1
-    chips = []
+    task_id = task["task_id"]
+
+    artifacts = engine.fetchall(
+        """SELECT artifact_id, name, phase, kind FROM artifacts
+           WHERE task_id = %s ORDER BY artifact_id""",
+        (task_id,),
+    )
+    claims = engine.fetchall(
+        """SELECT claim_id, worker_id, phase, status, reason, created_at
+           FROM claims WHERE task_id = %s ORDER BY claim_id""",
+        (task_id,),
+    )
+    decisions = engine.fetchall(
+        """SELECT decision_id, gate, verdict, decided_by, status
+           FROM decisions WHERE task_id = %s ORDER BY decision_id""",
+        (task_id,),
+    )
+    reviews = engine.fetchall(
+        """SELECT review_id, phase, reviewer, verdict FROM reviews
+           WHERE task_id = %s ORDER BY review_id""",
+        (task_id,),
+    )
+    worklog = engine.fetchall(
+        """SELECT agent_id, entry, created_at FROM worklog
+           WHERE task_id = %s ORDER BY worklog_id DESC LIMIT 100""",
+        (task_id,),
+    )
+
+    cards: list[str] = []
+    dialogs: list[str] = []
     for index, entry in enumerate(entries):
+        phase = str(entry.get("phase") or "")
         if index < current:
             state, mark = "done", "completed"
         elif index == current:
             state, mark = "current", "current"
         else:
             state, mark = "upcoming", "upcoming"
+        required = [str(a) for a in (entry.get("artifacts") or [])]
+        submitted = {row["name"]: row for row in artifacts if row["phase"] == phase}
+        # An artifact recorded under another phase still counts as
+        # submitted for its name (backfilled importer artifacts).
+        by_name = {row["name"]: row for row in artifacts}
+        done_count = sum(1 for name in required if name in by_name)
         gate = entry.get("gate")
-        gate_html = f"<div class=\"seq-gate\">gate: {_escape(gate)}</div>" if gate else ""
-        chips.append(
-            f"<div class=\"seq-step seq-{state}\">"
-            f"<div class=\"seq-phase\">{_escape(entry.get('phase'))}</div>"
-            f"<div class=\"seq-status\">{_escape(entry.get('status') or '')} · {mark}</div>"
-            f"{gate_html}</div>"
+        holding = next(
+            (c for c in reversed(claims)
+             if c["phase"] == phase and c["status"] in ("DECLARED", "EXECUTING")),
+            None,
+        )
+        check = "✓ " if state == "done" else ""
+        meta = [f"{_escape(entry.get('status') or '')} · {mark}"]
+        if required:
+            meta.append(f"artifacts {done_count}/{len(required)}")
+        if holding is not None:
+            meta.append(
+                f"claim #{holding['claim_id']} {_escape(holding['worker_id'] or '')}"
+                f" ({_escape(holding['status'])})"
+            )
+        if state == "current" and task["status"] == "ON_STALE":
+            meta.append(f"parked ON_STALE · {_idle_text(task.get('last_action_at'))}")
+        gate_html = (
+            f'<div><span class="gate-badge">gate: {_escape(gate)}</span></div>'
+            if gate else ""
+        )
+        cards.append(
+            f'<button type="button" class="phase-card phase-{state} phase-open" '
+            f'data-dialog="phase-modal-{index}">'
+            f'<div class="phase-name">{check}{_escape(phase)}</div>'
+            f"{_status_pill(entry.get('status'))}{gate_html}"
+            f'<div class="phase-meta">{"<br>".join(meta)}</div></button>'
         )
         if index < len(entries) - 1:
-            chips.append("<div class=\"seq-arrow\">→</div>")
+            cards.append('<div class="phase-arrow">→</div>')
+
+        # --- modal body for this phase ---
+        body = [
+            f"<h2>Phase {_escape(phase)}</h2>",
+            f'<p class="supporting">{_escape(entry.get("status") or "")} · {mark}'
+            + (f" · gate {_escape(gate)}" if gate else "")
+            + (f" · task parked ON_STALE ({_idle_text(task.get('last_action_at'))})"
+               if state == "current" and task["status"] == "ON_STALE" else "")
+            + "</p>",
+            "<h3>Required artifacts</h3>",
+        ]
+        if required:
+            items = []
+            for name in required:
+                row = submitted.get(name) or by_name.get(name)
+                if row is not None:
+                    items.append(
+                        f'<li>✓ <button type="button" class="artifact-open" '
+                        f'data-url="/tasks/{_escape(task_id)}/artifacts/{row["artifact_id"]}">'
+                        f"{_escape(name)}</button></li>"
+                    )
+                else:
+                    items.append(f'<li class="missing">✗ {_escape(name)} — missing</li>')
+            body.append("<ul>" + "".join(items) + "</ul>")
+        else:
+            body.append("<p>None required by the form.</p>")
+        extra = [row for row in artifacts
+                 if row["phase"] == phase and row["name"] not in required]
+        if extra:
+            body.append("<h3>Other artifacts in this phase</h3><ul>" + "".join(
+                f'<li><button type="button" class="artifact-open" '
+                f'data-url="/tasks/{_escape(task_id)}/artifacts/{row["artifact_id"]}">'
+                f"{_escape(row['name'])}</button> ({_escape(row['kind'] or '')})</li>"
+                for row in extra
+            ) + "</ul>")
+        gate_decisions = [d for d in decisions if gate and d["gate"] == gate]
+        body.append("<h3>Gate decisions</h3>")
+        if gate_decisions:
+            body.append("<ul>" + "".join(
+                f"<li>#{d['decision_id']} {_escape(d['gate'])} = "
+                f"<strong>{_escape(d['verdict'])}</strong> ({_escape(d['status'])})"
+                + (f" by {_escape(d['decided_by'])}" if d.get("decided_by") else "")
+                + "</li>"
+                for d in gate_decisions
+            ) + "</ul>")
+        elif gate:
+            body.append(f"<p>No decision recorded for gate {_escape(gate)} yet.</p>")
+        else:
+            body.append("<p>This phase has no gate.</p>")
+        phase_reviews = [r for r in reviews if r["phase"] == phase]
+        body.append("<h3>Reviews</h3>")
+        if phase_reviews:
+            body.append("<ul>" + "".join(
+                f"<li>review #{r['review_id']}: {_escape(r['verdict'] or 'pending')}"
+                + (f" by {_escape(r['reviewer'])}" if r.get("reviewer") else "")
+                + "</li>"
+                for r in phase_reviews
+            ) + "</ul>")
+        else:
+            body.append("<p>No reviews in this phase.</p>")
+        phase_claims = [c for c in claims if c["phase"] == phase]
+        body.append("<h3>Claim history</h3>")
+        if phase_claims:
+            body.append("<ul>" + "".join(
+                f"<li>claim #{c['claim_id']} {_escape(c['worker_id'] or '')} — "
+                f"{_escape(c['status'])}"
+                + (f" · {_escape(epoch_to_iso(c['created_at']))}"
+                   if c.get("created_at") is not None else "")
+                + (f" · {_escape(c['reason'])}" if c.get("reason") else "")
+                + "</li>"
+                for c in phase_claims
+            ) + "</ul>")
+        else:
+            body.append("<p>No claims on this phase yet.</p>")
+        # worklog has no phase column: show entries from this phase's
+        # claimants plus entries that name the phase, labelled as such.
+        claimants = {c["worker_id"] for c in phase_claims if c.get("worker_id")}
+        phase_log = [
+            w for w in worklog
+            if w.get("agent_id") in claimants or phase in str(w.get("entry") or "")
+        ][:20]
+        body.append("<h3>Worklog</h3>")
+        if phase_log:
+            body.append(
+                '<p class="supporting">Entries from this phase\'s claimants '
+                "or naming the phase (worklog rows carry no phase).</p><ul>"
+                + "".join(
+                    f"<li>{_escape(w['agent_id'] or '')}: {_escape(w['entry'])}</li>"
+                    for w in phase_log
+                ) + "</ul>"
+            )
+        else:
+            body.append("<p>No worklog entries for this phase.</p>")
+        dialogs.append(
+            f'<dialog class="phase-modal" id="phase-modal-{index}">'
+            + "".join(body)
+            + '<form method="dialog"><input type="submit" value="Close"></form></dialog>'
+        )
+
+    script = (
+        "<script>document.querySelectorAll('.phase-open').forEach(function(b){"
+        "b.addEventListener('click',function(){"
+        "var d=document.getElementById(b.dataset.dialog);"
+        "if(d){d.showModal();}});});</script>"
+    )
     return (
-        f"<p><strong>Status:</strong> {_escape(task['status'])}"
+        f"<p><strong>Status:</strong> {_status_pill(task['status'])}"
         + (f" — parked, {_idle_text(task.get('last_action_at'))}"
            if task["status"] == "ON_STALE" else "")
-        + "</p><div class=\"seq-chart\">" + "".join(chips) + "</div>"
+        + '</p><div class="phase-cards">' + "".join(cards) + "</div>"
+        + "".join(dialogs) + script
     )
 
 
@@ -571,7 +933,7 @@ def _task_detail_html(engine: Engine, task_id: str,
         f"({_idle_text(task.get('last_action_at'))})</p>",
         f"<p><strong>Goal:</strong> {_escape(task.get('goal') or '')}</p>",
         _park_resume_form(task),
-        "<h2>Phases</h2>", _phase_stepper(engine, task),
+        "<h2>Phases</h2>", _phase_cards(engine, task),
     ]
     claim = engine.fetchone(
         """SELECT claim_id, worker_id, phase, status FROM claims WHERE task_id = %s

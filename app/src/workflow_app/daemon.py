@@ -14,6 +14,7 @@ only, no end-state verification. The daemon records its pid in the run dir so
 
 from __future__ import annotations
 
+import logging
 import os
 import signal
 import threading
@@ -21,6 +22,7 @@ import time
 from pathlib import Path
 
 from workflow_app.config import Config, load_config
+from workflow_app.daemon_log import daemon_log_path, setup_daemon_log
 from workflow_app.db import Engine, connect, use_actor
 from workflow_app.update import apply_migrations
 
@@ -29,7 +31,7 @@ DEFAULT_MIGRATIONS_DIR = Path(__file__).resolve().parent.parent.parent / "migrat
 
 def heartbeat_loop(
     engine_factory, harness: str, log_dir: str, poll_seconds: float, stop_event,
-    node_id: str | None = None,
+    node_id: str | None = None, logger: logging.Logger | None = None,
 ) -> None:
     """The daemon's single heartbeat loop (design §2.5): the only periodic
     DB poller — one thread, one interval. Jobs run in order each cycle:
@@ -43,25 +45,57 @@ def heartbeat_loop(
     from workflow_app.mcp_server import check_mcp_version
     from workflow_app.stale import mark_stale_tasks
 
+    log = logger or logging.getLogger("workflow_app.daemon")
+    gate_open: bool | None = None  # last logged version-gate state
     while not stop_event.wait(timeout=poll_seconds):
         try:
             engine = engine_factory()
             try:
                 # (1) MCP version check: close the gate when this node's
                 # app version is behind the version recorded in the DB.
-                check_mcp_version(engine)
+                # Log state changes only — a line per cycle would bury
+                # the events that matter.
+                check = check_mcp_version(engine)
+                if check.get("checked") and check.get("gate_open") != gate_open:
+                    gate_open = check.get("gate_open")
+                    if gate_open:
+                        log.info(
+                            "version gate open: server %s, DB %s",
+                            check.get("server_version"), check.get("db_version"),
+                        )
+                    else:
+                        log.warning(
+                            "version gate CLOSED: server %s behind DB %s"
+                            " — MCP refuses to serve until the app is updated",
+                            check.get("server_version"), check.get("db_version"),
+                        )
                 # (2) Wake checks for Codex-like agents: not built yet.
                 # The wake path is the Claude-only wake-gate hook, and
                 # agents pull via get_notices. No-op by design.
                 # (3) Consume this node's pending spawn notices.
-                consume_spawn_notices(engine, harness, log_dir, node_id)
+                for result in consume_spawn_notices(engine, harness, log_dir, node_id):
+                    if result.get("spawned"):
+                        log.info(
+                            "spawn notice %s consumed: task %s phase %s pid %s",
+                            result.get("notice_id"), result.get("task_id"),
+                            result.get("phase"), result.get("pid"),
+                        )
+                    else:
+                        log.warning(
+                            "spawn notice %s failed: task %s phase %s: %s"
+                            " (left pending, retried next cycle)",
+                            result.get("notice_id"), result.get("task_id"),
+                            result.get("phase"), result.get("error"),
+                        )
                 # (4) ON_STALE marking: park idle non-final tasks
                 # (conditional, idempotent across nodes).
                 use_actor("system")
-                mark_stale_tasks(engine)
+                for task_id in mark_stale_tasks(engine):
+                    log.info("task parked ON_STALE: %s", task_id)
             finally:
                 engine.close()
         except Exception:  # noqa: BLE001 — the loop must not die on a DB outage
+            log.exception("heartbeat cycle failed (loop continues)")
             continue
 
 
@@ -73,6 +107,8 @@ class Daemon:
         self.engine: Engine | None = None
         self._stop = threading.Event()
         self._pidfile: Path | None = None
+        self.logger: logging.Logger | None = None
+        self.log_path: Path = daemon_log_path(self.config.run_dir)
 
     @property
     def pidfile(self) -> Path:
@@ -82,10 +118,15 @@ class Daemon:
 
     def start(self, migrations_dir: Path | None = None) -> list[str]:
         """Connect, apply pending migrations, record the pid. Returns applied migrations."""
+        self.logger, self.log_path = setup_daemon_log(self.config.run_dir)
         self.engine = connect(self.config.db_dsn)
         applied = apply_migrations(self.engine, migrations_dir or DEFAULT_MIGRATIONS_DIR)
         self._pidfile = self.pidfile
         self._pidfile.write_text(str(os.getpid()), encoding="utf-8")
+        self.logger.info(
+            "daemon boot: pid %s, migrations applied: %s",
+            os.getpid(), ", ".join(applied) if applied else "none pending",
+        )
         return applied
 
     def run(self) -> None:
@@ -105,6 +146,13 @@ class Daemon:
         board_thread.start()
         heartbeat_thread = threading.Thread(target=self._heartbeat, name="heartbeat", daemon=True)
         heartbeat_thread.start()
+        if self.logger is not None:
+            self.logger.info(
+                "daemon serving: board 127.0.0.1:%s, MCP 127.0.0.1:%s,"
+                " heartbeat every %ss",
+                self.config.board_port, self.config.mcp_port,
+                self.config.spawn_poll_seconds,
+            )
         while not self._stop.wait(timeout=1.0):
             time.sleep(0.01)
 
@@ -124,6 +172,7 @@ class Daemon:
             self.config.spawn_poll_seconds,
             self._stop,
             node_id,
+            logger=self.logger,
         )
 
     def _serve_mcp(self) -> None:
@@ -139,6 +188,8 @@ class Daemon:
     def stop(self) -> None:
         """Stop cleanly: close the DB, remove the pidfile."""
         self._stop.set()
+        if self.logger is not None:
+            self.logger.info("daemon stopped cleanly (pid %s)", os.getpid())
         if self.engine is not None:
             self.engine.close()
             self.engine = None

@@ -171,6 +171,7 @@ export PATH="$PWD/.venv/bin:$PATH"   # or add it to your shell profile
 workflow-app version
 workflow-app boot       # daemon: MCP on 127.0.0.1:8792, board on 127.0.0.1:8791
 workflow-app shutdown   # stop the daemon (fire-and-forget)
+workflow-app logs       # daemon log tail (--follow streams it live, --lines N)
 ```
 
 Board: http://127.0.0.1:8791 — task list, task detail, pending gates,

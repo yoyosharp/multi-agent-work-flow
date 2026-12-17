@@ -444,14 +444,21 @@ def build_server(config: Config | None = None) -> MCPServer:
     @tool()
     def create_task(
         form_id: str,
-        goal: str,
+        goal: str | list[str] | dict[str, Any],
         project_id: str,
         task_id: str | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Create a task under a form (plane-only). Status PLANNED, phase = the form's first phase."""
+        """Create a task under a form (plane-only). Status PLANNED, phase = the form's first phase.
+
+        The charter rides in goal: pass the full charter text (goal,
+        scope plus exclusions, falsifiable criteria, gates, definition
+        of done) as goal — a plain string, or a list of charter lines
+        (stored as JSON text). submit_artifact is worker-only; the
+        chartering worker authors brief-impl.md from this goal.
+        """
         with _engine(cfg) as engine:
-            return _create_task(engine, form_id, goal, project_id, task_id, agent_id)
+            return _create_task(engine, form_id, _text(goal) or "", project_id, task_id, agent_id)
 
     @tool()
     def update_task(
@@ -459,7 +466,14 @@ def build_server(config: Config | None = None) -> MCPServer:
         goal: str | list[str] | dict[str, Any] | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Plane-only update of a task row (goal only; status/phase go through transition)."""
+        """Plane-only update of a task row (goal only; status/phase go through transition).
+
+        The charter rides in goal: replace the full charter text here
+        (plain string, or a list of charter lines stored as JSON
+        text). submit_artifact is worker-only; the chartering worker
+        authors brief-impl.md from this goal — the plane never submits
+        artifacts or writes .history/.
+        """
         with _engine(cfg) as engine:
             return _update_task(engine, task_id, _text(goal), agent_id)
 
