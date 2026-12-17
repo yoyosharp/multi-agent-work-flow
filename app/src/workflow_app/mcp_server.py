@@ -29,12 +29,14 @@ Phase 2; the read side (get_notices / get_inbox) is.
 
 from __future__ import annotations
 
+import functools
 import json
 import threading
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator, TypeVar
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 
 from workflow_app import __version__
 from workflow_app.assembly import compose_assembled_instruction
@@ -147,6 +149,38 @@ def _text(value: str | list[str] | dict[str, Any] | None) -> str | None:
     return json.dumps(value)
 
 
+F = TypeVar("F", bound=Callable[..., Any])
+
+
+def _surface_errors(
+    fn: F, error_type: type[Exception] = ToolError
+) -> F:
+    """Convert a tool/resource failure into an error carrying the message.
+
+    The MCP SDK surfaces only ToolError text (tools) / ResourceError
+    text (resources) to the caller; any other exception arrives as a
+    bare "Error executing tool X" with the reason swallowed (first-day
+    finding, 2026-12-17: RoleError / ValueError text existed
+    server-side and agents burned forensic calls re-deriving it).
+    Every tool and resource is wrapped so the refusal reason the app
+    computed is the reason the caller reads.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except (ToolError, ResourceError):
+            raise
+        except Exception as exc:  # noqa: BLE001 — message must reach caller
+            message = str(exc).strip()
+            if not message:
+                message = type(exc).__name__
+            raise error_type(message) from exc
+
+    return wrapper  # type: ignore[return-value]
+
+
 @contextmanager
 def _engine(config: Config) -> Iterator[Engine]:
     # The MCP version gate (design §2.5, item 6): when closed, the server
@@ -253,8 +287,24 @@ def build_server(config: Config | None = None) -> MCPServer:
         ),
     )
 
+    def tool() -> Callable[[F], F]:
+        """@server.tool() with error surfacing (see _surface_errors)."""
+
+        def register(fn: F) -> F:
+            return server.tool()(_surface_errors(fn))
+
+        return register
+
+    def resource(uri: str) -> Callable[[F], F]:
+        """@server.resource(uri) with error surfacing."""
+
+        def register(fn: F) -> F:
+            return server.resource(uri)(_surface_errors(fn, ResourceError))
+
+        return register
+
     # -- Resources ---------------------------------------------------------
-    @server.resource("workflow://instructions/{role}")
+    @resource("workflow://instructions/{role}")
     def role_instructions(role: str) -> str:
         """The static role instruction template for a role."""
         with _engine(cfg) as engine:
@@ -265,20 +315,20 @@ def build_server(config: Config | None = None) -> MCPServer:
             raise ValueError(f"no such role: {role!r}")
         return row["template"]
 
-    @server.resource("workflow://assembled/{role}")
+    @resource("workflow://assembled/{role}")
     def assembled_no_task(role: str) -> str:
         """The assembled instruction for a role (no task — the plane case)."""
         with _engine(cfg) as engine:
             return compose_assembled_instruction(engine, role)
 
-    @server.resource("workflow://assembled/{role}/{task_id}")
+    @resource("workflow://assembled/{role}/{task_id}")
     def assembled_for_task(role: str, task_id: str) -> str:
         """The assembled instruction for a role on a task."""
         with _engine(cfg) as engine:
             return compose_assembled_instruction(engine, role, task_id)
 
     # -- Read tools ---------------------------------------------------------
-    @server.tool()
+    @tool()
     def list_tasks(
         status: str | None = None,
         form_id: str | None = None,
@@ -291,7 +341,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _list_tasks(engine, status, form_id, project_id, after_id, since, limit)
 
-    @server.tool()
+    @tool()
     def health_check() -> dict[str, Any]:
         """Server health: app + DB alive, last sync, queue depth. Any
         agent/node may call it — no role requirement (it is the allowance
@@ -299,7 +349,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _health_check(engine)
 
-    @server.tool()
+    @tool()
     def status(
         agent_id: str | None = None,
     ) -> dict[str, Any]:
@@ -308,7 +358,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _status(engine, agent_id)
 
-    @server.tool()
+    @tool()
     def metrics(
         agent_id: str | None = None,
     ) -> dict[str, Any]:
@@ -317,13 +367,13 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _metrics(engine, agent_id)
 
-    @server.tool()
+    @tool()
     def get_task(task_id: str) -> dict[str, Any]:
         """One task's full story: task, form and version, phase, claim, gate verdicts."""
         with _engine(cfg) as engine:
             return _get_task(engine, task_id)
 
-    @server.tool()
+    @tool()
     def get_notices(
         recipient_role: str | None = None,
         after_id: int | None = None,
@@ -334,7 +384,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _get_notices(engine, recipient_role, after_id, since, limit)
 
-    @server.tool()
+    @tool()
     def get_inbox(
         recipient_role: str | None = None,
         after_id: int | None = None,
@@ -345,20 +395,20 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _get_inbox(engine, recipient_role, after_id, since, limit)
 
-    @server.tool()
+    @tool()
     def list_forms() -> list[dict[str, Any]]:
         """One summary row per (form_id, form_version): id, versions, phase/gate names."""
         with _engine(cfg) as engine:
             return _list_forms(engine)
 
-    @server.tool()
+    @tool()
     def get_form(form_id: str, form_version: int | None = None) -> dict[str, Any]:
         """The full form row. form_version None = the registry's latest version."""
         with _engine(cfg) as engine:
             return _get_form(engine, form_id, form_version)
 
     # -- Role identity ------------------------------------------------------
-    @server.tool()
+    @tool()
     def declare_role(
         role: str,
         task_id: str | None = None,
@@ -374,7 +424,7 @@ def build_server(config: Config | None = None) -> MCPServer:
             row = _declare_role(engine, role, task_id, pid, harness, node_id, cmdline, project_id, cwd)
         return _serialise_agent(row)
 
-    @server.tool()
+    @tool()
     def register_agent(
         agent_id: str | None = None,
         pid: int | None = None,
@@ -391,7 +441,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         return _serialise_agent(row)
 
     # -- Plane tools (Phase 3) ----------------------------------------------
-    @server.tool()
+    @tool()
     def create_task(
         form_id: str,
         goal: str,
@@ -403,7 +453,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _create_task(engine, form_id, goal, project_id, task_id, agent_id)
 
-    @server.tool()
+    @tool()
     def update_task(
         task_id: str,
         goal: str | list[str] | dict[str, Any] | None = None,
@@ -413,7 +463,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _update_task(engine, task_id, _text(goal), agent_id)
 
-    @server.tool()
+    @tool()
     def load_config(
         project_id: str | None = None,
         config_key: str | None = None,
@@ -424,7 +474,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _load_config_tool(engine, project_id, config_key, config_value, agent_id)
 
-    @server.tool()
+    @tool()
     def spawn(
         role: str,
         task_id: str,
@@ -435,7 +485,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _spawn(engine, role, task_id, phase, agent_id)
 
-    @server.tool()
+    @tool()
     def ratify(
         claim_id: int,
         agent_id: str | None = None,
@@ -444,7 +494,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _ratify(engine, claim_id, agent_id)
 
-    @server.tool()
+    @tool()
     def closecheck(
         task_id: str,
         evidence: dict[str, Any] | None = None,
@@ -454,7 +504,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _closecheck(engine, task_id, evidence, agent_id)
 
-    @server.tool()
+    @tool()
     def transition(
         task_id: str,
         phase: str | None = None,
@@ -466,7 +516,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _transition(engine, task_id, phase, _text(evidence), to_status, agent_id)
 
-    @server.tool()
+    @tool()
     def request_review(
         task_id: str,
         phase: str,
@@ -477,7 +527,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _request_review(engine, task_id, phase, _text(reviewer), agent_id)
 
-    @server.tool()
+    @tool()
     def prepare_delivery(
         task_id: str,
         agent_id: str | None = None,
@@ -487,7 +537,7 @@ def build_server(config: Config | None = None) -> MCPServer:
             return _prepare_delivery(engine, task_id, agent_id)
 
     # -- Human / UI tools (Phase 5) -----------------------------------------
-    @server.tool()
+    @tool()
     def fill_decision(
         task_id: str,
         gate: str,
@@ -504,7 +554,7 @@ def build_server(config: Config | None = None) -> MCPServer:
                                   expires_at=_text(expires_at),
                                   release=release, agent_id=agent_id)
 
-    @server.tool()
+    @tool()
     def release_decision(
         decision_id: int,
         agent_id: str | None = None,
@@ -514,7 +564,7 @@ def build_server(config: Config | None = None) -> MCPServer:
             return _release_decision(engine, decision_id, agent_id)
 
     # -- Worker tools (Phase 4) ---------------------------------------------
-    @server.tool()
+    @tool()
     def claim(
         task_id: str,
         phase: str,
@@ -522,11 +572,11 @@ def build_server(config: Config | None = None) -> MCPServer:
         reason: str | list[str] | dict[str, Any] | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Claim one phase of one task (worker-only). The DECLARE: granted atomically (DECLARED) or DENIED with a reason."""
+        """Claim one phase of one task (worker-only). The DECLARE: granted atomically (DECLARED) or DENIED with a reason. Contract: agent_id (from declare_role) is mandatory — omitting it derives the caller as plane and the claim is refused; phase must equal the task's current phase pointer (the plane transitions the task to the phase first); reason is required (the evidence); resource_tokens are your write-domain path tokens (e.g. ["src/feature/"]) — pass at least one, or omit them and the app defaults to a task token (guard rule 3, your worktree, is then the domain)."""
         with _engine(cfg) as engine:
             return _claim(engine, task_id, phase, resource_tokens, _text(reason), agent_id)
 
-    @server.tool()
+    @tool()
     def submit_artifact(
         task_id: str,
         name: str,
@@ -545,7 +595,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _submit_artifact(engine, task_id, name, phase, content_ref, agent_id)
 
-    @server.tool()
+    @tool()
     def log_work(
         task_id: str,
         entry: str,
@@ -555,7 +605,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _log_work(engine, task_id, entry, agent_id)
 
-    @server.tool()
+    @tool()
     def send_inbox(
         task_id: str,
         recipient_role: str,
@@ -567,7 +617,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _send_inbox(engine, task_id, recipient_role, message_type, body, agent_id)
 
-    @server.tool()
+    @tool()
     def ask_qa(
         task_id: str,
         question: str,
@@ -577,7 +627,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _ask_qa(engine, task_id, question, agent_id)
 
-    @server.tool()
+    @tool()
     def record_review(
         review_id: int,
         verdict: str,
@@ -588,7 +638,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _record_review(engine, review_id, verdict, findings, agent_id)
 
-    @server.tool()
+    @tool()
     def heartbeat(
         agent_id: str | None = None,
     ) -> dict[str, Any]:
@@ -596,7 +646,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _heartbeat(engine, agent_id)
 
-    @server.tool()
+    @tool()
     def liveness(
         agent_id: str | None = None,
         task_id: str | None = None,
@@ -606,7 +656,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         with _engine(cfg) as engine:
             return _liveness(engine, agent_id, task_id, caller_id)
 
-    @server.tool()
+    @tool()
     def ack_decision(
         inbox_id: int,
         agent_id: str | None = None,

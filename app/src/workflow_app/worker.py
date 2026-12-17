@@ -206,6 +206,10 @@ def claim(
     phase or the resource tokens overlap a holding claim on the same task.
     A refused DECLARE is recorded as a DENIED claim row. The claim's phase
     must be the task's current phase (ratify refuses any other phase).
+    Contract: agent_id is mandatory (omitting it derives the caller as
+    plane and require_role refuses); reason is required; resource_tokens
+    are write-domain path tokens — empty/absent defaults to a task token
+    (see below).
     Liveness atomic takeover (Phase 6): a holding claim whose worker is
     stale by BOTH liveness signals goes STALE and does not block a new
     claim — the plane may spawn a replacement for the dead worker. A live
@@ -225,11 +229,23 @@ def claim(
             f"task {task_id!r} is at phase {task['phase']!r}, not {phase!r}; "
             "the plane moves the task to the phase first, via transition"
         )
-    tokens = list(resource_tokens or [])
+    tokens = [str(t).strip() for t in (resource_tokens or []) if str(t).strip()]
+    tokens_defaulted = False
     if not tokens:
-        raise ValueError("claim needs at least one resource token")
+        # Default token derived from the task identity (first-day fix,
+        # 2026-12-17): an empty token list deadlocked a correct claim.
+        # "task:<id>" carries no "/", so guard rule 4 ignores it and
+        # rule 3 (the worktree) is the write domain; overlap checks
+        # still serialise claims on the same task. Pass explicit
+        # write-domain path tokens (e.g. ["src/feature/"]) to narrow
+        # the domain under rule 4.
+        tokens = [f"task:{task_id}"]
+        tokens_defaulted = True
     if not (reason or "").strip():
-        raise ValueError("claim needs a reason (the evidence)")
+        raise ValueError(
+            "claim needs a reason (the evidence) — pass reason=<why this "
+            "worker, this phase, now>"
+        )
     worker_id = agent_id
     # Claim binding (design §2.5, item 3): a worker claims only the task it
     # declared at declare_role; a worker with no declared task_id claims
@@ -303,6 +319,7 @@ def claim(
             return _serialise({
                 **row,
                 "resource_tokens": parse_json(row.get("resource_tokens")),
+                "resource_tokens_defaulted": tokens_defaulted,
                 "granted": False,
             })
         row = engine.fetchone(
@@ -320,6 +337,7 @@ def claim(
         return _serialise({
             **row,
             "resource_tokens": parse_json(row.get("resource_tokens")),
+            "resource_tokens_defaulted": tokens_defaulted,
             "granted": True,
         })
 
@@ -448,7 +466,10 @@ def submit_artifact(
     The artifact must be declared in the task's form; row-kind artifacts
     are recorded by their own tools, not here. The worker must hold a claim
     (DECLARED or EXECUTING) for the task + phase. Re-submitting updates
-    the row (the latest content wins).
+    the row (the latest content wins). One exception: a MISSING artifact
+    of an earlier phase may be backfilled by the worker holding the
+    task's current-phase claim (imported tasks resumed past a phase;
+    commit lists are not imported).
     """
     use_actor(agent_id or "worker")
     require_role(engine, agent_id, "worker")
@@ -497,11 +518,41 @@ def submit_artifact(
         # node; an absolute path outside the repo is refused.
         content_ref = _normalise_content_ref(engine, task, content_ref, agent_id)
     holding = _holding_claim(engine, task_id, effective_phase)
+    backfill = False
     if holding is None or holding.get("worker_id") != agent_id:
-        raise ValueError(
-            f"no holding claim for task {task_id!r} phase {effective_phase!r} "
-            f"by this worker — claim the phase first"
+        # Backfill (importer remediation, first-day fix 2026-12-17): an
+        # imported task resumed past a phase can be missing that phase's
+        # required artifacts (commit lists are not imported), and no one
+        # can claim the old phase to submit them — transition/ratify
+        # would refuse forever. A worker holding the claim on the task's
+        # CURRENT phase may submit a MISSING artifact of an earlier
+        # phase. Existing artifacts are never overwritten this way, and
+        # the artifact must still be submitted with real content, so
+        # DONE criteria are unchanged for non-imported tasks.
+        phase_order = _phase_names(form)
+        existing_artifact = engine.fetchone(
+            "SELECT 1 AS ok FROM artifacts WHERE task_id = %s AND name = %s",
+            (task_id, name),
         )
+        current_holding = _holding_claim(engine, task_id, task["phase"])
+        if (
+            existing_artifact is None
+            and current_holding is not None
+            and current_holding.get("worker_id") == agent_id
+            and effective_phase in phase_order
+            and task["phase"] in phase_order
+            and phase_order.index(effective_phase)
+            <= phase_order.index(task["phase"])
+        ):
+            backfill = True
+        else:
+            raise ValueError(
+                f"no holding claim for task {task_id!r} phase "
+                f"{effective_phase!r} by this worker — claim the phase "
+                "first (a missing earlier-phase artifact may be "
+                "backfilled by the worker holding the task's current "
+                "phase claim)"
+            )
     with engine.transaction():
         existing = engine.fetchone(
             """SELECT artifact_id FROM artifacts WHERE task_id = %s AND name = %s
@@ -534,7 +585,8 @@ def submit_artifact(
         assert row is not None
         touch_task(engine, task_id, agent_id or "worker")
         record_audit(engine, "artifact", str(row["artifact_id"]),
-                     f"submit:{name}", agent_id or "worker")
+                     f"backfill:{name}" if backfill else f"submit:{name}",
+                     agent_id or "worker")
     return _serialise(row)
 
 

@@ -80,8 +80,11 @@ helper resolves skipped items by hand. Charter prose is NOT imported
   ``commits.md`` file in a task dir is ignored, not listed as unmatched.
   The form's ``impl-commits`` / ``TEST_-commits`` / ``fix-commits``
   artifacts are therefore listed as missing in the receipt for tasks
-  past those phases; the plane re-records them via submit_artifact
-  (the next transition refuses until they exist).
+  past those phases. Remediation: when the task is resumed, the worker
+  holding the claim on the task's current phase backfills the missing
+  artifacts via submit_artifact (real SHAs; audited as backfill) —
+  submit_artifact is worker-only, the plane cannot record them.
+  Transition/ratify refuse until they exist.
 - ``<slug>/<artifact files>`` — any file whose name matches a document
   artifact in the task's form (brief-impl.md, plan.md, brief-review.md,
   ...). Files matching nothing are listed as unmatched, not imported.
@@ -993,8 +996,10 @@ def _missing_artifacts(task: dict[str, Any], form: dict[str, Any],
     phase that are not present. ``present`` maps artifact name → bool,
     computed from the parsed model (qa/review/decisions rows and document
     files). A missing artifact does not block the import — the task is
-    imported and the gap is listed in the receipt, so the plane can
-    re-record it (the next transition refuses until it exists).
+    imported and the gap is listed in the receipt. On resume, the worker
+    holding the current-phase claim backfills it via submit_artifact
+    (worker-only; the plane cannot). Transition/ratify refuse until it
+    exists.
     """
     phases = form.get("phases") or []
     names = [entry.get("phase") for entry in phases]

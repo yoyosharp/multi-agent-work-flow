@@ -168,6 +168,22 @@ def helper_binding_live(row: dict[str, Any]) -> bool:
     return process_start_time(pid) == int(recorded)
 
 
+def _check_pid(pid: int | None) -> None:
+    """Reject pid 0 / negative pids (first-day phantom, 2026-12-17).
+
+    A boot walk that finds no harness ancestor must not declare pid 0:
+    it minted a phantom claude:0 agent row beside the real session.
+    pid is optional (anon identity), but when given it must name a
+    real process: a positive integer.
+    """
+    if pid is not None and pid <= 0:
+        raise RoleError(
+            f"pid {pid} is not a real process id — pass the harness "
+            "process pid (walk up from $PPID to the claude/codex "
+            "ancestor), or omit pid; pid 0 registers a phantom agent"
+        )
+
+
 def _node_is_registered(engine: Engine, node_id: str) -> bool:
     """True when install registered the node (a row in the nodes table)."""
     row = engine.fetchone("SELECT 1 AS ok FROM nodes WHERE node_id = %s", (node_id,))
@@ -349,6 +365,7 @@ def bind_helper(
     use_actor("human")
     if harness not in ("claude", "codex"):
         raise RoleError(f"unknown harness {harness!r} (only claude and codex)")
+    _check_pid(pid)
     if not pid_alive(pid):
         raise RoleError(f"pid {pid} is not alive — nothing to bind")
     cmdline = proc_cmdline(pid)
@@ -451,6 +468,7 @@ def declare_role(
         raise RoleError(HELPER_REFUSAL)
     if role not in ROLES:
         raise RoleError(f"unknown role: {role!r} (expected one of {', '.join(ROLES)})")
+    _check_pid(pid)
     _check_node(engine, node_id)
     _check_not_bound(engine, pid)
     if project_id is None and cwd:
@@ -490,6 +508,7 @@ def register_agent(
     """
     if role == "helper":
         raise RoleError(HELPER_REFUSAL)
+    _check_pid(pid)
     _check_node(engine, node_id)
     _check_not_bound(engine, pid)
     agent_id = agent_id or compose_agent_id(pid, harness, cmdline)

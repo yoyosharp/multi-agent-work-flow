@@ -11,7 +11,23 @@ You are a worker on task `$ARGUMENTS`. Boot sequence:
    `workflow://instructions/worker` and follow them.
 3. Call `declare_role` with role `worker`, task_id `$ARGUMENTS`, your
    harness pid (the `claude` process that is your shell's ancestor —
-   walk up from `$PPID` to find it), harness `claude`, and `cwd` set to
-   your current working directory.
-4. Read the task with `get_task`, claim its current phase with the
-   `claim` tool, then do the work for that phase through the MCP tools.
+   walk up from `$PPID` to find it; never pid 0), harness `claude`, and
+   `cwd` set to your current working directory. Keep the returned
+   `agent_id`: pass it on EVERY worker tool call — omitting it derives
+   you as the plane and the call is refused.
+4. Read the task with `get_task`, then claim its CURRENT phase (the
+   task's phase pointer — claiming any other phase is refused; the
+   plane transitions first) with the `claim` tool, passing your
+   `agent_id`, a `reason`, and `resource_tokens` as your write-domain
+   path tokens (e.g. `["src/feature/"]`; omit them and the app defaults
+   to a task token, guard rule 3 worktree domain). Then do the work
+   for that phase through the MCP tools.
+5. Register your watch wake. While you hold the claim, nothing wakes
+   you otherwise — a RELEASED gate decision or plane message sits
+   unread until you poll. With your harness scheduler (Claude:
+   `CronCreate`, durable), register a recurring wake every 3 minutes
+   whose prompt tells you to `heartbeat` and check `get_notices` /
+   `get_inbox`; verify it exists (`CronList`) right after claiming.
+   Delete it when the phase ends, and keep it while idle-blocked
+   waiting on the plane or a gate. If your harness has no scheduler,
+   tell the human — do not silently run wake-less.

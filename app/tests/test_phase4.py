@@ -164,8 +164,13 @@ def test_claim_refuses_wrong_phase_and_empty_evidence():
         worker_id = _worker(engine, 99104, task_id)
         with pytest.raises(ValueError, match="not 'impl'"):
             claim(engine, task_id, "impl", ["impl"], "evidence", agent_id=worker_id)
-        with pytest.raises(ValueError, match="resource token"):
-            claim(engine, task_id, "charter", [], "evidence", agent_id=worker_id)
+        # Empty tokens no longer refuse (fix round 2): the app defaults
+        # to a task token so a correct claim cannot deadlock on tokens.
+        defaulted = claim(engine, task_id, "charter", [], "evidence",
+                          agent_id=worker_id)
+        assert defaulted["granted"] is True
+        assert defaulted["resource_tokens"] == [f"task:{task_id}"]
+        assert defaulted["resource_tokens_defaulted"] is True
         with pytest.raises(ValueError, match="reason"):
             claim(engine, task_id, "charter", ["impl"], "  ", agent_id=worker_id)
         with pytest.raises(ValueError, match="not in form"):

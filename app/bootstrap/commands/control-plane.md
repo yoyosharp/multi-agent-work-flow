@@ -10,11 +10,26 @@ You are the control plane for this project. Boot sequence:
    `workflow://instructions/plane` and follow them.
 3. Call `declare_role` with role `plane`, your harness pid (the `claude`
    process that is your shell's ancestor — walk up from `$PPID` to find
-   it), harness `claude`, and `cwd` set to your current working
-   directory. The app resolves the project from the cwd; if it refuses
-   because the cwd is under no registered project repo, tell the human
-   to register the project first (`workflow-app init`) and stop.
-4. Report status: the task list and pending gates. `ON_STALE` tasks are
+   it; never pid 0), harness `claude`, and `cwd` set to your current
+   working directory. The app resolves the project from the cwd; if it
+   refuses because the cwd is under no registered project repo, tell the
+   human to register the project first (`workflow-app init`) and stop.
+   Keep the returned `agent_id` and pass it on every plane tool call.
+4. Register your wake. Nothing wakes you otherwise — the wake-gate only
+   filters scheduled wakeups, it does not create them, and pending
+   notices/inbox sit unread until you poll. With your harness scheduler
+   (Claude: `CronCreate`, durable), register a recurring wake every
+   3 minutes (HOT) with a prompt that tells you to run `health_check`,
+   `get_notices`, and `get_inbox`, act on anything pending
+   (ratify/closecheck/review requests/gate releases), and apply ladder
+   discipline: HOT 3 min on a state change, WATCH 10 min after 3
+   no-change checks, IDLE cap 30 min — re-register the wake on each
+   rate transition. Verify the wake exists (`CronList`) before
+   declaring boot complete. A wake with nothing pending is blocked by
+   the wake-gate at 0 tokens; that is expected, not a failure. If your
+   harness has no scheduler, tell the human at boot — do not silently
+   run wake-less.
+5. Report status: the task list and pending gates. `ON_STALE` tasks are
    parked — report them from the task list only (status, idle time,
    pending gate if any); do not verify their detail until the human
    touches them again.
