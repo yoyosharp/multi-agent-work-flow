@@ -379,10 +379,11 @@ def build_server(config: Config | None = None) -> MCPServer:
         after_id: int | None = None,
         since: str | None = None,
         limit: int | None = None,
+        notice_id: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Pending-only notices, cursor-paginated. Reading does not consume them."""
+        """Pending-only notices, cursor-paginated. Reading does not consume them. List bodies are previews (body_preview/body_truncated/body_bytes); pass notice_id for one row's full body."""
         with _engine(cfg) as engine:
-            return _get_notices(engine, recipient_role, after_id, since, limit)
+            return _get_notices(engine, recipient_role, after_id, since, limit, notice_id)
 
     @tool()
     def get_inbox(
@@ -390,10 +391,12 @@ def build_server(config: Config | None = None) -> MCPServer:
         after_id: int | None = None,
         since: str | None = None,
         limit: int | None = None,
+        status: str | None = None,
+        inbox_id: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Inbox rows, cursor-paginated. Status is HELD / RELEASED / CONSUMED."""
+        """Inbox rows, cursor-paginated, PENDING by default (HELD + RELEASED, not yet acked). CONSUMED history is opt-in: status="CONSUMED" or status="ALL" — never walk it on catch-up; scope catch-up with since=<boot time> and recipient_role=<your role>. List bodies are previews (body_preview/body_truncated/body_bytes); pass inbox_id for one row's full body. Ack what you acted on with ack_decision so it leaves the pending set."""
         with _engine(cfg) as engine:
-            return _get_inbox(engine, recipient_role, after_id, since, limit)
+            return _get_inbox(engine, recipient_role, after_id, since, limit, status, inbox_id)
 
     @tool()
     def list_forms() -> list[dict[str, Any]]:
@@ -675,7 +678,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         inbox_id: int,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Acknowledge a RELEASED inbox entry (worker-only) — it becomes CONSUMED."""
+        """Acknowledge an inbox entry addressed to your role — it becomes CONSUMED and leaves the pending set. Pass your declared agent_id (omitting it derives you as the plane). Plain messages ack directly from HELD; gate-decision entries only after RELEASED (human release first), and acking one also consumes the decision. Acking another role's entry is refused. Ack what you acted on."""
         with _engine(cfg) as engine:
             return _ack_decision(engine, inbox_id, agent_id)
 

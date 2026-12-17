@@ -38,6 +38,7 @@ ROLE_TOOLS: dict[str, list[str]] = {
         "request_review(task, phase)",
         "prepare_delivery(task-set)",
         "load_config(source)",
+        "ack_decision(inbox entry addressed to the plane)",
     ],
     "worker": [
         "claim(task, phase, worker)",

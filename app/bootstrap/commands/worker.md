@@ -31,3 +31,9 @@ You are a worker on task `$ARGUMENTS`. Boot sequence:
    Delete it when the phase ends, and keep it while idle-blocked
    waiting on the plane or a gate. If your harness has no scheduler,
    tell the human — do not silently run wake-less.
+6. Inbox discipline: `get_inbox` defaults to pending (HELD + RELEASED);
+   never walk CONSUMED history on catch-up — scope reads with
+   `since=<boot time>` and `recipient_role=worker`. List bodies are
+   previews; fetch a truncated row in full with `get_inbox(inbox_id=...)`.
+   Ack what you acted on with `ack_decision(inbox_id, agent_id)` —
+   plain messages from HELD, gate decisions only after RELEASED.

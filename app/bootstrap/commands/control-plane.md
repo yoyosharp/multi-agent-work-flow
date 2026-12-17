@@ -41,3 +41,9 @@ You are the control plane for this project. Boot sequence:
    chartering worker authors `brief-impl.md` from the goal under its
    claim. Do not attempt artifact submission or `.history/` writes
    yourself; both refusals are expected, not errors to work around.
+7. Inbox discipline: `get_inbox` defaults to pending (HELD + RELEASED);
+   never walk CONSUMED history on catch-up — scope reads with
+   `since=<boot time>` and `recipient_role=plane`. List bodies are
+   previews; fetch a truncated row in full with `get_inbox(inbox_id=...)`.
+   Ack what you acted on with `ack_decision(inbox_id, agent_id)` so it
+   leaves the pending set.

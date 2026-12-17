@@ -6,7 +6,8 @@ answers from the DB instead of the v6 notice file.
 
 A wake is needed when a judgment-requiring event is pending for that agent:
   - a pending notice for the role (and the task, for a worker), or
-  - a HELD inbox entry for the role (and the task), or
+  - a pending inbox entry for the role (and the task) — HELD or
+    RELEASED, i.e. not yet acked (CONSUMED never wakes), or
   - (worker) an EXECUTING claim on its task (there is work to do).
 There are no due dates in the schema, so "overdue" has no check here.
 
@@ -37,11 +38,11 @@ def wake_needed(engine: Engine, role: str, task_id: str | None = None) -> dict[s
             reasons.append(f"{notices['n']} pending notice(s) for task {full_task_id}")
         inbox = engine.fetchone(
             """SELECT COUNT(*) AS n FROM inbox
-               WHERE recipient_role = %s AND status = 'HELD' AND task_id = %s""",
+               WHERE recipient_role = %s AND status IN ('HELD', 'RELEASED') AND task_id = %s""",
             (role, full_task_id),
         )
         if (inbox or {}).get("n"):
-            reasons.append(f"{inbox['n']} HELD inbox entr(ies) for task {full_task_id}")
+            reasons.append(f"{inbox['n']} pending inbox entr(ies) for task {full_task_id}")
         if role == "worker":
             claim = engine.fetchone(
                 """SELECT COUNT(*) AS n FROM claims
@@ -60,9 +61,9 @@ def wake_needed(engine: Engine, role: str, task_id: str | None = None) -> dict[s
             reasons.append(f"{notices['n']} pending notice(s) for role {role}")
         inbox = engine.fetchone(
             """SELECT COUNT(*) AS n FROM inbox
-               WHERE recipient_role = %s AND status = 'HELD'""",
+               WHERE recipient_role = %s AND status IN ('HELD', 'RELEASED')""",
             (role,),
         )
         if (inbox or {}).get("n"):
-            reasons.append(f"{inbox['n']} HELD inbox entr(ies) for role {role}")
+            reasons.append(f"{inbox['n']} pending inbox entr(ies) for role {role}")
     return {"needed": bool(reasons), "reasons": reasons}

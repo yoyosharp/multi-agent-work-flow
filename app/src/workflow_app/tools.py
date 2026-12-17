@@ -18,12 +18,25 @@ tool results are JSON-serializable.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from workflow_app.db import Engine, iso_to_epoch, parse_json, parse_json_fields, serialise_row
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
+
+# List-view body preview cap (fix round 4, day report §3b.1): a paginated
+# inbox/notices walk must not ship full bodies — limit counts rows, not
+# bytes, and consumed decision bodies ran ~0.8 KB/row. List rows carry a
+# preview + truncation flag + full byte size; the full body is one detail
+# fetch away (get_inbox(inbox_id=...) / get_notices(notice_id=...)).
+BODY_PREVIEW_CHARS = 200
+
+INBOX_STATUSES = ("HELD", "RELEASED", "CONSUMED")
+# Pending = not yet acked. The get_inbox default, mirroring get_notices'
+# is_pending: catch-up reads see what needs action, not history.
+INBOX_PENDING_STATUSES = ("HELD", "RELEASED")
 
 
 def _clamp_limit(limit: int | None) -> int:
@@ -35,6 +48,29 @@ def _clamp_limit(limit: int | None) -> int:
 def _serialise(row: dict[str, Any]) -> dict[str, Any]:
     """Make a DB row JSON-serializable (datetimes / epoch ints -> ISO strings)."""
     return serialise_row(row) or {}
+
+
+def _body_fields(raw_body: Any, *, detail: bool = False) -> dict[str, Any]:
+    """Body fields for a list/detail row: preview, truncation flag, size.
+
+    ``body`` is the full parsed body when it fits the preview cap (or on a
+    detail fetch); when truncated it is None and ``body_preview`` carries
+    the first BODY_PREVIEW_CHARS of the serialised body — fetch the row by
+    id for the full body. ``body_bytes`` is the stored body's byte size.
+    """
+    if raw_body is None:
+        return {"body": None, "body_preview": "", "body_truncated": False,
+                "body_bytes": 0}
+    parsed = parse_json(raw_body)
+    stored = raw_body if isinstance(raw_body, str) else json.dumps(parsed)
+    serialised = json.dumps(parsed) if parsed is not None else stored
+    truncated = not detail and len(serialised) > BODY_PREVIEW_CHARS
+    return {
+        "body": None if truncated else parsed,
+        "body_preview": serialised[:BODY_PREVIEW_CHARS],
+        "body_truncated": truncated,
+        "body_bytes": len(stored.encode("utf-8")),
+    }
 
 
 def _parse_since(since: str | None) -> int | None:
@@ -143,8 +179,23 @@ def get_notices(
     after_id: int | None = None,
     since: str | None = None,
     limit: int | None = None,
+    notice_id: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Pending-only notices, cursor-paginated. Reading does not consume them."""
+    """Pending-only notices, cursor-paginated. Reading does not consume them.
+
+    List bodies are previews (body_preview / body_truncated / body_bytes);
+    pass notice_id for the single-row detail fetch with the full body.
+    """
+    if notice_id is not None:
+        row = engine.fetchone(
+            """SELECT notice_id, task_id, recipient_role, notice_type, body,
+                      is_pending, created_at
+               FROM notices WHERE notice_id = %s""",
+            (notice_id,),
+        )
+        if row is None:
+            raise ValueError(f"no such notice: {notice_id}")
+        return [_serialise({**row, **_body_fields(row.get("body"), detail=True)})]
     where = ["is_pending"]
     params: list[Any] = []
     if recipient_role is not None:
@@ -166,8 +217,27 @@ def get_notices(
         params,
     )
     return [
-        _serialise({**row, "body": parse_json(row.get("body"))}) for row in rows
+        _serialise({**row, **_body_fields(row.get("body"))}) for row in rows
     ]
+
+
+def _inbox_status_filter(status: str | None) -> tuple[str, list[Any]]:
+    """The status WHERE fragment for get_inbox.
+
+    Default (None or "PENDING") is pending only — HELD + RELEASED, the
+    not-yet-acked set, mirroring get_notices' is_pending. History is
+    opt-in: one status (HELD / RELEASED / CONSUMED) or ALL.
+    """
+    if status is None or status == "PENDING":
+        return "status = ANY(%s)", [list(INBOX_PENDING_STATUSES)]
+    if status == "ALL":
+        return "1 = 1", []
+    if status in INBOX_STATUSES:
+        return "status = %s", [status]
+    raise ValueError(
+        f"unknown inbox status {status!r} (expected one of PENDING, "
+        f"{', '.join(INBOX_STATUSES)}, ALL; default PENDING = HELD + RELEASED)"
+    )
 
 
 def get_inbox(
@@ -176,10 +246,30 @@ def get_inbox(
     after_id: int | None = None,
     since: str | None = None,
     limit: int | None = None,
+    status: str | None = None,
+    inbox_id: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Inbox rows, cursor-paginated. Status is HELD / RELEASED / CONSUMED."""
-    where = ["1 = 1"]
-    params: list[Any] = []
+    """Inbox rows, cursor-paginated, pending by default.
+
+    Default status filter is PENDING (HELD + RELEASED — not yet acked);
+    CONSUMED history is opt-in via status="CONSUMED" or status="ALL".
+    Ack what you acted on (ack_decision) so it leaves the pending set.
+    List bodies are previews (body_preview / body_truncated / body_bytes);
+    pass inbox_id for the single-row detail fetch with the full body.
+    """
+    status_where, status_params = _inbox_status_filter(status)
+    if inbox_id is not None:
+        row = engine.fetchone(
+            """SELECT inbox_id, task_id, sender, recipient_role, message_type,
+                      body, status, created_at
+               FROM inbox WHERE inbox_id = %s""",
+            (inbox_id,),
+        )
+        if row is None:
+            raise ValueError(f"no such inbox entry: {inbox_id}")
+        return [_serialise({**row, **_body_fields(row.get("body"), detail=True)})]
+    where = [status_where]
+    params: list[Any] = list(status_params)
     if recipient_role is not None:
         where.append("recipient_role = %s")
         params.append(recipient_role)
@@ -199,7 +289,7 @@ def get_inbox(
         params,
     )
     return [
-        _serialise({**row, "body": parse_json(row.get("body"))}) for row in rows
+        _serialise({**row, **_body_fields(row.get("body"))}) for row in rows
     ]
 
 
