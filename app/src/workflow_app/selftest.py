@@ -194,8 +194,10 @@ def _run_pytest(app_dir: Path, scratch_dsn: str) -> dict[str, Any]:
     import os
 
     env = dict(os.environ)
-    for key in ("db_url", "db_username", "db_password"):
-        env.pop(key, None)
+    db_part_keys = {"db_url", "db_username", "db_password"}
+    for key in list(env):
+        if key.lower() in db_part_keys:
+            env.pop(key, None)
     env["WORKFLOW_DOTENV_PATH"] = "/nonexistent/workflow-selftest.env"
     env["WORKFLOW_DB_DSN"] = scratch_dsn
     proc = subprocess.run(

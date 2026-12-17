@@ -32,6 +32,7 @@ from workflow_app.update import apply_migrations
 from workflow_app.plane import ratify, request_review, transition
 from workflow_app.roles import declare_role
 from workflow_app.seeds import apply_seeds
+from workflow_app.static_manifest import app_binary_path
 from workflow_app.worker import claim, record_review, submit_artifact
 
 APP_DIR = Path(__file__).resolve().parent.parent
@@ -55,7 +56,10 @@ REAL_UNKNOWN = "2026-12-08-real-unknown-1"
 
 
 def _scratch_dsn() -> str:
-    return f"postgresql://workflow@localhost:5432/{SCRATCH_DB}"
+    base = load_config().db_dsn
+    if "/" in base:
+        return base.rsplit("/", 1)[0] + "/" + SCRATCH_DB
+    return base + "/" + SCRATCH_DB
 
 
 def _create_scratch_db() -> None:
@@ -347,7 +351,7 @@ def test_cli_backup_import_restore_end_to_end(scratch, tmp_path) -> None:
     # derive it from sys.executable, not from a hardcoded venv path: the
     # venv is at the repo root on the dev VM and at app/.venv on a
     # README-layout install.
-    venv_bin = Path(sys.executable).parent / "workflow-app"
+    venv_bin = Path(app_binary_path())
     backup_dir = tmp_path / "cli-backup"
 
     result = subprocess.run(

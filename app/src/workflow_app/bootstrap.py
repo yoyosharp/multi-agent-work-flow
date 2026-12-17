@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -67,7 +68,7 @@ BOOT_INSTRUCTION = (
     "the human touches them again."
 )
 
-from workflow_app.static_manifest import BOOTSTRAP_DIR, app_binary_path, apply_static_files
+from workflow_app.static_manifest import BOOTSTRAP_DIR, app_binary_path, apply_static_files, home_dir
 
 # The shipped bootstrap files, relative to app/bootstrap/. BOOTSTRAP_DIR is
 # defined in static_manifest.py (re-exported here so existing imports keep
@@ -118,6 +119,8 @@ def installed_locations(harness: str, project_dir: str) -> dict[str, Path]:
         return {
             "hooks/domain-guard.sh": hooks / "domain-guard.sh",
             "hooks/wake-gate.sh": hooks / "wake-gate.sh",
+            "hooks/domain-guard.ps1": hooks / "domain-guard.ps1",
+            "hooks/wake-gate.ps1": hooks / "wake-gate.ps1",
             "commands/control-plane.md": commands / "control-plane.md",
             "commands/worker.md": commands / "worker.md",
             "commands/grill.md": commands / "grill.md",
@@ -127,6 +130,7 @@ def installed_locations(harness: str, project_dir: str) -> dict[str, Path]:
         hooks = project / ".codex" / "hooks"
         return {
             "hooks/domain-guard-codex.sh": hooks / "domain-guard.sh",
+            "hooks/domain-guard-codex.ps1": hooks / "domain-guard.ps1",
         }
     raise ValueError(f"no bootstrap layout for harness {harness!r} (known: claude, codex)")
 
@@ -211,9 +215,9 @@ def _global_config_path(harness: str) -> Path:
     (once, for all projects). Claude: ~/.claude.json; Codex:
     ~/.codex/config.toml."""
     if harness == "claude":
-        return Path.home() / ".claude.json"
+        return home_dir() / ".claude.json"
     if harness == "codex":
-        return Path.home() / ".codex" / "config.toml"
+        return home_dir() / ".codex" / "config.toml"
     raise ValueError(f"no bootstrap layout for harness {harness!r} (known: claude, codex)")
 
 
@@ -275,14 +279,63 @@ def serve_normalization_instruction(project_dir: str, source_history_dir: str,
 
 
 def _hook_present(entries: list, script: str) -> bool:
-    """True if a hook entry already calls the given script."""
+    """True if a hook entry already calls the given script on any platform."""
+    needle = script.lower()
     for entry in entries:
         if not isinstance(entry, dict):
             continue
         for hook in entry.get("hooks") or []:
-            if isinstance(hook, dict) and script in str(hook.get("command", "")):
-                return True
+            if not isinstance(hook, dict):
+                continue
+            for key in ("command", "commandWindows"):
+                if needle in str(hook.get(key, "")).lower():
+                    return True
     return False
+
+
+def _platform_script(base: str) -> str:
+    """The hook script name selected for this OS (base is without suffix)."""
+    return f"{base}.ps1" if os.name == "nt" else f"{base}.sh"
+
+
+def _hook_command(hooks_dir: str, script: str) -> str:
+    """The command string that invokes a hook script on this OS."""
+    path = Path(hooks_dir) / script
+    if script.lower().endswith(".ps1"):
+        return f'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "{path}"'
+    return f"{hooks_dir}/{script}"
+
+
+def _prune_hook_platform(entries: list, stale_scripts: list[str], keep_script: str) -> None:
+    """Drop obsolete opposite-platform workflow hooks, preserving user hooks.
+
+    A hook that already carries the current-platform script in either field
+    is kept as-is; only entries that reference our stale script and not the
+    current one are removed."""
+    keep = keep_script.lower()
+    stale = [s.lower() for s in stale_scripts]
+    kept: list = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            kept.append(entry)
+            continue
+        hooks = entry.get("hooks") or []
+        filtered = []
+        for hook in hooks:
+            if not isinstance(hook, dict):
+                filtered.append(hook)
+                continue
+            text = (
+                str(hook.get("command", "")) + " " + str(hook.get("commandWindows", ""))
+            ).lower()
+            if any(s in text for s in stale) and keep not in text:
+                continue
+            filtered.append(hook)
+        if filtered:
+            updated = dict(entry)
+            updated["hooks"] = filtered
+            kept.append(updated)
+    entries[:] = kept
 
 
 def merge_claude_mcp(mcp_path: Path, mcp_command: str | None = None) -> str:
@@ -324,17 +377,29 @@ def merge_claude_settings(settings_path: str, hooks_dir: str) -> dict[str, Any]:
             settings = {}
     hooks = settings.setdefault("hooks", {})
     pre_tool_use = hooks.setdefault("PreToolUse", [])
-    if not _hook_present(pre_tool_use, "domain-guard.sh"):
+    guard_script = _platform_script("domain-guard")
+    stale_guard = "domain-guard.sh" if os.name == "nt" else "domain-guard.ps1"
+    _prune_hook_platform(pre_tool_use, [stale_guard], guard_script)
+    if not _hook_present(pre_tool_use, guard_script):
         pre_tool_use.append(
             {
                 "matcher": "Edit|Write|Read|Bash",
-                "hooks": [{"type": "command", "command": f"{hooks_dir}/domain-guard.sh"}],
+                "hooks": [{
+                    "type": "command",
+                    "command": _hook_command(hooks_dir, guard_script),
+                }],
             }
         )
     user_prompt_submit = hooks.setdefault("UserPromptSubmit", [])
-    if not _hook_present(user_prompt_submit, "wake-gate.sh"):
+    wake_script = _platform_script("wake-gate")
+    stale_wake = "wake-gate.sh" if os.name == "nt" else "wake-gate.ps1"
+    _prune_hook_platform(user_prompt_submit, [stale_wake], wake_script)
+    if not _hook_present(user_prompt_submit, wake_script):
         user_prompt_submit.append(
-            {"hooks": [{"type": "command", "command": f"{hooks_dir}/wake-gate.sh"}]}
+            {"hooks": [{
+                "type": "command",
+                "command": _hook_command(hooks_dir, wake_script),
+            }]}
         )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
@@ -350,6 +415,10 @@ def _parse_toml(config_path: Path) -> dict[str, Any]:
         return tomllib.loads(config_path.read_text(encoding="utf-8"))
     except tomllib.TOMLDecodeError as exc:
         raise ValueError(f"cannot merge {config_path}: invalid TOML: {exc}")
+
+
+def _toml_string(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)
 
 
 def merge_codex_mcp(config_path: Path, mcp_command: str | None = None) -> str:
@@ -376,7 +445,7 @@ def merge_codex_mcp(config_path: Path, mcp_command: str | None = None) -> str:
             if stripped.startswith("["):
                 in_table = stripped == "[mcp_servers.workflow]"
             elif in_table and stripped.startswith("command"):
-                lines[i] = f'command = "{mcp_command}"'
+                lines[i] = f"command = {_toml_string(mcp_command)}"
                 text = "\n".join(lines)
                 config_path.write_text(text, encoding="utf-8")
                 return f"updated [mcp_servers.workflow] command in {config_path}"
@@ -385,7 +454,7 @@ def merge_codex_mcp(config_path: Path, mcp_command: str | None = None) -> str:
             "without a command line to update"
         )
     fragment = (BOOTSTRAP_DIR / "codex" / "mcp-servers.toml").read_text(encoding="utf-8")
-    fragment = fragment.replace("{{MCP_COMMAND}}", mcp_command)
+    fragment = fragment.replace("{{MCP_COMMAND}}", _toml_string(mcp_command))
     text = (text.rstrip("\n") + "\n" + fragment) if text.strip() else fragment
     config_path.parent.mkdir(parents=True, exist_ok=True)
     config_path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
@@ -438,10 +507,28 @@ def merge_codex_hooks(hooks_path: Path, hooks_dir: str) -> str:
             raise ValueError(f"cannot merge {hooks_path}: top level is not an object")
     hooks = data.setdefault("hooks", {})
     pre_tool_use = hooks.setdefault("PreToolUse", [])
-    if _hook_present(pre_tool_use, "domain-guard.sh"):
+    guard_script = _platform_script("domain-guard")
+    stale_guard = "domain-guard.sh" if os.name == "nt" else "domain-guard.ps1"
+    _prune_hook_platform(pre_tool_use, [stale_guard], guard_script)
+    if _hook_present(pre_tool_use, guard_script):
         return f"domain-guard hook already in {hooks_path}"
+    command = _hook_command(hooks_dir, guard_script)
+    if os.name == "nt":
+        hook_entry: dict[str, Any] = {
+            "command": command,
+            "commandWindows": command,
+            "timeout": 30,
+            "type": "command",
+        }
+    else:
+        hook_entry = {
+            "command": command,
+            "commandWindows": _hook_command(hooks_dir, "domain-guard.ps1"),
+            "timeout": 30,
+            "type": "command",
+        }
     pre_tool_use.append(
-        {"hooks": [{"command": f"{hooks_dir}/domain-guard.sh", "timeout": 30, "type": "command"}]}
+        {"hooks": [hook_entry]}
     )
     hooks_path.parent.mkdir(parents=True, exist_ok=True)
     hooks_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -458,16 +545,19 @@ def _merged_entries_present(harness: str, project: Path) -> list[str]:
         try:
             settings = json.loads((project / ".claude" / "settings.json").read_text(encoding="utf-8"))
             hooks = settings.get("hooks") or {}
-            if not _hook_present(hooks.get("PreToolUse") or [], "domain-guard.sh"):
+            if not _hook_present(hooks.get("PreToolUse") or [], _platform_script("domain-guard")):
                 missing.append(str(project / ".claude" / "settings.json") + " (PreToolUse domain-guard)")
-            if not _hook_present(hooks.get("UserPromptSubmit") or [], "wake-gate.sh"):
+            if not _hook_present(hooks.get("UserPromptSubmit") or [], _platform_script("wake-gate")):
                 missing.append(str(project / ".claude" / "settings.json") + " (UserPromptSubmit wake-gate)")
         except (OSError, ValueError):
             missing.append(str(project / ".claude" / "settings.json") + " (hooks)")
     elif harness == "codex":
         try:
             hooks = json.loads((project / ".codex" / "hooks.json").read_text(encoding="utf-8"))
-            if not _hook_present((hooks.get("hooks") or {}).get("PreToolUse") or [], "domain-guard.sh"):
+            if not _hook_present(
+                (hooks.get("hooks") or {}).get("PreToolUse") or [],
+                _platform_script("domain-guard"),
+            ):
                 missing.append(str(project / ".codex" / "hooks.json") + " (PreToolUse domain-guard)")
         except (OSError, ValueError):
             missing.append(str(project / ".codex" / "hooks.json") + " (PreToolUse domain-guard)")

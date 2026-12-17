@@ -57,7 +57,6 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
-import socket
 from pathlib import Path
 from typing import Any
 
@@ -68,11 +67,15 @@ from workflow_app.roles import (
     AGENT_DECLARABLE_ROLES,
     ROLES,
     _ladder_value,
+    find_agent_pid as _find_agent_pid_impl,
     helper_binding_live,
     is_agent_cmd,
     pid_alive,
+    pid_holds_port as _pid_holds_port_impl,
+    proc_cwd as _proc_cwd_impl,
     proc_cmdline,
 )
+from workflow_app.static_manifest import home_dir
 
 # The guard policy row this engine reads (seeded by migration 0007).
 POLICY_NAME = "domain-guard-v1"
@@ -81,8 +84,18 @@ POLICY_NAME = "domain-guard-v1"
 # is not gated here (MCP tools are gated by the app itself).
 GATED_TOOLS = ("Edit", "Write", "Read", "Bash")
 
-# Kill words, word-boundary matched (so `skill` or `killjoy` do not trip).
-_KILL_RE = re.compile(r"(^|[\s;|&(/])(kill|pkill|killall)([\s;|&)]|$)")
+# Kill words (POSIX + Windows), word-boundary matched so `skill` or
+# `killjoy` do not trip.
+_KILL_RE = re.compile(
+    r"(?i)(^|[\s;|&(/])(kill|pkill|killall|taskkill(?:\.exe)?|Stop-Process)([\s;|&)]|$)"
+)
+_WIN_RECURSIVE_REMOVE_RE = re.compile(
+    r"(?i)(^|[\s;|&(])(Remove-Item|ri)\b(?=[^\n]*-Recurse)(?=[^\n]*-Force)"
+)
+_WIN_RMDIR_RE = re.compile(r"(?i)(^|[\s;|&(])(rd|rmdir|del)\b[^\n]*/s\b")
+_WIN_NETWORK_RE = re.compile(
+    r"(?i)(^|[\s;|&(])(Invoke-WebRequest|iwr|Invoke-RestMethod|irm)([\s;|&)]|$)"
+)
 
 
 def load_policy(engine: Engine) -> dict[str, Any]:
@@ -108,7 +121,32 @@ def _norm(path: str, cwd: str) -> str:
 
 def _under(path: str, directory: str) -> bool:
     """True if path == directory or inside it."""
-    return path == directory or path.startswith(directory.rstrip("/") + "/")
+    if not path or not directory:
+        return False
+    try:
+        candidate = os.path.normcase(os.path.abspath(path))
+        root = os.path.normcase(os.path.abspath(directory))
+        return candidate == root or os.path.commonpath([candidate, root]) == root
+    except ValueError:
+        return False
+
+
+def _same_path(left: str, right: str) -> bool:
+    return os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right))
+
+
+def _expand_home(path: str, home: Path) -> str:
+    value = str(path or "")
+    if value == "~":
+        return str(home)
+    if value.startswith("~/") or value.startswith("~\\"):
+        return str(home / value[2:])
+    return value
+
+
+def _command_words(command: str) -> list[str]:
+    pattern = r'''"([^"]*)"|'([^']*)'|(\S+)'''
+    return [quoted or single or plain for quoted, single, plain in re.findall(pattern, command or "")]
 
 
 # The agent-cmd matcher and process identity live in roles.py (the helper
@@ -121,28 +159,14 @@ _pid_alive = pid_alive
 
 
 def _proc_cwd(pid: int) -> str:
-    try:
-        return os.readlink(f"/proc/{pid}/cwd")
-    except OSError:
-        return ""
+    return _proc_cwd_impl(pid)
 
 
 def find_agent_pid(start_pid: int | None = None) -> int | None:
     """Walk up from start_pid (default: this process) to the agent CLI
     process (is_agent_cmd). The hook scripts do the same walk in shell;
     this is the Python form for the CLIs."""
-    pid = start_pid or os.getpid()
-    while pid and pid not in (0, 1):
-        try:
-            ppid = int(Path(f"/proc/{pid}/status").read_text().split("PPid:")[1].split()[0])
-        except (OSError, ValueError, IndexError):
-            return None
-        if not ppid:
-            return None
-        if _is_agent_cmd(_proc_cmdline(ppid)):
-            return ppid
-        pid = ppid
-    return None
+    return _find_agent_pid_impl(start_pid)
 
 
 def resolve_role(
@@ -294,44 +318,14 @@ def _port_of_base(base: str) -> str:
 
 
 def _pid_holds_port(pid: int, port: int) -> bool:
-    """True if pid holds a LISTEN socket on the port (Linux /proc)."""
-    try:
-        hexport = f"{port:04X}"
-    except (TypeError, ValueError):
-        return False
-    inodes: set[str] = set()
-    for name in ("tcp", "tcp6"):
-        try:
-            lines = Path(f"/proc/net/{name}").read_text().splitlines()[1:]
-        except OSError:
-            continue
-        for line in lines:
-            parts = line.split()
-            if len(parts) < 10 or parts[1].split(":")[-1] != hexport or parts[3] != "0A":
-                continue
-            inode = parts[9]
-            if inode != "0":
-                inodes.add(inode)
-    if not inodes:
-        return False
-    fd_dir = Path(f"/proc/{pid}/fd")
-    try:
-        for fd in fd_dir.iterdir():
-            try:
-                link = os.readlink(fd)
-            except OSError:
-                continue
-            if link.startswith("socket:[") and link[8:-1] in inodes:
-                return True
-    except OSError:
-        return False
-    return False
+    """True if pid holds a LISTEN socket on the port (cross-platform)."""
+    return _pid_holds_port_impl(pid, port)
 
 
 def _verify_server_pid(pid: int, worktree: str, marker: str, port: str) -> str | None:
     """Verify the pid IS the task's server, against LIVE process properties.
     Returns None if verified, else the refusal reason. The pidfile's recorded
-    fields are never trusted — only /proc."""
+    fields are never trusted — only live process properties."""
     if not pid or pid <= 0:
         return f"pid {pid!r} is not a number"
     if not _pid_alive(pid):
@@ -361,26 +355,36 @@ def _kill_gate(
     command: str,
     project_root: str,
 ) -> tuple[bool, str]:
-    """Rule 2b. Returns (allowed, reason). A server.sh stop is gated, not
-    denied outright; anything else with a kill word is denied."""
+    """Rule 2b. Returns (allowed, reason). A server.sh/server.ps1 stop is
+    gated, not denied outright; anything else with a kill word is denied."""
     if role in ("helper", "scoper"):
         return False, "helper/scoper may not stop servers — server lifecycle belongs to the plane"
-    # Parse: <...server.sh> <slug> stop [extra...]
-    words = command.split()
-    srv_idx = next((i for i, w in enumerate(words) if w.endswith("server.sh")), None)
+    # Parse: <...server.sh|server.ps1> <slug> stop [extra...]
+    words = _command_words(command)
+    srv_idx = next(
+        (i for i, w in enumerate(words)
+         if os.path.basename(w.replace("\\", "/")).lower() in ("server.sh", "server.ps1")),
+        None,
+    )
     if srv_idx is None:
-        return False, "raw process killing blocked — stop a server only via server.sh stop"
+        return False, "raw process killing blocked — stop a server only via server.sh or server.ps1 stop"
     srv, rest = words[srv_idx], words[srv_idx + 1 :]
     blessed = (policy.get("kill_gate") or {}).get("blessed") or []
-    srv_abs = _norm(srv, os.getcwd())
-    srv_root_abs = _norm(os.path.join(project_root, srv), os.getcwd())
-    blessed_abs = {_norm(os.path.join(project_root, b), os.getcwd()) for b in blessed}
-    if srv_abs not in blessed_abs and srv_root_abs not in blessed_abs:
-        return False, f"only the blessed server.sh path may stop a server (got: {srv})"
+    srv_abs = _norm(srv, project_root)
+    blessed_paths = [os.path.join(project_root, b) for b in blessed]
+    # v7.0.4 Windows adaptation: the Windows mirror of the blessed server
+    # script is always allowed at its fixed .history/_bin/windows path, even
+    # when an existing DB row predates this platform entry.
+    if srv.lower().endswith("server.ps1"):
+        blessed_paths.append(os.path.join(project_root, ".history", "_bin", "windows", "server.ps1"))
+    blessed_abs = {_norm(p, project_root) for p in blessed_paths}
+    if not any(_same_path(srv_abs, p) for p in blessed_abs):
+        return False, f"only a blessed server script path may stop a server (got: {srv})"
+    tool_name = "server.ps1" if srv.lower().endswith("server.ps1") else "server.sh"
     if len(rest) < 2 or rest[1] != "stop":
-        return False, f"server.sh usage: server.sh <slug> stop (got: {' '.join(rest) or '<none>'})"
+        return False, f"{tool_name} usage: {tool_name} <slug> stop (got: {' '.join(rest) or '<none>'})"
     if len(rest) > 2:
-        return False, "server.sh stop takes no extra argument (no pid argument)"
+        return False, f"{tool_name} stop takes no extra argument (no pid argument)"
     cslug = rest[0].strip("'\"")
     if role == "worker":
         if not slug:
@@ -454,7 +458,7 @@ def guard_check(
     if tool not in GATED_TOOLS:
         return {"allowed": True, "reason": f"tool {tool!r} is not gated", "rule": None}
     apath = _norm(path, cwd) if path else ""
-    home = os.path.expanduser("~")
+    home = home_dir()
 
     def deny(rule: str, reason: str) -> dict[str, Any]:
         with engine.transaction():
@@ -465,13 +469,13 @@ def guard_check(
     secrets = policy.get("secrets") or {}
     if apath:
         for d in secrets.get("dirs") or []:
-            if _under(apath, os.path.expanduser(d)):
+            if _under(apath, _norm(_expand_home(d, home), cwd)):
                 return deny("rule-1", f"secret path blocked: {path}")
         for suffix in secrets.get("suffixes") or []:
-            if apath.endswith(suffix):
+            if apath.lower().endswith(str(suffix).lower()):
                 return deny("rule-1", f"secret path blocked: {path}")
         for frag in secrets.get("basename_contains") or []:
-            if frag in os.path.basename(apath):
+            if str(frag).lower() in os.path.basename(apath).lower():
                 return deny("rule-1", f"secret path blocked: {path}")
         # Guard files (settings/hooks): protected from every role except
         # helper — touching workflow files is the helper's job. The
@@ -479,8 +483,12 @@ def guard_check(
         if tool in ("Edit", "Write") and role != "helper":
             for gf in secrets.get("guard_files") or []:
                 gf_abs = _norm(os.path.join(project_root, gf), cwd)
-                gf_home = _norm(os.path.join(home, gf), cwd) if not gf.startswith("~") else os.path.expanduser(gf)
-                if apath == gf_abs or apath == gf_home or _under(apath, gf_abs) or _under(apath, gf_home):
+                gf_home = (
+                    _norm(_expand_home(gf, home), cwd)
+                    if str(gf).startswith("~")
+                    else _norm(os.path.join(home, gf), cwd)
+                )
+                if _same_path(apath, gf_abs) or _same_path(apath, gf_home) or _under(apath, gf_abs) or _under(apath, gf_home):
                     return deny("rule-1", f"workflow guard files are not editable by agents: {path}")
 
     # --- rule 2 / 2b: destructive shell ----------------------------------
@@ -489,20 +497,31 @@ def guard_check(
         for sub in destructive.get("substrings") or []:
             if sub in command:
                 return deny("rule-2", f"destructive command blocked: {sub}")
+        for pattern in (_WIN_RECURSIVE_REMOVE_RE, _WIN_RMDIR_RE):
+            if pattern.search(command):
+                return deny("rule-2", "destructive recursive delete blocked")
         for net in destructive.get("network_tools") or []:
-            if re.search(rf"(^|[\s;|&]){re.escape(net)}[\s]", command):
+            if re.search(rf"(?i)(^|[\s;|&]){re.escape(net)}(?:\.exe)?[\s]", command):
                 hosts = destructive.get("network_allow_hosts") or []
-                if not any(h in command for h in hosts):
+                if not any(str(h).lower() in command.lower() for h in hosts):
                     return deny("rule-2", f"network fetch blocked: {net} only to localhost")
-        if _KILL_RE.search(command) or ("server.sh" in command and "stop" in command):
-            # Any server.sh stop is gated (v6: the *server.sh*stop* case) —
-            # not only a command that also contains a kill word.
-            if "server.sh" in command and "stop" in command:
-                allowed, reason = _kill_gate(engine, policy, role, slug, command, project_root)
-                if not allowed:
-                    return deny("rule-2b", reason)
-            else:
-                return deny("rule-2b", "raw process killing blocked — stop a server only via server.sh stop")
+        if _WIN_NETWORK_RE.search(command):
+            hosts = destructive.get("network_allow_hosts") or []
+            if not any(str(h).lower() in command.lower() for h in hosts):
+                return deny("rule-2", "network fetch blocked: PowerShell web cmdlets only to localhost")
+        server_stop = bool(
+            re.search(r"(?i)server\.(?:sh|ps1)\b", command)
+            and re.search(r"(?i)\bstop\b", command)
+        )
+        if _KILL_RE.search(command):
+            return deny(
+                "rule-2b",
+                "raw process killing blocked — stop a server only via server.sh or server.ps1 stop",
+            )
+        if server_stop:
+            allowed, reason = _kill_gate(engine, policy, role, slug, command, project_root)
+            if not allowed:
+                return deny("rule-2b", reason)
 
     # --- rules 3 + 4: structural boundary + claim-row domain ------------
     if tool in ("Edit", "Write"):
@@ -523,8 +542,14 @@ def guard_check(
                 # Rule 4: the holding claim's path tokens, best effort.
                 tokens = _holding_tokens(engine, task_id or slug, agent_id)
                 if tokens:
-                    rel = os.path.relpath(apath, worktree)
-                    if not any(rel == t or rel.startswith(t.rstrip("/") + "/") for t in tokens):
+                    rel = os.path.relpath(apath, worktree).replace("\\", "/").rstrip("/")
+                    normalized_tokens = [
+                        t.replace("\\", "/").rstrip("/") for t in tokens
+                    ]
+                    if not any(
+                        rel == t or rel.startswith(t + "/")
+                        for t in normalized_tokens
+                    ):
                         return deny("rule-4", f"outside the claim-row write domain ({', '.join(tokens)}): {path}")
                 return {"allowed": True, "reason": "own worktree", "rule": None}
             return deny("rule-3", f"outside your write domain (worktree {worktree}): {path}")
@@ -542,7 +567,7 @@ def guard_check(
                 ".agents/", "0.scratch/", "docs/workflow/",
             ]
             for entry in workflow_paths:
-                if _under(apath, os.path.join(project_root, entry.strip("/"))):
+                if _under(apath, os.path.join(project_root, entry.strip("/\\"))):
                     return {"allowed": True, "reason": f"helper workflow path: {entry}", "rule": None}
             for pattern in policy.get("helper_files") or ["MEMORY.md", "*.local.json"]:
                 if fnmatch.fnmatch(os.path.basename(apath), pattern):

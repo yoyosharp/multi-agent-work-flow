@@ -49,6 +49,7 @@ from workflow_app.db import connect
 from workflow_app.guard import guard_check, load_policy, resolve_role
 from workflow_app.plane import create_task, spawn as spawn_tool
 from workflow_app.roles import declare_role
+from workflow_app.static_manifest import app_binary_path
 from workflow_app.wake import wake_needed
 
 PROJECT = "national-asset-income-db"
@@ -56,7 +57,7 @@ APP_DIR = Path(__file__).resolve().parents[1]
 # The CLI binary lives next to the interpreter running the tests — derive
 # it from sys.executable, not from a hardcoded venv path: the venv is at
 # the repo root on the dev VM and at app/.venv on a README-layout install.
-VENV_BIN = Path(sys.executable).parent / "workflow-app"
+VENV_BIN = Path(app_binary_path())
 
 
 def _db_available() -> bool:
@@ -72,7 +73,11 @@ def _db_available() -> bool:
 
 requires_db = pytest.mark.skipif(not _db_available(), reason="no local Postgres")
 requires_codex = pytest.mark.skipif(
-    not shutil.which("codex"), reason="no codex binary")
+    not shutil.which("codex")
+    or bool(os.environ.get("CODEX_PERMISSION_PROFILE")),
+    reason="no codex binary, or running inside a Codex sandbox that blocks "
+           "nested codex exec",
+)
 
 
 def _ensure_project(engine, repo: str | None = None) -> None:
@@ -100,6 +105,7 @@ def _cleanup_task(engine, task_id: str) -> None:
         engine.execute(f"DELETE FROM {table} WHERE task_id = %s", (task_id,))
     engine.execute("DELETE FROM agents WHERE task_id = %s", (task_id,))
     engine.execute("DELETE FROM tasks WHERE task_id = %s", (task_id,))
+    engine.execute("DELETE FROM project_locations WHERE project_id = %s", (PROJECT,))
 
 
 def _cleanup_agent(engine, agent_id: str) -> None:
@@ -462,14 +468,23 @@ def test_claude_adapter_with_fake_binary(tmp_path: Path, monkeypatch) -> None:
     """The Claude adapter's mechanics against a fake `claude` binary on
     PATH: it parses the init event's session id, reports alive, and stop
     kills the process. The real binary is not installed here."""
-    fake = tmp_path / "claude"
-    fake.write_text(
-        "#!/usr/bin/env bash\n"
-        "printf '{\"type\": \"system\", \"subtype\": \"init\", \"session_id\": \"fake-123\"}\\n'\n"
-        "sleep 60\n",
-        encoding="utf-8",
-    )
-    fake.chmod(0o755)
+    if os.name == "nt":
+        fake = tmp_path / "claude.cmd"
+        fake.write_text(
+            "@echo off\r\n"
+            "echo {\"type\": \"system\", \"subtype\": \"init\", \"session_id\": \"fake-123\"}\r\n"
+            "ping -n 61 127.0.0.1 >nul\r\n",
+            encoding="utf-8",
+        )
+    else:
+        fake = tmp_path / "claude"
+        fake.write_text(
+            "#!/usr/bin/env bash\n"
+            "printf '{\"type\": \"system\", \"subtype\": \"init\", \"session_id\": \"fake-123\"}\\n'\n"
+            "sleep 60\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
     monkeypatch.setenv("PATH", str(tmp_path) + os.pathsep + os.environ["PATH"])
     adapter = ClaudeAdapter()
     result = adapter.spawn("worker", "test-phase7-task", "impl", "do the work",
@@ -497,6 +512,7 @@ def test_claude_adapter_with_fake_binary(tmp_path: Path, monkeypatch) -> None:
 
 # --- bootstrap --------------------------------------------------------------
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX shell hooks are not used on Windows")
 def test_agent_cmd_matcher_parity() -> None:
     """The shell is_agent_cmd (in the shipped hook scripts) and the Python
     _is_agent_cmd (guard.py) must agree on every command line — the hook

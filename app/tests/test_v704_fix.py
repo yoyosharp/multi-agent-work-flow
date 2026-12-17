@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -71,13 +72,22 @@ def engine():
 
 
 def _fake_agent(tmp_path: Path, name: str = "claude") -> subprocess.Popen:
-    """A live process whose cmdline is an agent CLI (sleep via symlink)."""
+    """A live process whose cmdline is an agent CLI (sleep or a copied python)."""
     from workflow_app.roles import is_agent_cmd, proc_cmdline
 
-    link = tmp_path / name
-    if not link.exists():
-        link.symlink_to(shutil.which("sleep") or "/bin/sleep")
-    proc = subprocess.Popen([str(link), "60"])
+    if os.name == "nt":
+        link = tmp_path / f"{name}.exe"
+        if not link.exists():
+            shutil.copy2(sys.executable, link)
+        env = dict(os.environ, PYTHONHOME=sys.base_prefix)
+        proc = subprocess.Popen(
+            [str(link), "-c", "import time; time.sleep(60)"], env=env
+        )
+    else:
+        link = tmp_path / name
+        if not link.exists():
+            link.symlink_to(shutil.which("sleep") or "/bin/sleep")
+        proc = subprocess.Popen([str(link), "60"])
     # Wait for exec: immediately after fork the cmdline is still the
     # parent's image, which is not an agent cmd.
     for _ in range(100):
@@ -91,9 +101,13 @@ def _fake_agent(tmp_path: Path, name: str = "claude") -> subprocess.Popen:
 
 def _pytest_collect(env_extra: dict[str, str]) -> subprocess.CompletedProcess:
     env = dict(os.environ)
-    for key in ("db_url", "db_username", "db_password",
-                "WORKFLOW_ALLOW_REAL_DB_TESTS", "WORKFLOW_DOTENV_PATH"):
-        env.pop(key, None)
+    cleared = {
+        "db_url", "db_username", "db_password",
+        "workflow_allow_real_db_tests", "workflow_dotenv_path",
+    }
+    for key in list(env):
+        if key.lower() in cleared:
+            env.pop(key, None)
     env.update(env_extra)
     return subprocess.run(
         [sys.executable, "-m", "pytest", "tests/test_phase0.py",
@@ -208,7 +222,12 @@ def test_human_bind_unbind_helper_lifecycle(engine, tmp_path: Path) -> None:
 
 @requires_db
 def test_bind_refuses_non_agent_and_dead_pid(engine, tmp_path: Path) -> None:
-    proc = subprocess.Popen([shutil.which("sleep") or "/bin/sleep", "60"])
+    if os.name == "nt":
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"]
+        )
+    else:
+        proc = subprocess.Popen([shutil.which("sleep") or "/bin/sleep", "60"])
     try:
         with pytest.raises(RoleError, match="not an agent CLI"):
             bind_helper(engine, proc.pid, "claude", PROJECT)
@@ -425,8 +444,22 @@ def test_mcp_registration_absolute_and_updates_bare(tmp_path: Path, monkeypatch)
         encoding="utf-8")
     bootstrap.register_mcp_global("codex")
     config = (home / ".codex" / "config.toml").read_text(encoding="utf-8")
-    assert f'command = "{app_binary_path()}"' in config
-    assert 'model = "x"' in config  # the rest is preserved
+    parsed = tomllib.loads(config)
+    assert parsed["mcp_servers"]["workflow"]["command"] == app_binary_path()
+    assert parsed["model"] == "x"
+
+
+def test_codex_mcp_registration_escapes_windows_path(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.toml"
+    command = r"C:\Program Files\workflow-app\workflow-app.cmd"
+
+    bootstrap.merge_codex_mcp(config_path, command)
+
+    parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    assert parsed["mcp_servers"]["workflow"] == {
+        "command": command,
+        "args": ["mcp"],
+    }
 
 
 @requires_db
@@ -434,19 +467,42 @@ def test_hook_works_without_workflow_app_on_path(tmp_path: Path) -> None:
     project = tmp_path / "project"
     project.mkdir()
     bootstrap.install_static_resources("claude", str(project))
-    hook = project / ".claude" / "hooks" / "domain-guard.sh"
+    if os.name == "nt":
+        hook = project / ".claude" / "hooks" / "domain-guard.ps1"
+        powershell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
+        assert powershell, "PowerShell is required to run the Windows hook"
+        runner = [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass",
+                  "-File", str(hook)]
+        no_path = os.pathsep.join([
+            str(Path(sys.executable).parent),
+            os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32"),
+        ])
+    else:
+        hook = project / ".claude" / "hooks" / "domain-guard.sh"
+        runner = [str(hook)]
+        no_path = "/usr/bin:/bin"
     assert app_binary_path() in hook.read_text(encoding="utf-8")
-    assert os.access(hook, os.X_OK)
+    if os.name != "nt":
+        assert os.access(hook, os.X_OK)
     # PATH without the venv bin: workflow-app is not resolvable by name.
     env = dict(os.environ)
-    env["PATH"] = "/usr/bin:/bin"
-    assert shutil.which("workflow-app", path=env["PATH"]) is None
+    env["PATH"] = no_path
+    if os.name == "nt":
+        # Python's shutil.which mirrors CreateProcess and checks the current
+        # directory first on Windows; the test runs from APP_DIR, which holds
+        # the source-tree workflow-app.cmd. Assert the app dir is not on PATH.
+        assert all(
+            Path(entry).resolve() != APP_DIR.resolve()
+            for entry in env["PATH"].split(os.pathsep) if entry
+        )
+    else:
+        assert shutil.which("workflow-app", path=env["PATH"]) is None
     payload = json.dumps({
         "tool_name": "Read",
         "tool_input": {"file_path": str(project / "notes.md")},
         "cwd": str(project),
     })
-    r = subprocess.run([str(hook)], input=payload, capture_output=True,
+    r = subprocess.run(runner, input=payload, capture_output=True,
                        text=True, timeout=30, env=env)
     assert r.returncode == 0, r.stdout + r.stderr
     payload = json.dumps({
@@ -454,7 +510,7 @@ def test_hook_works_without_workflow_app_on_path(tmp_path: Path) -> None:
         "tool_input": {"file_path": os.path.expanduser("~/.ssh/id_rsa")},
         "cwd": str(project),
     })
-    r = subprocess.run([str(hook)], input=payload, capture_output=True,
+    r = subprocess.run(runner, input=payload, capture_output=True,
                        text=True, timeout=30, env=env)
     assert r.returncode == 2, r.stdout + r.stderr
 
@@ -463,7 +519,8 @@ def test_hook_works_without_workflow_app_on_path(tmp_path: Path) -> None:
 
 @requires_db
 def test_board_helper_bind_unbind(engine, tmp_path: Path) -> None:
-    cfg = Config(board_port=BOARD_PORT, db_dsn=load_config().db_dsn)
+    loaded = load_config()
+    cfg = Config(board_port=BOARD_PORT, db_dsn=loaded.db_dsn, run_dir=loaded.run_dir)
     BoardHandler.config = cfg
     server = ThreadingHTTPServer(("127.0.0.1", BOARD_PORT), BoardHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
