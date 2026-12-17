@@ -171,6 +171,7 @@ export PATH="$PWD/.venv/bin:$PATH"   # or add it to your shell profile
 workflow-app version
 workflow-app boot       # daemon: MCP on 127.0.0.1:8792, board on 127.0.0.1:8791
 workflow-app shutdown   # stop the daemon (fire-and-forget)
+workflow-app logs       # daemon log tail (--follow streams it live, --lines N)
 ```
 
 Board: http://127.0.0.1:8791 — task list, task detail, pending gates,
@@ -453,7 +454,10 @@ lifecycle tools — `create_task`, `update_task`, `transition`, `claim`,
 `fill_decision`, `release_decision`, `ack_decision`, `heartbeat`,
 `liveness`. Read tools take an id cursor (`after_id`, primary) and a time
 filter (`since`); `list_tasks` also takes status / form / project filters
-and a limit (default 50, max 200). `declare_role` blocks re-declaring a
+and a limit (default 50, max 200). `get_inbox` defaults to pending
+(HELD + RELEASED; CONSUMED history is opt-in via `status`), list bodies
+are previews with a detail fetch by `inbox_id`, and `ack_decision` is the
+addressed role's ack — plane and worker each consume their own rows. `declare_role` blocks re-declaring a
 different role, resolves the project from `cwd` when no `project_id` is
 given, and refuses `helper` (human-declarable only, bound by pid from
 the board/CLI); `register_agent` is idempotent and refuses `helper` the

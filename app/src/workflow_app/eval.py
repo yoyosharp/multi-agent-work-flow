@@ -27,6 +27,7 @@ synthetic task carries the ``eval-`` slug prefix.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -109,7 +110,7 @@ def _ensure_plane_agent(engine: Engine) -> str:
     row must exist before the claim, so ensure it first.
     """
     _ensure_eval_project(engine)
-    row = declare_role(engine, "plane", pid=0, harness="eval",
+    row = declare_role(engine, "plane", pid=os.getpid(), harness="eval",
                        project_id=EVAL_PROJECT_ID)
     return row["agent_id"]
 

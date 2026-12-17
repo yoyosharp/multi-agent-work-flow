@@ -4,11 +4,13 @@ Phase 4 ships: claim, submit_artifact, log_work, send_inbox, ask_qa,
 record_review, heartbeat, liveness, ack_decision. The plane stays the
 orchestrator; these tools are the worker's half of the contract.
 
-Role enforcement: claim, submit_artifact, log_work, send_inbox, ask_qa,
-record_review and ack_decision are worker-only (require_role). heartbeat is
-open to any registered agent (a plane heartbeats too). liveness is
-plane + worker (the plane checks a worker's liveness; a worker may check
-its own).
+Role enforcement: claim, submit_artifact, log_work, send_inbox, ask_qa and
+record_review are worker-only (require_role). ack_decision is the
+addressed role's tool (fix round 4): the recipient role acks its own
+inbox rows — plane escalations included, which previously could never be
+consumed. heartbeat is open to any registered agent (a plane heartbeats
+too). liveness is plane + worker (the plane checks a worker's liveness; a
+worker may check its own).
 
 Implementation choices inside decided contracts (not design decisions):
 (1) claim() is the worker's DECLARE. It requires the claimed phase to be
@@ -67,7 +69,7 @@ from typing import Any
 
 from workflow_app.audit import record_audit
 from workflow_app.db import Engine, epoch_to_iso, now_epoch, parse_json, parse_json_fields, serialise_row, use_actor
-from workflow_app.stale import require_not_parked, touch_task
+from workflow_app.stale import PARKED_STATUS, require_not_parked, touch_task
 from workflow_app.evidence import tokens_overlap
 from workflow_app.roles import ROLES, RoleError, require_role
 
@@ -206,6 +208,10 @@ def claim(
     phase or the resource tokens overlap a holding claim on the same task.
     A refused DECLARE is recorded as a DENIED claim row. The claim's phase
     must be the task's current phase (ratify refuses any other phase).
+    Contract: agent_id is mandatory (omitting it derives the caller as
+    plane and require_role refuses); reason is required; resource_tokens
+    are write-domain path tokens — empty/absent defaults to a task token
+    (see below).
     Liveness atomic takeover (Phase 6): a holding claim whose worker is
     stale by BOTH liveness signals goes STALE and does not block a new
     claim — the plane may spawn a replacement for the dead worker. A live
@@ -225,11 +231,23 @@ def claim(
             f"task {task_id!r} is at phase {task['phase']!r}, not {phase!r}; "
             "the plane moves the task to the phase first, via transition"
         )
-    tokens = list(resource_tokens or [])
+    tokens = [str(t).strip() for t in (resource_tokens or []) if str(t).strip()]
+    tokens_defaulted = False
     if not tokens:
-        raise ValueError("claim needs at least one resource token")
+        # Default token derived from the task identity (first-day fix,
+        # 2026-12-17): an empty token list deadlocked a correct claim.
+        # "task:<id>" carries no "/", so guard rule 4 ignores it and
+        # rule 3 (the worktree) is the write domain; overlap checks
+        # still serialise claims on the same task. Pass explicit
+        # write-domain path tokens (e.g. ["src/feature/"]) to narrow
+        # the domain under rule 4.
+        tokens = [f"task:{task_id}"]
+        tokens_defaulted = True
     if not (reason or "").strip():
-        raise ValueError("claim needs a reason (the evidence)")
+        raise ValueError(
+            "claim needs a reason (the evidence) — pass reason=<why this "
+            "worker, this phase, now>"
+        )
     worker_id = agent_id
     # Claim binding (design §2.5, item 3): a worker claims only the task it
     # declared at declare_role; a worker with no declared task_id claims
@@ -303,6 +321,7 @@ def claim(
             return _serialise({
                 **row,
                 "resource_tokens": parse_json(row.get("resource_tokens")),
+                "resource_tokens_defaulted": tokens_defaulted,
                 "granted": False,
             })
         row = engine.fetchone(
@@ -320,6 +339,7 @@ def claim(
         return _serialise({
             **row,
             "resource_tokens": parse_json(row.get("resource_tokens")),
+            "resource_tokens_defaulted": tokens_defaulted,
             "granted": True,
         })
 
@@ -448,7 +468,10 @@ def submit_artifact(
     The artifact must be declared in the task's form; row-kind artifacts
     are recorded by their own tools, not here. The worker must hold a claim
     (DECLARED or EXECUTING) for the task + phase. Re-submitting updates
-    the row (the latest content wins).
+    the row (the latest content wins). One exception: a MISSING artifact
+    of an earlier phase may be backfilled by the worker holding the
+    task's current-phase claim (imported tasks resumed past a phase;
+    commit lists are not imported).
     """
     use_actor(agent_id or "worker")
     require_role(engine, agent_id, "worker")
@@ -497,11 +520,41 @@ def submit_artifact(
         # node; an absolute path outside the repo is refused.
         content_ref = _normalise_content_ref(engine, task, content_ref, agent_id)
     holding = _holding_claim(engine, task_id, effective_phase)
+    backfill = False
     if holding is None or holding.get("worker_id") != agent_id:
-        raise ValueError(
-            f"no holding claim for task {task_id!r} phase {effective_phase!r} "
-            f"by this worker — claim the phase first"
+        # Backfill (importer remediation, first-day fix 2026-12-17): an
+        # imported task resumed past a phase can be missing that phase's
+        # required artifacts (commit lists are not imported), and no one
+        # can claim the old phase to submit them — transition/ratify
+        # would refuse forever. A worker holding the claim on the task's
+        # CURRENT phase may submit a MISSING artifact of an earlier
+        # phase. Existing artifacts are never overwritten this way, and
+        # the artifact must still be submitted with real content, so
+        # DONE criteria are unchanged for non-imported tasks.
+        phase_order = _phase_names(form)
+        existing_artifact = engine.fetchone(
+            "SELECT 1 AS ok FROM artifacts WHERE task_id = %s AND name = %s",
+            (task_id, name),
         )
+        current_holding = _holding_claim(engine, task_id, task["phase"])
+        if (
+            existing_artifact is None
+            and current_holding is not None
+            and current_holding.get("worker_id") == agent_id
+            and effective_phase in phase_order
+            and task["phase"] in phase_order
+            and phase_order.index(effective_phase)
+            <= phase_order.index(task["phase"])
+        ):
+            backfill = True
+        else:
+            raise ValueError(
+                f"no holding claim for task {task_id!r} phase "
+                f"{effective_phase!r} by this worker — claim the phase "
+                "first (a missing earlier-phase artifact may be "
+                "backfilled by the worker holding the task's current "
+                "phase claim)"
+            )
     with engine.transaction():
         existing = engine.fetchone(
             """SELECT artifact_id FROM artifacts WHERE task_id = %s AND name = %s
@@ -534,7 +587,8 @@ def submit_artifact(
         assert row is not None
         touch_task(engine, task_id, agent_id or "worker")
         record_audit(engine, "artifact", str(row["artifact_id"]),
-                     f"submit:{name}", agent_id or "worker")
+                     f"backfill:{name}" if backfill else f"submit:{name}",
+                     agent_id or "worker")
     return _serialise(row)
 
 
@@ -580,10 +634,11 @@ def send_inbox(
 ) -> dict[str, Any]:
     """Send an inbox message (worker-only). The entry starts HELD.
 
-    Release (HELD -> RELEASED) is the human's explicit Submit / confirmation
-    (fill_decision, Phase 5); consumption (RELEASED -> CONSUMED) is
-    ack_decision below. The inbox row is the record itself, so it is not
-    also written to the audit trail.
+    A plain message (no decision_id in the body) is acked directly from
+    HELD by the addressed role (ack_decision below); the HELD -> RELEASED
+    human release machine applies to gate-decision entries only
+    (fill_decision, Phase 5). The inbox row is the record itself, so it is
+    not also written to the audit trail.
     """
     use_actor(agent_id or "worker")
     require_role(engine, agent_id, "worker")
@@ -828,15 +883,31 @@ def liveness(
 def ack_decision(
     engine: Engine, inbox_id: int, agent_id: str | None = None
 ) -> dict[str, Any]:
-    """Acknowledge a RELEASED inbox entry (worker-only) — it becomes CONSUMED.
+    """Acknowledge an inbox entry addressed to your role — it becomes CONSUMED.
 
-    The release machine: HELD (filled) -> RELEASED (human's explicit Submit
-    / confirmation, fill_decision in Phase 5) -> CONSUMED (the worker reads
-    and acks). Acking a HELD entry (not released yet) or a CONSUMED entry
-    (already acked) is refused. Only the addressed role may ack.
+    Generalised in fix round 4 (day report §3b.1): the addressed role acks
+    its own rows. Previously worker-only, so plane-addressed rows (worker
+    escalations, starting HELD) could never be released or consumed and
+    every fresh plane boot re-read the whole history. Acking another
+    role's row is refused. Pass your declared agent_id — an unregistered
+    caller derives as the plane.
+
+    Two row kinds:
+    - Gate-decision rows (body carries decision_id) keep the release
+      machine unchanged: HELD (filled) -> RELEASED (human's explicit
+      Submit / confirmation, fill_decision) -> CONSUMED (this ack, which
+      also consumes the decision). Acking a HELD decision entry is
+      refused; a parked task refuses the ack as before.
+    - Plain message rows (no decision_id, e.g. a worker escalation to the
+      plane) ack directly from HELD or RELEASED — the human release
+      machine was never meant for agent mail. Acking a plain row about a
+      parked task is allowed (it is how the plane learns), but it does
+      not touch/resume the task: ack is inbox hygiene, not a human touch.
+    Already-CONSUMED is refused either way.
     """
-    use_actor(agent_id or "worker")
-    require_role(engine, agent_id, "worker")
+    caller_role = require_role(engine, agent_id, *ROLES)
+    actor = agent_id or caller_role
+    use_actor(actor)
     row = engine.fetchone(
         """SELECT inbox_id, task_id, sender, recipient_role, message_type, body,
                   status, created_at
@@ -845,39 +916,45 @@ def ack_decision(
     )
     if row is None:
         raise ValueError(f"no such inbox entry: {inbox_id}")
-    if row["recipient_role"] != "worker":
+    if row["recipient_role"] != caller_role:
         raise ValueError(
             f"inbox entry {inbox_id} is addressed to {row['recipient_role']!r}, "
-            "not to a worker"
-        )
-    if row["status"] == "HELD":
-        raise ValueError(
-            f"inbox entry {inbox_id} is HELD, not RELEASED — it has not been "
-            "released yet (fill_decision, Phase 5)"
+            f"not to {caller_role!r} — only the addressed role may ack it"
         )
     if row["status"] == "CONSUMED":
         raise ValueError(f"inbox entry {inbox_id} is already CONSUMED")
-    if row["status"] != "RELEASED":
+    if row["status"] not in ("HELD", "RELEASED"):
         raise ValueError(f"inbox entry {inbox_id} has unknown status {row['status']!r}")
-    require_not_parked(_task_or_raise(engine, row["task_id"]))
+    body = parse_json(row.get("body")) or {}
+    decision_id = body.get("decision_id") if isinstance(body, dict) else None
+    task = _task_or_raise(engine, row["task_id"])
+    if decision_id is not None:
+        if row["status"] == "HELD":
+            raise ValueError(
+                f"inbox entry {inbox_id} is HELD, not RELEASED — the gate "
+                "decision has not been released yet (human Submit / "
+                "fill_decision release first)"
+            )
+        require_not_parked(task)
     with engine.transaction():
         engine.execute(
             "UPDATE inbox SET status = 'CONSUMED' WHERE inbox_id = %s", (inbox_id,)
         )
-        # The release machine, completed: a gate-decision inbox entry
-        # carries its decision_id, so acking it also consumes the decision
-        # itself (HELD -> RELEASED -> CONSUMED, Phase 5).
-        body = parse_json(row.get("body")) or {}
-        decision_id = body.get("decision_id") if isinstance(body, dict) else None
         if decision_id is not None:
+            # The release machine, completed: acking a gate-decision entry
+            # also consumes the decision itself (HELD -> RELEASED ->
+            # CONSUMED, Phase 5).
             engine.execute(
                 """UPDATE decisions SET status = 'CONSUMED'
                    WHERE decision_id = %s AND status = 'RELEASED'""",
                 (decision_id,),
             )
-        touch_task(engine, row["task_id"], agent_id or "worker")
-        record_audit(engine, "inbox", str(inbox_id), "ack:consumed",
-                     agent_id or "worker")
+        # Touch = real action stamps last_action_at — except a plain ack
+        # on a parked task, where touch_task would resume it: acking an
+        # escalation must not unpark what the human parked.
+        if decision_id is not None or task.get("status") != PARKED_STATUS:
+            touch_task(engine, row["task_id"], actor)
+        record_audit(engine, "inbox", str(inbox_id), "ack:consumed", actor)
     updated = engine.fetchone(
         """SELECT inbox_id, task_id, sender, recipient_role, message_type, body,
                   status, created_at

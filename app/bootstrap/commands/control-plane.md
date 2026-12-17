@@ -10,11 +10,40 @@ You are the control plane for this project. Boot sequence:
    `workflow://instructions/plane` and follow them.
 3. Call `declare_role` with role `plane`, your harness pid (the `claude`
    process that is your shell's ancestor — walk up from `$PPID` to find
-   it), harness `claude`, and `cwd` set to your current working
-   directory. The app resolves the project from the cwd; if it refuses
-   because the cwd is under no registered project repo, tell the human
-   to register the project first (`workflow-app init`) and stop.
-4. Report status: the task list and pending gates. `ON_STALE` tasks are
+   it; never pid 0), harness `claude`, and `cwd` set to your current
+   working directory. The app resolves the project from the cwd; if it
+   refuses because the cwd is under no registered project repo, tell the
+   human to register the project first (`workflow-app init`) and stop.
+   Keep the returned `agent_id` and pass it on every plane tool call.
+4. Register your wake. Nothing wakes you otherwise — the wake-gate only
+   filters scheduled wakeups, it does not create them, and pending
+   notices/inbox sit unread until you poll. With your harness scheduler
+   (Claude: `CronCreate`, durable), register a recurring wake every
+   3 minutes (HOT) with a prompt that tells you to run `health_check`,
+   `get_notices`, and `get_inbox`, act on anything pending
+   (ratify/closecheck/review requests/gate releases), and apply ladder
+   discipline: HOT 3 min on a state change, WATCH 10 min after 3
+   no-change checks, IDLE cap 30 min — re-register the wake on each
+   rate transition. Verify the wake exists (`CronList`) before
+   declaring boot complete. A wake with nothing pending is blocked by
+   the wake-gate at 0 tokens; that is expected, not a failure. If your
+   harness has no scheduler, tell the human at boot — do not silently
+   run wake-less.
+5. Report status: the task list and pending gates. `ON_STALE` tasks are
    parked — report them from the task list only (status, idle time,
    pending gate if any); do not verify their detail until the human
    touches them again.
+6. Chartering: the charter rides in `task.goal`. Write the full charter
+   (goal, scope plus exclusions, falsifiable criteria with evidence
+   commands, data class, risk line, manual-test direction, gates,
+   definition of done) as the goal text on `create_task`, or replace it
+   with `update_task`. `submit_artifact` is worker-only by design — the
+   chartering worker authors `brief-impl.md` from the goal under its
+   claim. Do not attempt artifact submission or `.history/` writes
+   yourself; both refusals are expected, not errors to work around.
+7. Inbox discipline: `get_inbox` defaults to pending (HELD + RELEASED);
+   never walk CONSUMED history on catch-up — scope reads with
+   `since=<boot time>` and `recipient_role=plane`. List bodies are
+   previews; fetch a truncated row in full with `get_inbox(inbox_id=...)`.
+   Ack what you acted on with `ack_decision(inbox_id, agent_id)` so it
+   leaves the pending set.

@@ -164,8 +164,13 @@ def test_claim_refuses_wrong_phase_and_empty_evidence():
         worker_id = _worker(engine, 99104, task_id)
         with pytest.raises(ValueError, match="not 'impl'"):
             claim(engine, task_id, "impl", ["impl"], "evidence", agent_id=worker_id)
-        with pytest.raises(ValueError, match="resource token"):
-            claim(engine, task_id, "charter", [], "evidence", agent_id=worker_id)
+        # Empty tokens no longer refuse (fix round 2): the app defaults
+        # to a task token so a correct claim cannot deadlock on tokens.
+        defaulted = claim(engine, task_id, "charter", [], "evidence",
+                          agent_id=worker_id)
+        assert defaulted["granted"] is True
+        assert defaulted["resource_tokens"] == [f"task:{task_id}"]
+        assert defaulted["resource_tokens_defaulted"] is True
         with pytest.raises(ValueError, match="reason"):
             claim(engine, task_id, "charter", ["impl"], "  ", agent_id=worker_id)
         with pytest.raises(ValueError, match="not in form"):
@@ -573,14 +578,8 @@ def test_ack_decision_consumes_released_entry():
                           {"gate": "manual-test-question", "verdict": "PASS"},
                           agent_id=worker_id)
         assert sent["status"] == "HELD"
-        # HELD cannot be acked yet (release is fill_decision, Phase 5).
-        with pytest.raises(ValueError, match="HELD, not RELEASED"):
-            ack_decision(engine, sent["inbox_id"], agent_id=worker_id)
-        # Release it directly (the Phase 5 tool does this in production).
-        engine.execute(
-            "UPDATE inbox SET status = 'RELEASED' WHERE inbox_id = %s",
-            (sent["inbox_id"],),
-        )
+        # Plain message (no decision_id): ack directly from HELD
+        # (fix round 4 — the release machine is for gate decisions).
         row = ack_decision(engine, sent["inbox_id"], agent_id=worker_id)
         assert row["status"] == "CONSUMED"
         with pytest.raises(ValueError, match="already CONSUMED"):
@@ -608,8 +607,11 @@ def test_ack_decision_refuses_wrong_role():
             "UPDATE inbox SET status = 'RELEASED' WHERE inbox_id = %s",
             (sent["inbox_id"],),
         )
-        with pytest.raises(ValueError, match="addressed to 'plane'"):
+        with pytest.raises(ValueError, match="addressed to 'plane'.*only the addressed role"):
             ack_decision(engine, sent["inbox_id"], agent_id=worker_id)
+        # The addressed role (plane, derived when agent_id is omitted) acks it.
+        row = ack_decision(engine, sent["inbox_id"])
+        assert row["status"] == "CONSUMED"
     finally:
         _cleanup_task(engine, task_id)
         if worker_id:

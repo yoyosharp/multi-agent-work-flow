@@ -248,7 +248,9 @@ def test_board_filter_default_and_ordering(engine):
         assert recent in html and old in html
         assert delivered not in html and cancelled not in html
         assert html.index(recent) < html.index(old)  # last action desc
-        assert 'multiple' in html and 'ON_STALE' in html
+        # fix round 3: status toggle chips replace the multi-select
+        assert 'chip chip-on' in html and 'ON_STALE' in html
+        assert 'multiple' not in html
         html_all = _task_list_html(engine, {
             "project_id": [PROJECT],
             "status": ["DELIVERED", "CANCEL"],
@@ -339,7 +341,9 @@ def test_task_detail_slots_submit_and_parked_resume(engine):
         # Viewing the detail is not a touch.
         status, html = _task_detail_html(engine, task_id)
         assert status == 200 and "ON_STALE" in html
-        assert "seq-chart" in html and "Human slots" in html
+        # fix round 3: phase cards + modal replace the text stepper
+        assert "phase-cards" in html and "phase-modal" in html
+        assert "Human slots" in html
         assert _status(engine, task_id) == "ON_STALE"
         _submit_slots(engine, task_id, {
             f"qa_{qa['qa_id']}": "That way",
