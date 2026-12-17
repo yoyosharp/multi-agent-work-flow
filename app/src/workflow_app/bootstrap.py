@@ -417,6 +417,10 @@ def _parse_toml(config_path: Path) -> dict[str, Any]:
         raise ValueError(f"cannot merge {config_path}: invalid TOML: {exc}")
 
 
+def _toml_string(value: str) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
 def merge_codex_mcp(config_path: Path, mcp_command: str | None = None) -> str:
     """Merge ``[mcp_servers.workflow]`` into a Codex config file (only that
     table is touched; the rest is preserved). Used for the GLOBAL config
@@ -441,7 +445,7 @@ def merge_codex_mcp(config_path: Path, mcp_command: str | None = None) -> str:
             if stripped.startswith("["):
                 in_table = stripped == "[mcp_servers.workflow]"
             elif in_table and stripped.startswith("command"):
-                lines[i] = f'command = "{mcp_command}"'
+                lines[i] = f"command = {_toml_string(mcp_command)}"
                 text = "\n".join(lines)
                 config_path.write_text(text, encoding="utf-8")
                 return f"updated [mcp_servers.workflow] command in {config_path}"
@@ -450,7 +454,7 @@ def merge_codex_mcp(config_path: Path, mcp_command: str | None = None) -> str:
             "without a command line to update"
         )
     fragment = (BOOTSTRAP_DIR / "codex" / "mcp-servers.toml").read_text(encoding="utf-8")
-    fragment = fragment.replace("{{MCP_COMMAND}}", mcp_command)
+    fragment = fragment.replace("{{MCP_COMMAND}}", _toml_string(mcp_command))
     text = (text.rstrip("\n") + "\n" + fragment) if text.strip() else fragment
     config_path.parent.mkdir(parents=True, exist_ok=True)
     config_path.write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")

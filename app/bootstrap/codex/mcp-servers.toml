@@ -3,5 +3,5 @@
 # [mcp_servers.workflow] table). It is not a standalone file — do not
 # point Codex at it directly.
 [mcp_servers.workflow]
-command = "{{MCP_COMMAND}}"
+command = {{MCP_COMMAND}}
 args = ["mcp"]

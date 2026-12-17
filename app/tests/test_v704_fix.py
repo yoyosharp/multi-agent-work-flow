@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -443,8 +444,22 @@ def test_mcp_registration_absolute_and_updates_bare(tmp_path: Path, monkeypatch)
         encoding="utf-8")
     bootstrap.register_mcp_global("codex")
     config = (home / ".codex" / "config.toml").read_text(encoding="utf-8")
-    assert f'command = "{app_binary_path()}"' in config
-    assert 'model = "x"' in config  # the rest is preserved
+    parsed = tomllib.loads(config)
+    assert parsed["mcp_servers"]["workflow"]["command"] == app_binary_path()
+    assert parsed["model"] == "x"
+
+
+def test_codex_mcp_registration_escapes_windows_path(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.toml"
+    command = r"C:\Program Files\workflow-app\workflow-app.cmd"
+
+    bootstrap.merge_codex_mcp(config_path, command)
+
+    parsed = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    assert parsed["mcp_servers"]["workflow"] == {
+        "command": command,
+        "args": ["mcp"],
+    }
 
 
 @requires_db
