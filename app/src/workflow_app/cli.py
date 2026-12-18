@@ -644,6 +644,70 @@ def cmd_shutdown(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _print_pause_status(status: dict) -> None:
+    state = "PAUSED" if status["paused"] else "not paused"
+    print(f"pause: node {status['node_id']} is {state}"
+          + (f" (since {status['paused_at']}, by {status['paused_by']})"
+             if status["paused"] else ""))
+    for agent in status["agents"]:
+        print(f"  {agent['state']:<7} {agent['role']:<7} "
+              f"{agent['agent_id']}"
+              + (f" task {agent['task_id']}" if agent.get("task_id") else ""))
+    counts = status["counts"]
+    print(f"pause: {counts['working']} working, {counts['held']} held, "
+          f"{counts['stale']} stale"
+          + (" — clean: safe to update / shut down" if status["clean"]
+             else ""))
+
+
+def cmd_pause(args: argparse.Namespace) -> int:
+    """Pause everything on this node cleanly (update / machine shutdown).
+
+    Sets the node pause flag: agents finish the current step, report
+    held, and start no new work (claim/transition/spawn refused).
+    --wait blocks until every living agent reports held or goes stale.
+    --resume clears the flag; agents pick work back up on next wake.
+    The flag is in the DB, so it survives a daemon restart.
+    """
+    from workflow_app.pause import pause_status, set_node_paused, wait_for_held
+
+    config = load_config()
+    node_id = _read_node_id(config)
+    if not node_id:
+        print("pause: no node_id on this node — run `workflow-app install` first",
+              file=sys.stderr)
+        return 1
+    if args.resume and args.wait:
+        print("pause: --wait applies to pausing, not to --resume",
+              file=sys.stderr)
+        return 1
+    engine = connect(config.db_dsn)
+    try:
+        use_actor("human")
+        if args.status:
+            _print_pause_status(pause_status(engine, node_id))
+            return 0
+        if args.resume:
+            _print_pause_status(set_node_paused(engine, node_id, False, "human"))
+            print("pause: resumed — agents pick work back up on next wake")
+            return 0
+        status = set_node_paused(engine, node_id, True, "human")
+        if args.wait and not status["clean"]:
+            print(f"pause: waiting up to {args.timeout:g}s for agents to "
+                  "report held (or go stale)...")
+            status = wait_for_held(engine, node_id,
+                                   timeout_seconds=args.timeout,
+                                   poll_interval_seconds=args.poll_interval)
+        _print_pause_status(status)
+        if args.wait and not status["clean"]:
+            print("pause: timed out — agents above still working; "
+                  "not clean yet", file=sys.stderr)
+            return 1
+        return 0
+    finally:
+        engine.close()
+
+
 def cmd_board(_args: argparse.Namespace) -> int:
     """Serve the board only (standalone, for testing the UI)."""
     from workflow_app.board import serve_board
@@ -758,7 +822,10 @@ def cmd_wake_check(args: argparse.Namespace) -> int:
         )
         role = args.role or role
         task_id = args.task_id or args.slug or slug or None
-        verdict = wake_needed(engine, role, task_id)
+        from workflow_app.roles import compose_agent_id
+
+        agent_id = compose_agent_id(pid, harness) if pid and harness else None
+        verdict = wake_needed(engine, role, task_id, agent_id=agent_id)
         print(json.dumps(verdict))
         return 0 if verdict.get("needed") else 2
     finally:
@@ -777,7 +844,8 @@ def cmd_spawn(args: argparse.Namespace) -> int:
     config = load_config()
     engine = connect(config.db_dsn)
     try:
-        result = spawn_tool(engine, args.role, args.task_id, args.phase, agent_id=None)
+        result = spawn_tool(engine, args.role, args.task_id, args.phase,
+                            agent_id=None, node_id=_read_node_id(config))
         spawned = consume_spawn_notices(
             engine, config.harness, str(Path(config.run_dir) / "spawns"),
             _read_node_id(config),
@@ -990,6 +1058,17 @@ def build_parser() -> argparse.ArgumentParser:
     logs_p.add_argument("--lines", type=int, default=100,
                         help="tail lines to print first (default: 100)")
     sub.add_parser("shutdown", help="signal the running daemon to stop")
+    pause_p = sub.add_parser("pause", help="pause everything on this node cleanly (prepare for update / machine shutdown); --resume releases it")
+    pause_p.add_argument("--resume", action="store_true",
+                         help="clear the pause; agents resume on next wake")
+    pause_p.add_argument("--wait", action="store_true",
+                         help="block until every living agent reports held or goes stale")
+    pause_p.add_argument("--timeout", type=float, default=300,
+                         help="--wait timeout in seconds (default 300)")
+    pause_p.add_argument("--poll-interval", type=float, default=5,
+                         help="--wait poll interval in seconds (default 5)")
+    pause_p.add_argument("--status", action="store_true",
+                         help="print the pause state and per-agent working/held/stale, change nothing")
     gc_p = sub.add_parser("guard-check", help="evaluate one tool call against the guard policy (the hook's entry)")
     gc_p.add_argument("--pid", type=int, default=None, help="agent CLI pid (the hook's parent)")
     gc_p.add_argument("--start-pid", type=int, default=None,
@@ -1064,6 +1143,7 @@ def main(argv: list[str] | None = None) -> int:
         "boot": cmd_boot,
         "logs": cmd_logs,
         "shutdown": cmd_shutdown,
+        "pause": cmd_pause,
         "mcp": cmd_mcp,
         "board": cmd_board,
         "guard-check": cmd_guard_check,

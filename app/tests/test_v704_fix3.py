@@ -257,7 +257,7 @@ def test_board_phase_cards_and_modal(engine):
         # Modal: submitted + missing artifacts, click-through, decisions,
         # reviews, claim history, worklog.
         assert 'class="phase-modal"' in html
-        assert "Required artifacts" in html and "brief-impl-scope.md — missing" in html
+        assert "Required artifacts" in html and "brief-impl-scope.md" in html and "TO FILL" in html
         assert f"/tasks/{task_id}/artifacts/{artifact['artifact_id']}" in html
         assert "Gate decisions" in html and "GO" in html
         assert "Claim history" in html and "planning" in html
@@ -297,7 +297,7 @@ def test_charter_tool_descriptions_and_list_goal(engine):
 
         async with Client(server) as client:
             tools = {t.name: t for t in (await client.list_tools()).tools}
-            assert len(tools) == 32
+            assert len(tools) == 33
             for name in ("create_task", "update_task"):
                 description = tools[name].description or ""
                 assert "charter rides in goal" in description, name

@@ -8,7 +8,11 @@ A wake is needed when a judgment-requiring event is pending for that agent:
   - a pending notice for the role (and the task, for a worker), or
   - a pending inbox entry for the role (and the task) — HELD or
     RELEASED, i.e. not yet acked (CONSUMED never wakes), or
-  - (worker) an EXECUTING claim on its task (there is work to do).
+  - (worker) an EXECUTING claim on its task (there is work to do), or
+  - a node-pause change for the agent's node: paused and the agent has
+    not reported held (wind down now), or resumed while the agent's
+    held report still stands (pick work back up). A held agent on a
+    paused node is not woken for its claim — it already wound down.
 There are no due dates in the schema, so "overdue" has no check here.
 
 If the DB is unreachable the CLI allows the wake (the v6 rule-3 analogue:
@@ -24,9 +28,33 @@ from workflow_app.db import Engine
 from workflow_app.guard import _resolve_task_id
 
 
-def wake_needed(engine: Engine, role: str, task_id: str | None = None) -> dict[str, Any]:
+def wake_needed(engine: Engine, role: str, task_id: str | None = None,
+                agent_id: str | None = None) -> dict[str, Any]:
     """Is a wake needed for this role (and task)? Returns the verdict + reasons."""
     reasons: list[str] = []
+    # Node pause: the change itself is wake-worthy, both ways. Needs
+    # the agent row (its node + held report); without an agent_id the
+    # pause check is skipped and the other reasons decide.
+    held_on_paused_node = False
+    if agent_id:
+        agent = engine.fetchone(
+            "SELECT node_id, held_at FROM agents WHERE agent_id = %s",
+            (agent_id,))
+        if agent is not None and agent.get("node_id"):
+            from workflow_app.pause import is_node_paused
+
+            paused = is_node_paused(engine, agent["node_id"])
+            if paused and agent.get("held_at") is None:
+                reasons.append(
+                    f"node {agent['node_id']} is paused — finish the "
+                    "current step, write handoff state, report held "
+                    "with heartbeat(held=true)")
+            elif paused:
+                held_on_paused_node = True
+            elif agent.get("held_at") is not None:
+                reasons.append(
+                    f"node {agent['node_id']} resumed — re-read state "
+                    "and pick work back up")
     full_task_id = _resolve_task_id(engine, task_id) if task_id else None
     if full_task_id is not None:
         notices = engine.fetchone(
@@ -43,7 +71,7 @@ def wake_needed(engine: Engine, role: str, task_id: str | None = None) -> dict[s
         )
         if (inbox or {}).get("n"):
             reasons.append(f"{inbox['n']} pending inbox entr(ies) for task {full_task_id}")
-        if role == "worker":
+        if role == "worker" and not held_on_paused_node:
             claim = engine.fetchone(
                 """SELECT COUNT(*) AS n FROM claims
                    WHERE task_id = %s AND status = 'EXECUTING'""",

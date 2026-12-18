@@ -71,6 +71,7 @@ from workflow_app.audit import record_audit
 from workflow_app.db import Engine, epoch_to_iso, now_epoch, parse_json, parse_json_fields, serialise_row, use_actor
 from workflow_app.stale import PARKED_STATUS, require_not_parked, touch_task
 from workflow_app.evidence import tokens_overlap
+from workflow_app.pause import node_pause_state, require_agent_not_paused
 from workflow_app.roles import ROLES, RoleError, require_role
 
 # Statuses in which a claim counts as holding the task + phase.
@@ -219,6 +220,9 @@ def claim(
     """
     use_actor(agent_id or "worker")
     require_role(engine, agent_id, "worker")
+    # Node pause: no new claims on a paused node. Finishing-step
+    # writes (submit_artifact / log_work) stay open for the wind-down.
+    require_agent_not_paused(engine, agent_id, "claim")
     task = _task_or_raise(engine, task_id)
     require_not_parked(task)
     form = _form(engine, task["form_id"], task["form_version"])
@@ -690,10 +694,10 @@ def ask_qa(
                      human_trigger)
     with engine.transaction():
         row = engine.fetchone(
-            """INSERT INTO qa (task_id, question, answer, status, created_at)
-               VALUES (%s, %s, NULL, 'OPEN', %s)
-               RETURNING qa_id, task_id, question, answer, status, created_at""",
-            (task_id, question, now_epoch()),
+            """INSERT INTO qa (task_id, question, answer, status, phase, created_at)
+               VALUES (%s, %s, NULL, 'OPEN', %s, %s)
+               RETURNING qa_id, task_id, question, answer, status, phase, created_at""",
+            (task_id, question, task.get("phase"), now_epoch()),
         )
         touch_task(engine, task_id, agent_id or "worker")
     assert row is not None
@@ -773,33 +777,56 @@ def record_review(
 # ---------------------------------------------------------------------------
 
 
-def heartbeat(engine: Engine, agent_id: str | None = None) -> dict[str, Any]:
+def heartbeat(engine: Engine, agent_id: str | None = None,
+              held: bool | None = None) -> dict[str, Any]:
     """Record a heartbeat (any registered agent).
 
     Updates last_heartbeat to now. An unregistered agent must register
     first (register_agent) — a heartbeat without a registration is refused.
+
+    Node pause: the response carries node_paused, so the poll an agent
+    already makes is how it learns to wind down. held=True reports the
+    wind-down done (agents.held_at); held=False clears the report.
+    Resume clears held reports node-wide (pause.set_node_paused).
     """
     use_actor(agent_id or "worker")
     if agent_id is None:
         raise ValueError("heartbeat needs an agent_id (register first)")
     agent = engine.fetchone(
-        "SELECT agent_id, role, task_id FROM agents WHERE agent_id = %s", (agent_id,)
+        "SELECT agent_id, role, task_id, node_id FROM agents WHERE agent_id = %s",
+        (agent_id,),
     )
     if agent is None:
         raise ValueError(
             f"no such agent: {agent_id!r} (register via register_agent first)"
         )
-    engine.execute(
-        "UPDATE agents SET last_heartbeat = %s WHERE agent_id = %s",
-        (now_epoch(), agent_id),
-    )
+    now = now_epoch()
+    if held is None:
+        engine.execute(
+            "UPDATE agents SET last_heartbeat = %s WHERE agent_id = %s",
+            (now, agent_id),
+        )
+    elif held:
+        engine.execute(
+            "UPDATE agents SET last_heartbeat = %s, held_at = %s "
+            "WHERE agent_id = %s",
+            (now, now, agent_id),
+        )
+    else:
+        engine.execute(
+            "UPDATE agents SET last_heartbeat = %s, held_at = NULL "
+            "WHERE agent_id = %s",
+            (now, agent_id),
+        )
     row = engine.fetchone(
-        """SELECT agent_id, role, task_id, last_heartbeat FROM agents
-           WHERE agent_id = %s""",
+        """SELECT agent_id, role, task_id, node_id, last_heartbeat, held_at
+           FROM agents WHERE agent_id = %s""",
         (agent_id,),
     )
     assert row is not None
-    return _serialise(row)
+    state = node_pause_state(engine, row.get("node_id"))
+    return {**_serialise(row), "node_paused": state["paused"],
+            "paused_at": state["paused_at"], "paused_by": state["paused_by"]}
 
 
 def liveness(

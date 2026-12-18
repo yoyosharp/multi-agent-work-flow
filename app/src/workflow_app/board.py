@@ -193,6 +193,34 @@ dl.summary-dl dd {{ margin: 2px 0 0; font-size: 13px; }}
 .summary-entry {{ background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px; margin: 0 0 10px; }}
 .theme-toggle {{ display: block; margin-top: 16px; font-size: 13px; color: #64748B; }}
 .ledger-filter {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 10px; font-size: 13px; }}
+
+.art-chip {{ display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: 0.02em; padding: 1px 7px; border-radius: 999px; border: 1px solid; white-space: nowrap; vertical-align: 1px; }}
+.art-tofill {{ color: #92400E; border-color: #D97706; border-style: dashed; background: #FFFBEB; }}
+.art-tofill-upcoming {{ color: #94A3B8; border-color: #CBD5E1; border-style: dashed; background: #F8FAFC; }}
+.art-fresh {{ color: #1D4ED8; border-color: #BFDBFE; background: #EFF6FF; }}
+.art-filled {{ color: #475569; border-color: #CBD5E1; background: #FFFFFF; }}
+.art-consumed {{ color: #94A3B8; border-color: #E2E8F0; background: #F8FAFC; }}
+.art-row-consumed {{ color: #94A3B8; }}
+.art-age {{ font-size: 12px; color: #64748B; font-variant-numeric: tabular-nums; }}
+ul.art-list {{ list-style: none; padding-left: 0; }}
+ul.art-list li {{ margin: 4px 0; }}
+.trunc {{ display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; cursor: pointer; }}
+.trunc:hover, .trunc:focus-visible {{ color: #3B82F6; outline: none; text-decoration: underline dotted; }}
+td .trunc {{ max-width: 320px; }}
+.goal-cell .trunc {{ max-width: 340px; }}
+dd .trunc {{ max-width: 100%; }}
+#text-popover {{ position: fixed; z-index: 60; max-width: min(560px, calc(100vw - 32px)); max-height: 60vh; overflow: auto; background: #FFFFFF; color: #1E293B; border: 1px solid #CBD5E1; border-radius: 8px; box-shadow: 0 8px 28px rgba(15,23,42,0.22); padding: 12px 16px; font-size: 13px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }}
+#text-popover[hidden] {{ display: none; }}
+dialog.phase-modal, dialog#artifact-modal {{ padding: 0; max-height: 85vh; }}
+dialog.phase-modal[open], dialog#artifact-modal[open] {{ display: flex; flex-direction: column; }}
+.modal-head {{ display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 24px; border-bottom: 1px solid #E2E8F0; flex: none; }}
+.modal-head h2 {{ margin: 0; font-size: 18px; }}
+.modal-body {{ overflow-y: auto; padding: 16px 24px; }}
+.modal-foot {{ display: flex; justify-content: flex-end; gap: 8px; padding: 12px 24px; border-top: 1px solid #E2E8F0; flex: none; }}
+.modal-close {{ background: none; border: none; font-size: 18px; line-height: 1; color: #64748B; cursor: pointer; padding: 4px 8px; }}
+.modal-close:hover {{ color: #1E293B; }}
+.slot-row {{ margin: 0 0 12px; }}
+.slot-meta {{ font-size: 12px; color: #64748B; }}
 html[data-theme="dark"] body {{ background: #0B0F17; color: #F8FAFC; }}
 html[data-theme="dark"] .sidebar {{ background: #111827; border-right-color: #1E293B; }}
 html[data-theme="dark"] .sidebar a {{ color: #F8FAFC; }}
@@ -238,6 +266,31 @@ html[data-theme="dark"] .warning {{ background: #451A03; border-color: #78350F; 
 {body}
 </main>
 </div>
+<div id="text-popover" hidden role="dialog" aria-label="Full text"></div>
+<script>
+(function(){{
+var pop=document.getElementById('text-popover');
+function hide(){{pop.hidden=true;}}
+document.addEventListener('click',function(e){{
+  var t=e.target.closest?e.target.closest('.trunc'):null;
+  if(t){{
+    pop.textContent=t.getAttribute('data-full')||t.textContent;
+    pop.hidden=false;
+    var r=t.getBoundingClientRect();
+    pop.style.left=Math.max(8,Math.min(r.left,window.innerWidth-pop.offsetWidth-8))+'px';
+    var top=r.bottom+6;
+    if(top+pop.offsetHeight>window.innerHeight-8){{top=Math.max(8,r.top-pop.offsetHeight-6);}}
+    pop.style.top=top+'px';
+    e.stopPropagation();
+  }} else if(!pop.contains(e.target)){{hide();}}
+}});
+document.addEventListener('keydown',function(e){{
+  if(e.key==='Escape'){{hide();}}
+  if((e.key==='Enter'||e.key===' ')&&document.activeElement&&document.activeElement.classList.contains('trunc')){{
+    document.activeElement.click();e.preventDefault();}}
+}});
+}})();
+</script>
 </body>
 </html>""".encode("utf-8")
 
@@ -343,6 +396,92 @@ def _idle_text(last_action_at: Any) -> str:
     if seconds < 86400:
         return f"{seconds // 3600}h idle"
     return f"{seconds // 86400}d idle"
+
+
+def _age_text(epoch: Any) -> str:
+    """Compact age for FRESH artifacts / slot updated stamps."""
+    if epoch is None:
+        return ""
+    seconds = max(0, now_epoch() - int(epoch))
+    if seconds < 3600:
+        return f"{max(1, seconds // 60)}m ago"
+    if seconds < 86400:
+        return f"{seconds // 3600}h ago"
+    return f"{seconds // 86400}d ago"
+
+
+def _trunc(text: Any) -> str:
+    """Truncated cell text: ellipsis in frame, click opens the floating
+    popover with the full text (global script in _page). Short text
+    renders plain — no popover affordance where nothing is cut."""
+    value = "" if text is None else str(text)
+    if len(value) <= 90 and "\n" not in value:
+        return _escape(value)
+    return (f'<span class="trunc" tabindex="0" role="button" '
+            f'title="Click for full text" data-full="{_escape(value)}">'
+            f'{_escape(value)}</span>')
+
+
+# Artifact slot states (v7.0.5 fix): per (phase occurrence, required
+# name), never per name alone — forms reuse names across phases.
+ART_TO_FILL = "to-fill"
+ART_FRESH = "fresh"
+ART_FILLED = "filled"
+ART_CONSUMED = "consumed"
+_ART_LABELS = {ART_TO_FILL: "TO FILL", ART_FRESH: "FRESH",
+               ART_FILLED: "FILLED", ART_CONSUMED: "CONSUMED"}
+
+
+def _artifact_slot_state(index: int, current: int, phase: str, name: str,
+                         artifacts: list[dict[str, Any]]) -> tuple[str, dict[str, Any] | None]:
+    """State of one required artifact slot in one phase occurrence.
+
+    Same-phase row: FRESH in the current phase, CONSUMED before it,
+    FILLED if somehow submitted ahead. No same-phase row but the name
+    exists under another phase: FILLED (carried — matches the app's
+    by-name gate check). Nothing at all: TO FILL."""
+    same = [r for r in artifacts if r["name"] == name and r.get("phase") == phase]
+    if same:
+        row = same[-1]
+        if index == current:
+            return ART_FRESH, row
+        if index < current:
+            return ART_CONSUMED, row
+        return ART_FILLED, row
+    carried = [r for r in artifacts if r["name"] == name]
+    if carried:
+        return ART_FILLED, carried[-1]
+    return ART_TO_FILL, None
+
+
+def _artifact_chip(state: str, index: int, current: int) -> str:
+    cls = f"art-chip art-{state}"
+    if state == ART_TO_FILL and index > current:
+        cls += " art-tofill-upcoming"
+    return f'<span class="{cls}">{_ART_LABELS[state]}</span>'
+
+
+def _artifact_slot_html(task_id: str, index: int, current: int, phase: str,
+                        name: str, artifacts: list[dict[str, Any]],
+                        show_phase: bool = False) -> tuple[str, str]:
+    """One artifact slot row; returns (state, html)."""
+    state, row = _artifact_slot_state(index, current, phase, name, artifacts)
+    chip = _artifact_chip(state, index, current)
+    phase_text = f' <span class="art-age">phase {_escape(phase)}</span>' if show_phase else ""
+    if row is None:
+        note = " — not yet owed" if index > current else " — missing"
+        return state, (f'<li>{chip} {_escape(name)}{phase_text}'
+                       f'<span class="art-age">{note}</span></li>')
+    extra = ""
+    if state == ART_FRESH:
+        extra = f' <span class="art-age">{_age_text(row.get("updated_at") or row.get("created_at"))}</span>'
+    elif state == ART_FILLED and row.get("phase") != phase:
+        extra = (f' <span class="art-age">carried from phase '
+                 f'{_escape(row.get("phase") or "")}</span>')
+    li_cls = ' class="art-row-consumed"' if state == ART_CONSUMED else ""
+    return state, (f'<li{li_cls}>{chip} <button type="button" class="artifact-open" '
+                   f'data-url="/tasks/{_escape(task_id)}/artifacts/{row["artifact_id"]}">'
+                   f'{_escape(name)}</button>{phase_text}{extra}</li>')
 
 
 def _park_resume_form(task: dict[str, Any]) -> str:
@@ -494,8 +633,6 @@ def _task_list_html(engine: Engine, query: dict[str, list[str]]) -> str:
             f'title="Show phases">&#9656; {len(names)}</button>'
         ) if names else ""
         goal = str(task["goal"] or "")
-        if len(goal) > 140:
-            goal = goal[:140] + "…"
         parts.append(
             f'<tr><td class="row-num">{(page - 1) * per_page + index + 1}</td>'
             f'<td>{toggle}<a href="/tasks/{_escape(task["task_id"])}">'
@@ -505,7 +642,7 @@ def _task_list_html(engine: Engine, query: dict[str, list[str]]) -> str:
             f"<td>{_escape(task['project_id'])}</td>"
             f"<td>{_escape(epoch_to_iso(task['last_action_at']) or '—')} "
             f"({_idle_text(task.get('last_action_at'))})</td>"
-            f'<td class="goal-cell">{_escape(goal)}</td>'
+            f'<td class="goal-cell">{_trunc(goal)}</td>'
             f"<td>{_park_resume_form(task)}</td></tr>"
         )
         if names:
@@ -578,8 +715,8 @@ def _phase_cards(engine: Engine, task: dict[str, Any]) -> str:
     task_id = task["task_id"]
 
     artifacts = engine.fetchall(
-        """SELECT artifact_id, name, phase, kind FROM artifacts
-           WHERE task_id = %s ORDER BY artifact_id""",
+        """SELECT artifact_id, name, phase, kind, created_at, updated_at
+           FROM artifacts WHERE task_id = %s ORDER BY artifact_id""",
         (task_id,),
     )
     claims = engine.fetchall(
@@ -597,6 +734,7 @@ def _phase_cards(engine: Engine, task: dict[str, Any]) -> str:
            WHERE task_id = %s ORDER BY review_id""",
         (task_id,),
     )
+    slot_fields = _slot_fields(engine, task)
     worklog = engine.fetchall(
         """SELECT agent_id, entry, created_at FROM worklog
            WHERE task_id = %s ORDER BY worklog_id DESC LIMIT 100""",
@@ -614,11 +752,11 @@ def _phase_cards(engine: Engine, task: dict[str, Any]) -> str:
         else:
             state, mark = "upcoming", "upcoming"
         required = [str(a) for a in (entry.get("artifacts") or [])]
-        submitted = {row["name"]: row for row in artifacts if row["phase"] == phase}
-        # An artifact recorded under another phase still counts as
-        # submitted for its name (backfilled importer artifacts).
-        by_name = {row["name"]: row for row in artifacts}
-        done_count = sum(1 for name in required if name in by_name)
+        slot_states = [_artifact_slot_state(index, current, phase, name, artifacts)[0]
+                       for name in required]
+        done_count = sum(1 for st in slot_states if st != ART_TO_FILL)
+        to_fill = sum(1 for st in slot_states if st == ART_TO_FILL) \
+            if index <= current else 0
         gate = entry.get("gate")
         holding = next(
             (c for c in reversed(claims)
@@ -628,7 +766,8 @@ def _phase_cards(engine: Engine, task: dict[str, Any]) -> str:
         check = "✓ " if state == "done" else ""
         meta = [f"{_escape(entry.get('status') or '')} · {mark}"]
         if required:
-            meta.append(f"artifacts {done_count}/{len(required)}")
+            meta.append(f"artifacts {done_count}/{len(required)}"
+                        + (f" · {to_fill} to fill" if to_fill else ""))
         if holding is not None:
             meta.append(
                 f"claim #{holding['claim_id']} {_escape(holding['worker_id'] or '')}"
@@ -652,7 +791,6 @@ def _phase_cards(engine: Engine, task: dict[str, Any]) -> str:
 
         # --- modal body for this phase ---
         body = [
-            f"<h2>Phase {_escape(phase)}</h2>",
             f'<p class="supporting">{_escape(entry.get("status") or "")} · {mark}'
             + (f" · gate {_escape(gate)}" if gate else "")
             + (f" · task parked ON_STALE ({_idle_text(task.get('last_action_at'))})"
@@ -661,18 +799,13 @@ def _phase_cards(engine: Engine, task: dict[str, Any]) -> str:
             "<h3>Required artifacts</h3>",
         ]
         if required:
-            items = []
-            for name in required:
-                row = submitted.get(name) or by_name.get(name)
-                if row is not None:
-                    items.append(
-                        f'<li>✓ <button type="button" class="artifact-open" '
-                        f'data-url="/tasks/{_escape(task_id)}/artifacts/{row["artifact_id"]}">'
-                        f"{_escape(name)}</button></li>"
-                    )
-                else:
-                    items.append(f'<li class="missing">✗ {_escape(name)} — missing</li>')
-            body.append("<ul>" + "".join(items) + "</ul>")
+            rows_html = [_artifact_slot_html(task_id, index, current, phase,
+                                             name, artifacts)
+                         for name in required]
+            order = {ART_TO_FILL: 0, ART_FRESH: 1, ART_FILLED: 2, ART_CONSUMED: 3}
+            rows_html.sort(key=lambda item: order[item[0]])
+            body.append('<ul class="art-list">'
+                        + "".join(html for _st, html in rows_html) + "</ul>")
         else:
             body.append("<p>None required by the form.</p>")
         extra = [row for row in artifacts
@@ -684,6 +817,16 @@ def _phase_cards(engine: Engine, task: dict[str, Any]) -> str:
                 f"{_escape(row['name'])}</button> ({_escape(row['kind'] or '')})</li>"
                 for row in extra
             ) + "</ul>")
+        phase_slots = [html for slot_phase, _upd, html in slot_fields
+                       if slot_phase == phase]
+        body.append("<h3>Human slots</h3>")
+        if phase_slots:
+            body.append(
+                f'<form method="post" action="/tasks/{_escape(task_id)}/slots">'
+                + "".join(phase_slots)
+                + '<input type="submit" value="Submit slots"></form>')
+        else:
+            body.append("<p>No human slots in this phase.</p>")
         gate_decisions = [d for d in decisions if gate and d["gate"] == gate]
         body.append("<h3>Gate decisions</h3>")
         if gate_decisions:
@@ -744,8 +887,12 @@ def _phase_cards(engine: Engine, task: dict[str, Any]) -> str:
             body.append("<p>No worklog entries for this phase.</p>")
         dialogs.append(
             f'<dialog class="phase-modal" id="phase-modal-{index}">'
-            + "".join(body)
-            + '<form method="dialog"><input type="submit" value="Close"></form></dialog>'
+            f'<div class="modal-head"><h2>Phase {_escape(phase)}</h2>'
+            '<form method="dialog"><button class="modal-close" '
+            'aria-label="Close">&times;</button></form></div>'
+            '<div class="modal-body">' + "".join(body) + "</div>"
+            '<div class="modal-foot"><form method="dialog">'
+            '<input type="submit" value="Close"></form></div></dialog>'
         )
 
     script = (
@@ -855,26 +1002,40 @@ def _artifact_content_html(engine: Engine, task_id: str, artifact_id: int,
                         "what the app holds.</p>")
 
 
-def _slots_html(engine: Engine, task: dict[str, Any]) -> str:
-    """Human slots (Qn / Fn / Dn): editable, one Submit writes the batch
-    and releases it. No autosave. Submitting on a parked task resumes it."""
+def _slot_fields(engine: Engine, task: dict[str, Any]) -> list[tuple[str | None, int, str]]:
+    """Human slot editors as (phase, updated_at, html), last-updated
+    first. Labels (Qn/Dn) are stable by row order, not display order.
+    Qn/Dn phase comes from migration 0025 (NULL = unphased, task
+    detail only); Fn phase is reviews.phase. Pre-0025 DBs degrade to
+    unphased Qn/Dn."""
     task_id = task["task_id"]
-    fields: list[str] = []
-    questions = engine.fetchall(
-        "SELECT qa_id, question, answer, status FROM qa WHERE task_id = %s ORDER BY qa_id",
-        (task_id,),
-    )
+    fields: list[tuple[str | None, int, str]] = []
+
+    def _rows(table: str, columns: str) -> list[dict[str, Any]]:
+        try:
+            return engine.fetchall(
+                f"SELECT {columns} FROM {table} WHERE task_id = %s "
+                f"ORDER BY {table[:-1]}_id" if table != "qa" else
+                f"SELECT {columns} FROM qa WHERE task_id = %s ORDER BY qa_id",
+                (task_id,))
+        except Exception:  # noqa: BLE001 — pre-0025: no phase column
+            return []
+
+    questions = _rows("qa", "qa_id, question, answer, status, phase, updated_at")
+    if not questions:
+        questions = engine.fetchall(
+            "SELECT qa_id, question, answer, status, updated_at FROM qa "
+            "WHERE task_id = %s ORDER BY qa_id", (task_id,))
     for index, row in enumerate(questions, 1):
-        fields.append(
-            f"<p><label>Q{index} ({_escape(row['status'])}): "
-            f"{_escape(row['question'])}<br>"
-            f"<input type=\"text\" name=\"qa_{row['qa_id']}\" "
-            f"value=\"{_escape(row.get('answer') or '')}\" size=\"80\"></label></p>"
-        )
+        fields.append((row.get("phase"), int(row.get("updated_at") or 0),
+            f'<div class="slot-row"><label>Q{index} ({_escape(row["status"])}) '
+            f'<span class="slot-meta">updated {_age_text(row.get("updated_at"))}</span><br>'
+            f'{_trunc(row["question"])}<br>'
+            f'<input type="text" name="qa_{row["qa_id"]}" '
+            f'value="{_escape(row.get("answer") or "")}" size="80"></label></div>'))
     reviews = engine.fetchall(
-        "SELECT review_id, phase, findings FROM reviews WHERE task_id = %s ORDER BY review_id",
-        (task_id,),
-    )
+        "SELECT review_id, phase, findings, updated_at FROM reviews "
+        "WHERE task_id = %s ORDER BY review_id", (task_id,))
     for row in reviews:
         findings = parse_json_fields(row, "findings").get("findings") or []
         for index, finding in enumerate(findings):
@@ -882,25 +1043,37 @@ def _slots_html(engine: Engine, task: dict[str, Any]) -> str:
                 continue
             ref = str(finding.get("finding") or index)
             label = ref if ref.startswith("F") else f"F{ref}"
-            fields.append(
-                f"<p><label>{_escape(label)} (review #{row['review_id']}, "
-                f"phase {_escape(row['phase'] or '')}): "
-                f"{_escape(finding.get('text') or '')}<br>"
-                f"Verdict <input type=\"text\" name=\"fn_{row['review_id']}_{index}\" "
-                f"value=\"{_escape(finding.get('verdict') or '')}\"></label></p>"
-            )
-    decisions = engine.fetchall(
-        """SELECT decision_id, gate, verdict, status FROM decisions
-           WHERE task_id = %s ORDER BY decision_id""",
-        (task_id,),
-    )
+            fields.append((row.get("phase"), int(row.get("updated_at") or 0),
+                f'<div class="slot-row"><label>{_escape(label)} '
+                f'(review #{row["review_id"]}, phase {_escape(row["phase"] or "")}) '
+                f'<span class="slot-meta">updated {_age_text(row.get("updated_at"))}</span><br>'
+                f'{_trunc(finding.get("text") or "")}<br>'
+                f'Verdict <input type="text" name="fn_{row["review_id"]}_{index}" '
+                f'value="{_escape(finding.get("verdict") or "")}"></label></div>'))
+    decisions = _rows("decisions",
+                      "decision_id, gate, verdict, status, phase, updated_at")
+    if not decisions:
+        decisions = engine.fetchall(
+            "SELECT decision_id, gate, verdict, status, updated_at "
+            "FROM decisions WHERE task_id = %s ORDER BY decision_id", (task_id,))
     for index, row in enumerate(decisions, 1):
-        fields.append(
-            f"<p><label>D{index} — gate {_escape(row['gate'])} "
-            f"({_escape(row['status'])}): verdict "
-            f"<input type=\"text\" name=\"dn_{row['decision_id']}\" "
-            f"value=\"{_escape(row['verdict'])}\"></label></p>"
-        )
+        fields.append((row.get("phase"), int(row.get("updated_at") or 0),
+            f'<div class="slot-row"><label>D{index} — gate {_escape(row["gate"])} '
+            f'({_escape(row["status"])}) '
+            f'<span class="slot-meta">updated {_age_text(row.get("updated_at"))}</span>: '
+            f'verdict <input type="text" name="dn_{row["decision_id"]}" '
+            f'value="{_escape(row["verdict"])}"></label></div>'))
+    fields.sort(key=lambda item: item[1], reverse=True)
+    return fields
+
+
+def _slots_html(engine: Engine, task: dict[str, Any]) -> str:
+    """Human slots (Qn / Fn / Dn) in task detail: the complete list,
+    last-updated first, one Submit writes the batch and releases it.
+    No autosave. Submitting on a parked task resumes it. Phase modals
+    show their subset of the same editors."""
+    task_id = task["task_id"]
+    fields = [html for _phase, _upd, html in _slot_fields(engine, task)]
     if not fields:
         return ""
     return (
@@ -913,7 +1086,6 @@ def _slots_html(engine: Engine, task: dict[str, Any]) -> str:
         + "".join(fields)
         + "<input type=\"submit\" value=\"Submit slots\"></form>"
     )
-
 
 def _submit_slots(engine: Engine, task_id: str, form: dict[str, str]) -> None:
     """Write the slot batch and release it (one transaction).
@@ -1130,41 +1302,66 @@ def _task_detail_html(engine: Engine, task_id: str,
         f"<input type=\"hidden\" name=\"phase\" value=\"{_escape(task['phase'])}\">"
         "<input type=\"submit\" value=\"Spawn a worker for this phase\"></form>"
     )
-    # Artifacts: collapsed list; click opens rendered markdown in a
-    # modal, lazy-loaded from the artifact endpoint.
+    # Artifacts grouped by slot state (TO FILL first): per phase-slot,
+    # click opens rendered markdown in the pinned modal (lazy-loaded).
     artifacts = engine.fetchall(
-        """SELECT artifact_id, name, phase, kind, content_ref FROM artifacts
-           WHERE task_id = %s ORDER BY artifact_id""",
+        """SELECT artifact_id, name, phase, kind, content_ref,
+                  created_at, updated_at
+           FROM artifacts WHERE task_id = %s ORDER BY artifact_id""",
         (task_id,),
     )
     parts.append("<h2>Artifacts</h2>")
-    if artifacts:
-        parts.append("<ul>" + "".join(
-            f"<li><button type=\"button\" class=\"artifact-open\" "
-            f"data-url=\"/tasks/{_escape(task_id)}/artifacts/{row['artifact_id']}\">"
-            f"{_escape(row['name'])}</button> — phase {_escape(row['phase'] or '')} "
-            f"({_escape(row['kind'] or '')})</li>"
-            for row in artifacts
-        ) + "</ul>")
-        parts.append(
-            "<dialog id=\"artifact-modal\"><div id=\"artifact-body\">"
-            "<p>Loading…</p></div>"
-            "<form method=\"dialog\"><input type=\"submit\" value=\"Close\"></form>"
-            "</dialog>"
-            "<script>"
-            "document.querySelectorAll('.artifact-open').forEach(function(b){"
-            "b.addEventListener('click',function(){"
-            "var d=document.getElementById('artifact-modal');"
-            "var body=document.getElementById('artifact-body');"
-            "body.innerHTML='<p>Loading…</p>';d.showModal();"
-            "fetch(b.dataset.url).then(function(r){return r.text();})"
-            ".then(function(t){body.innerHTML=t;})"
-            ".catch(function(e){body.innerHTML='<p>Failed to load: '+e+'</p>';});"
-            "});});"
-            "</script>"
-        )
+    entries = []
+    if form is not None:
+        entries = form.get("phases") or []
+    names = [str(e.get("phase") or "") for e in entries]
+    current = names.index(task["phase"]) if task["phase"] in names else -1
+    slot_rows: list[tuple[int, str]] = []
+    required_pairs = set()
+    order = {ART_TO_FILL: 0, ART_FRESH: 1, ART_FILLED: 2, ART_CONSUMED: 3}
+    for index, entry in enumerate(entries):
+        phase = names[index]
+        for name in [str(a) for a in (entry.get("artifacts") or [])]:
+            required_pairs.add((phase, name))
+            state, row_html = _artifact_slot_html(
+                task_id, index, current, phase, name, artifacts,
+                show_phase=True)
+            slot_rows.append((order[state], row_html))
+    for row in artifacts:
+        if (row.get("phase"), row.get("name")) not in required_pairs:
+            slot_rows.append((order[ART_FILLED],
+                f'<li>{_artifact_chip(ART_FILLED, current, current)} '
+                f'<button type="button" class="artifact-open" '
+                f'data-url="/tasks/{_escape(task_id)}/artifacts/{row["artifact_id"]}">'
+                f'{_escape(row["name"])}</button> '
+                f'<span class="art-age">phase {_escape(row.get("phase") or "")} '
+                f'({_escape(row.get("kind") or "")})</span></li>'))
+    if slot_rows:
+        slot_rows.sort(key=lambda item: item[0])
+        parts.append('<ul class="art-list">'
+                     + "".join(html for _o, html in slot_rows) + "</ul>")
     else:
         parts.append("<p>No artifacts recorded.</p>")
+    parts.append(
+        '<dialog id="artifact-modal">'
+        '<div class="modal-head"><h2>Artifact</h2>'
+        '<form method="dialog"><button class="modal-close" '
+        'aria-label="Close">&times;</button></form></div>'
+        '<div class="modal-body" id="artifact-body"><p>Loading…</p></div>'
+        '<div class="modal-foot"><form method="dialog">'
+        '<input type="submit" value="Close"></form></div></dialog>'
+        "<script>"
+        "document.querySelectorAll('.artifact-open').forEach(function(b){"
+        "b.addEventListener('click',function(){"
+        "var d=document.getElementById('artifact-modal');"
+        "var body=document.getElementById('artifact-body');"
+        "body.innerHTML='<p>Loading…</p>';d.showModal();"
+        "fetch(b.dataset.url).then(function(r){return r.text();})"
+        ".then(function(t){body.innerHTML=t;})"
+        ".catch(function(e){body.innerHTML='<p>Failed to load: '+e+'</p>';});"
+        "});});"
+        "</script>"
+    )
     worklog = engine.fetchall(
         """SELECT agent_id, entry, created_at FROM worklog WHERE task_id = %s
            ORDER BY worklog_id DESC LIMIT 20""",
@@ -1319,10 +1516,10 @@ def _ledger_html(engine: Engine, query: dict[str, list[str]]) -> str:
             f"<tr><td><code>{_escape(row['slot_type'])}{_escape(row['slot_ref'])}</code></td>"
             f'<td><a href="/tasks/{_escape(row["task_id"])}">'
             f"{_escape(row['task_id'])}</a></td>"
-            f"<td>{_escape(row.get('summary') or '')}</td>"
-            f"<td>{_escape(row.get('resolution') or '')}</td>"
+            f"<td>{_trunc(row.get('summary') or '')}</td>"
+            f"<td>{_trunc(row.get('resolution') or '')}</td>"
             f"<td>{_escape(row.get('resolved_by') or '')}</td>"
-            f"<td>{_escape(row.get('evidence') or '')}</td>"
+            f"<td>{_trunc(row.get('evidence') or '')}</td>"
             f"<td>{_escape(row.get('confidence') or '')}</td>"
             f"<td>{_escape(row.get('status') or '')}</td></tr>")
     parts.append("</table>")
@@ -1352,21 +1549,72 @@ def _control_summary_html(engine: Engine) -> str:
             + _status_pill(entry["status"])
             + f' <span class="supporting">/ {_escape(entry["phase"])}</span>'
             '<dl class="summary-dl">'
-            f"<div><dt>Purpose</dt><dd>{_escape(entry.get('purpose') or '')}</dd></div>"
-            f"<div><dt>Blocker / risk</dt><dd>{_escape(blocker_text)}</dd></div>"
-            f"<div><dt>Next action</dt><dd>{_escape(entry.get('next_action') or '')}</dd></div>"
-            f"<div><dt>Acceptance</dt><dd>{_escape(entry.get('acceptance_outcome') or '')}</dd></div>"
+            f"<div><dt>Purpose</dt><dd>{_trunc(entry.get('purpose') or '')}</dd></div>"
+            f"<div><dt>Blocker / risk</dt><dd>{_trunc(blocker_text)}</dd></div>"
+            f"<div><dt>Next action</dt><dd>{_trunc(entry.get('next_action') or '')}</dd></div>"
+            f"<div><dt>Acceptance</dt><dd>{_trunc(entry.get('acceptance_outcome') or '')}</dd></div>"
             "</dl></div>")
     return "\n".join(parts)
 
 
-def _dashboard_html(engine: Engine, query: dict[str, list[str]]) -> str:
+def _node_pause_html(engine: Engine, node_id: str | None) -> str:
+    """Node pause (v7.0.5 fix): pause everything on this node cleanly —
+    prepare for update / machine shutdown. Per-agent working / held /
+    stale; clean = paused with nobody still working."""
+    from workflow_app.pause import pause_status
+
+    if not node_id:
+        return ("<p>No node_id on this node — run "
+                "<code>workflow-app install</code> first.</p>")
+    try:
+        status = pause_status(engine, node_id)
+    except Exception as exc:  # noqa: BLE001 — pre-0024 DB: no pause yet
+        return f"<p>Node pause unavailable: {_escape(exc)}</p>"
+    counts = status["counts"]
+    if status["paused"]:
+        head = (f'<p><strong>Node paused</strong> since '
+                f'{_escape(status["paused_at"])} by '
+                f'{_escape(status["paused_by"])}. '
+                f'{counts["working"]} working · {counts["held"]} held · '
+                f'{counts["stale"]} stale'
+                + (" — <strong>clean: safe to update / shut down</strong>."
+                   if status["clean"] else
+                   " — waiting for agents to report held.")
+                + "</p>"
+                '<form method="post" action="/node/resume">'
+                '<input type="submit" value="Resume node"></form>')
+    else:
+        head = ("<p>Node is not paused. Pausing winds every agent on "
+                "this node down cleanly: finish the current step, "
+                "report held, start no new work (claim / transition / "
+                "spawn refused). The flag survives a daemon restart.</p>"
+                '<form method="post" action="/node/pause">'
+                '<input type="submit" value="Pause node"></form>')
+    if not status["agents"]:
+        return head + "<p>No agents registered on this node.</p>"
+    rows = "".join(
+        f"<tr><td>{_escape(agent['state'])}</td>"
+        f"<td>{_escape(agent['role'] or '')}</td>"
+        f"<td><code>{_escape(agent['agent_id'])}</code></td>"
+        f"<td>{_escape(agent['task_id'] or '')}</td>"
+        f"<td>{_escape(agent['last_heartbeat'] or '')}</td>"
+        f"<td>{_escape(agent['held_at'] or '')}</td></tr>"
+        for agent in status["agents"])
+    return (head + '<table class="grid"><tr><th>State</th><th>Role</th>'
+            "<th>Agent</th><th>Task</th><th>Last heartbeat</th>"
+            f"<th>Held at</th></tr>{rows}</table>")
+
+
+def _dashboard_html(engine: Engine, query: dict[str, list[str]],
+                    node_id: str | None = None) -> str:
     """The Dashboard: the old contents first, as-is, in one page —
     Tasks, then Pending gates, then Summary, then Status. Same data,
     same tables; the old /decisions, /summary and /status URLs redirect
     to the matching section here."""
     return "\n".join([
         _status_strip_html(engine),
+        '<h2 id="node-pause">Node pause</h2>',
+        _node_pause_html(engine, node_id),
         '<h2 id="tasks">Tasks</h2>',
         _task_list_html(engine, query),
         '<h2 id="gates">Pending gates</h2>',
@@ -1426,12 +1674,12 @@ def _projects_list_html(engine: Engine, node_id: str | None = None) -> str:
             location_text = "not on this node"
             guard_text = "not on this node"
         else:
-            location_text = f"<code>{_escape(repo)}</code> ({_escape(harness or '')})"
+            location_text = f"<code>{_trunc(repo)}</code> ({_escape(harness or '')})"
             guard_text = ("installed" if harness and guard_hook_installed(harness, repo)
                           else "not installed")
         rows.append(
             f"<tr><td>{_escape(pid)}</td><td>{_escape(project.get('name') or '')}</td>"
-            f"<td>{_escape(counts_text)}</td><td>{pending['n'] if pending else 0}</td>"
+            f"<td>{_trunc(counts_text)}</td><td>{pending['n'] if pending else 0}</td>"
             f"<td>{_escape(epoch_to_iso(last['last_action']) or '—') if last else '—'}</td>"
             f"<td>{location_text}</td>"
             f"<td>{_escape(project.get('workflow_version') or '—')}</td>"
@@ -2045,7 +2293,7 @@ class BoardHandler(BaseHTTPRequestHandler):
             return
         try:
             if parsed.path == "/":
-                self._send(200, _page("Dashboard", _dashboard_html(engine, query), active="dashboard"))
+                self._send(200, _page("Dashboard", _dashboard_html(engine, query, _this_node_id(self.config)), active="dashboard"))
             elif parsed.path.startswith("/tasks/") and "/artifacts/" in parsed.path:
                 task_id, _, artifact_id = parsed.path[len("/tasks/"):].partition("/artifacts/")
                 status, body = _artifact_content_html(
@@ -2123,8 +2371,23 @@ class BoardHandler(BaseHTTPRequestHandler):
             elif parsed.path.startswith("/tasks/") and parsed.path.endswith("/spawn"):
                 task_id = parsed.path.split("/")[2]
                 phase = form.get("phase", "")
-                spawn_tool(engine, "worker", task_id, phase)
+                spawn_tool(engine, "worker", task_id, phase,
+                           node_id=_this_node_id(self.config))
                 self._redirect(f"/tasks/{task_id}")
+            elif parsed.path in ("/node/pause", "/node/resume"):
+                # Node pause (human action): wind this node down cleanly
+                # or release it. Human board actions are never refused
+                # by the pause itself.
+                from workflow_app.pause import set_node_paused
+
+                node_id = _this_node_id(self.config)
+                if not node_id:
+                    raise ValueError(
+                        "no node_id on this node — run "
+                        "`workflow-app install` first")
+                set_node_paused(engine, node_id,
+                                parsed.path == "/node/pause", "human")
+                self._redirect("/#node-pause")
             elif parsed.path == "/projects/register":
                 # Register project: the board form for the CLI's init —
                 # the same cmd_init, not a reimplementation. It reads the

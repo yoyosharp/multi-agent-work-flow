@@ -348,7 +348,7 @@ def test_commands_installed_and_drift_repair_delivers(tmp_path: Path) -> None:
     project = tmp_path / "project"
     project.mkdir()
     bootstrap.install_static_resources("claude", str(project))
-    for name in ("control-plane", "worker", "grill", "helper"):
+    for name in ("control-plane", "worker", "grill", "helper", "shutdown"):
         assert (project / ".claude" / "commands" / f"{name}.md").is_file(), name
     plane_cmd = (project / ".claude" / "commands" / "control-plane.md").read_text(
         encoding="utf-8")
@@ -366,7 +366,7 @@ def test_commands_installed_and_drift_repair_delivers(tmp_path: Path) -> None:
     old = tmp_path / "old-project"
     old.mkdir()
     bootstrap.install_static_resources("claude", str(old))
-    for name in ("control-plane", "worker", "grill", "helper"):
+    for name in ("control-plane", "worker", "grill", "helper", "shutdown"):
         (old / ".claude" / "commands" / f"{name}.md").unlink()
     manifest_path = old / ".workflow" / "static-manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -375,9 +375,9 @@ def test_commands_installed_and_drift_repair_delivers(tmp_path: Path) -> None:
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n",
                              encoding="utf-8")
     result = bootstrap.drift_check("claude", str(old))
-    assert len(result["missing"]) == 4, result
+    assert len(result["missing"]) == 5, result
     bootstrap.repair_static_files("claude", str(old))
-    for name in ("control-plane", "worker", "grill", "helper"):
+    for name in ("control-plane", "worker", "grill", "helper", "shutdown"):
         assert (old / ".claude" / "commands" / f"{name}.md").is_file(), name
     result = bootstrap.drift_check("claude", str(old))
     assert not result["drifted"] and not result["missing"], result

@@ -10,7 +10,7 @@ installed manifest and the current manifest, computes the diff
 The manifest covers the standalone static files ``init`` installs into a
 project: the hook scripts, the static skill (the minimal boot
 instruction), and the declare-set command files (.claude/commands/ —
-/control-plane, /worker, /grill, /helper; Claude only, Codex has no
+/control-plane, /worker, /grill, /helper, /shutdown; Claude only, Codex has no
 project-scoped command mechanism). The merged configs (the hook settings in
 ``.claude/settings.json`` / ``.codex/hooks.json``) are not standalone files
 — the merge functions in ``bootstrap.py`` handle them, and the drift check
@@ -67,6 +67,7 @@ STATIC_FILES: tuple[tuple[str, str, str], ...] = (
     ("commands/worker.md", ".claude/commands/worker.md", "claude"),
     ("commands/grill.md", ".claude/commands/grill.md", "claude"),
     ("commands/helper.md", ".claude/commands/helper.md", "claude"),
+    ("commands/shutdown.md", ".claude/commands/shutdown.md", "claude"),
 )
 
 

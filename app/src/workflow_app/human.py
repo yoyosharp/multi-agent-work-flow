@@ -316,11 +316,12 @@ def fill_decision(
     expiry = _parse_expires_at(expires_at)
     with engine.transaction():
         row = engine.fetchone(
-            """INSERT INTO decisions (task_id, gate, verdict, decided_by, expires_at, status, created_at)
-               VALUES (%s, %s, %s, %s, %s, 'HELD', %s)
+            """INSERT INTO decisions (task_id, gate, verdict, decided_by, expires_at, status, phase, created_at)
+               VALUES (%s, %s, %s, %s, %s, 'HELD', %s, %s)
                RETURNING decision_id, task_id, gate, verdict, decided_by, status,
-                         expires_at, created_at""",
-            (task_id, gate, verdict, decided_by or "human", expiry, now_epoch()),
+                         expires_at, phase, created_at""",
+            (task_id, gate, verdict, decided_by or "human", expiry,
+             task.get("phase"), now_epoch()),
         )
         assert row is not None
         engine.execute(

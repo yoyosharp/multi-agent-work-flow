@@ -47,3 +47,10 @@ You are the control plane for this project. Boot sequence:
    previews; fetch a truncated row in full with `get_inbox(inbox_id=...)`.
    Ack what you acted on with `ack_decision(inbox_id, agent_id)` so it
    leaves the pending set.
+8. Node pause: `heartbeat` and `health_check` carry `node_paused`.
+   When this node is paused (update / machine shutdown preparation),
+   finish the current step, write handoff state, report held with
+   `heartbeat(held=true)`, and drop to the IDLE ladder cap — claim,
+   transition and spawn are refused while paused, by design. On
+   resume, re-read state before resuming orchestration. `/shutdown`
+   runs the graceful wind-down for the whole node.

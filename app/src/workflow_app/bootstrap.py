@@ -125,6 +125,7 @@ def installed_locations(harness: str, project_dir: str) -> dict[str, Path]:
             "commands/worker.md": commands / "worker.md",
             "commands/grill.md": commands / "grill.md",
             "commands/helper.md": commands / "helper.md",
+            "commands/shutdown.md": commands / "shutdown.md",
         }
     if harness == "codex":
         hooks = project / ".codex" / "hooks"
@@ -684,7 +685,8 @@ def mcp_registration_entry(harness: str) -> Any | None:
 # .agents/skills, ran boot.ps1, and fought the v7 guard). Detection is a
 # warning, never a block; removal is the migrating agent's job per the
 # normalization instruction (move to .v6-attic after import verifies).
-_V7_COMMANDS = {"control-plane.md", "worker.md", "grill.md", "helper.md"}
+_V7_COMMANDS = {"control-plane.md", "worker.md", "grill.md",
+                "helper.md", "shutdown.md"}
 
 
 def detect_pre_v7_leftovers(project_dir: str | Path) -> list[str]:

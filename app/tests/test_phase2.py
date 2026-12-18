@@ -369,6 +369,7 @@ def test_mcp_server_in_process() -> None:
                 "load_config",
                 "log_work",
                 "metrics",
+                "node_pause",
                 "prepare_delivery",
                 "ratify",
                 "record_review",

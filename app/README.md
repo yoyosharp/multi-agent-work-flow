@@ -171,6 +171,9 @@ export PATH="$PWD/.venv/bin:$PATH"   # or add it to your shell profile
 workflow-app version
 workflow-app boot       # daemon: MCP on 127.0.0.1:8792, board on 127.0.0.1:8791
 workflow-app shutdown   # stop the daemon (fire-and-forget)
+workflow-app pause      # pause everything on this node cleanly (update / machine shutdown prep)
+workflow-app pause --wait --timeout 300  # ...and block until agents report held or go stale
+workflow-app pause --resume  # release the pause; agents resume on next wake
 workflow-app logs       # daemon log tail (--follow streams it live, --lines N)
 workflow-app collect-tokens  # ingest Claude transcript token usage (daemon does this each heartbeat)
 ```
@@ -469,13 +472,14 @@ Resources (the role instructions come from the `agent_roles` table):
   task (template + the task's form at its recorded version + transition table
   + config + task state).
 
-Tools (32 at v7.0.5; 31 at v7.0.1): read tools — `list_tasks`, `get_task`, `get_notices`,
+Tools (33 at v7.0.5; 31 at v7.0.1): read tools — `list_tasks`, `get_task`, `get_notices`,
 `get_inbox`, `list_forms`, `get_form`, `health_check`, `status`, `metrics`;
 lifecycle tools — `create_task`, `update_task`, `transition`, `claim`,
 `ratify`, `closecheck`, `declare_role`, `register_agent`, `load_config`,
 `spawn`; worker tools — `submit_artifact`, `log_work`, `send_inbox`,
 `ask_qa`, `request_review`, `record_review`, `prepare_delivery`,
-`fill_decision`, `release_decision`, `ack_decision`, `resolve_slot`
+`fill_decision`, `release_decision`, `ack_decision`, `resolve_slot`,
+`node_pause` (pause/resume the node cleanly; plane-only)
 (decisiveness Qn/Dn/Fn attempts, self-resolutions, escalations), `heartbeat`,
 `liveness`. Read tools take an id cursor (`after_id`, primary) and a time
 filter (`since`); `list_tasks` also takes status / form / project filters
@@ -528,7 +532,7 @@ sudo pg_ctlcluster 16 main stop   # start with: sudo pg_ctlcluster 16 main start
   `db.py` (the engine port + Postgres implementation), `migrate.py` (versioned
   migrations; the app-level command is `update`), `daemon.py` (process
   lifecycle + MCP over HTTP), `cli.py` (install / init / update / migrate /
-  backup / import-history / restore / boot / shutdown / mcp / board / eval /
+  backup / import-history / restore / boot / shutdown / pause / mcp / board / eval /
   selftest / drift-check / version), `roles.py` (declare_role / register_agent /
   role enforcement), `tools.py` (read tools), `assembly.py` (assembled
   instruction), `mcp_server.py` (the MCP server: resources + tools),

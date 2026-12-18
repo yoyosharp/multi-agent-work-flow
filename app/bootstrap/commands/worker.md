@@ -42,3 +42,9 @@ You are a worker on task `$ARGUMENTS`. Boot sequence:
    previews; fetch a truncated row in full with `get_inbox(inbox_id=...)`.
    Ack what you acted on with `ack_decision(inbox_id, agent_id)` —
    plain messages from HELD, gate decisions only after RELEASED.
+7. Node pause: `heartbeat` carries `node_paused`. When this node is
+   paused (update / machine shutdown preparation), finish the current
+   step (`submit_artifact` / `log_work` stay open), write handoff
+   state, report held with `heartbeat(held=true)`, and drop to the
+   IDLE ladder cap — claim nothing new; claim is refused while
+   paused, by design. On resume, re-read the task state first.

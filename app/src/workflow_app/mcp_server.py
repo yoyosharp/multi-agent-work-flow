@@ -108,6 +108,9 @@ from workflow_app.health import (
     status as _status,
 )
 from workflow_app.decisiveness import resolve_slot as _resolve_slot
+from workflow_app.pause import agent_node_id as _agent_node_id
+from workflow_app.pause import pause_status as _pause_status
+from workflow_app.pause import set_node_paused as _set_node_paused
 from workflow_app.human import (
     fill_decision as _fill_decision,
 )
@@ -681,10 +684,32 @@ def build_server(config: Config | None = None) -> MCPServer:
     @tool()
     def heartbeat(
         agent_id: str | None = None,
+        held: bool | None = None,
     ) -> dict[str, Any]:
-        """Record a heartbeat (any registered agent)."""
+        """Record a heartbeat (any registered agent). The response carries node_paused: when your node is paused, finish the current step, write handoff state, report held=true, and drop to the IDLE ladder cap."""
         with _engine(cfg) as engine:
-            return _heartbeat(engine, agent_id)
+            return _heartbeat(engine, agent_id, held=held)
+
+    @tool()
+    def node_pause(
+        paused: bool | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Node pause (plane-only): paused=true winds every agent on your node down cleanly (prepare for update / machine shutdown — claim/transition/spawn are refused while paused, finishing-step writes stay open); paused=false resumes; omit paused to read the per-agent working/held/stale status. The flag is in the DB and survives a daemon restart."""
+        with _engine(cfg) as engine:
+            from workflow_app.roles import require_role
+
+            require_role(engine, agent_id, "plane")
+            node_id = _agent_node_id(engine, agent_id)
+            if not node_id:
+                raise ValueError(
+                    "node_pause needs a declared plane with a node — "
+                    "declare_role first (or use the board / "
+                    "`workflow-app pause` CLI)")
+            if paused is None:
+                return _pause_status(engine, node_id)
+            return _set_node_paused(engine, node_id, paused,
+                                    agent_id or "plane")
 
     @tool()
     def liveness(

@@ -244,6 +244,10 @@ def test_migrations_roll_forward_and_back() -> None:
         assert "0021_token_usage" in applied_migrations(engine)
         assert "0022_decisiveness" in applied_migrations(engine)
         assert "0023_app_version" in applied_migrations(engine)
+        assert "0024_node_pause" in applied_migrations(engine)
+        assert "0025_slot_phase" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0025_slot_phase")
+        rollback_migration(engine, MIGRATIONS_DIR, "0024_node_pause")
         rollback_migration(engine, MIGRATIONS_DIR, "0023_app_version")
         rollback_migration(engine, MIGRATIONS_DIR, "0022_decisiveness")
         rollback_migration(engine, MIGRATIONS_DIR, "0021_token_usage")
@@ -272,7 +276,8 @@ def test_migrations_roll_forward_and_back() -> None:
             "0011_app_version", "0012_topology", "0013_app_version",
             "0014_audit_columns", "0015_app_version", "0016_helper_binding",
             "0020_windows_guard_policy", "0021_token_usage",
-            "0022_decisiveness", "0023_app_version",
+            "0022_decisiveness", "0023_app_version", "0024_node_pause",
+            "0025_slot_phase",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)

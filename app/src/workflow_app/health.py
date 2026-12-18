@@ -65,9 +65,16 @@ def health_check(engine: Engine) -> dict[str, Any]:
     held_inbox = engine.fetchone(
         "SELECT COUNT(*) AS n FROM inbox WHERE status = 'HELD'"
     )
+    # Node pause rides the poll agents already make: a plane checking
+    # health learns its node is paused (heartbeat carries it too).
+    paused_nodes = [
+        row["node_id"] for row in engine.fetchall(
+            "SELECT node_id FROM nodes WHERE paused ORDER BY node_id")
+    ]
     return {
         "app": "ok",
         "db": "ok",
+        "paused_nodes": paused_nodes,
         "last_sync": epoch_to_iso(last["at"]) if last and last.get("at") is not None else None,
         "queue_depth": {
             "pending_notices": pending["n"],

@@ -68,6 +68,7 @@ from workflow_app.db import Engine, now_epoch, parse_json, parse_json_fields, us
 from workflow_app.stale import require_not_parked, touch_task
 from workflow_app.evidence import verify_close_evidence
 from workflow_app.human import defer_covered
+from workflow_app.pause import require_agent_not_paused, require_not_paused
 from workflow_app.roles import ROLES, RoleError, require_role
 
 # Row-kind artifacts (form artifacts[] kind "row") and the table that holds
@@ -438,6 +439,7 @@ def spawn(
     task_id: str,
     phase: str,
     agent_id: str | None = None,
+    node_id: str | None = None,
 ) -> dict[str, Any]:
     """Spawn a worker for a task phase (plane-only).
 
@@ -450,6 +452,13 @@ def spawn(
     """
     use_actor(agent_id or "plane")
     require_role(engine, agent_id, "plane")
+    # Node pause: no new work starts on a paused node. The board/CLI
+    # callers pass node_id (they have no agent row); the plane's own
+    # node comes from its registration.
+    if node_id is not None:
+        require_not_paused(engine, node_id, "spawn")
+    else:
+        require_agent_not_paused(engine, agent_id, "spawn")
     if role not in ROLES:
         raise RoleError(f"unknown role: {role!r} (expected one of {', '.join(ROLES)})")
     task = _task_or_raise(engine, task_id)
@@ -488,8 +497,8 @@ def spawn(
     # the plane's node, so only that node's adapter consumes it. An
     # unregistered caller (the board) has no node — the notice carries
     # none, and the adapter falls back to "projects whose repo it has".
-    target_node_id = None
-    if agent_id is not None:
+    target_node_id = node_id
+    if target_node_id is None and agent_id is not None:
         plane_row = engine.fetchone(
             "SELECT node_id FROM agents WHERE agent_id = %s", (agent_id,)
         )
@@ -1016,6 +1025,9 @@ def transition(
     """
     use_actor(agent_id or "plane")
     require_role(engine, agent_id, "plane")
+    # Node pause: no phase moves on a paused node (finishing-step
+    # writes stay open; the move itself is new work).
+    require_agent_not_paused(engine, agent_id, "transition")
     task = _task_or_raise(engine, task_id)
     _check_plane_scope(engine, agent_id, task)
     require_not_parked(task)
