@@ -1,7 +1,13 @@
 ﻿# domain-guard-codex.ps1 - PreToolUse hook for the v7 workflow app (Codex, Windows).
 #
-# Contract: stdin is the hook JSON. Output is a JSON decision and the process
-# ALWAYS exits 0 (a non-zero hook exit is treated as a hook error by Codex).
+# Contract: stdin is the hook JSON. Output follows the Codex PreToolUse
+# schema (verified live, Codex 0.178.0): allow =
+# {"hookSpecificOutput":{"hookEventName":"PreToolUse",
+# "permissionDecision":"allow"}}; deny = same shape with
+# "permissionDecision":"deny" + "permissionDecisionReason". The process
+# ALWAYS exits 0. (Top-level "decision" only accepts "approve"/"block";
+# "allow"/"deny" there is invalid - the hook fails, tools still run, and
+# the guard does not enforce: fail-open.)
 # The guard decision itself is made by `workflow-app guard-check`; an
 # unavailable app denies fail-closed.
 param()
@@ -18,10 +24,14 @@ function Get-PropertyValue {
 function Write-Decision {
   param([string]$Decision, [string]$Reason = '')
   if ($Decision -eq 'allow') {
-    [Console]::Out.WriteLine('{"decision":"allow"}')
+    [Console]::Out.WriteLine('{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}')
   } else {
-    $body = [ordered]@{ decision = 'deny'; reason = $Reason }
-    [Console]::Out.WriteLine(($body | ConvertTo-Json -Compress))
+    $body = [ordered]@{ hookSpecificOutput = [ordered]@{
+      hookEventName = 'PreToolUse'
+      permissionDecision = 'deny'
+      permissionDecisionReason = $Reason
+    } }
+    [Console]::Out.WriteLine(($body | ConvertTo-Json -Compress -Depth 3))
   }
   exit 0
 }

@@ -39,7 +39,8 @@ def heartbeat_loop(
     (1) MCP version check, (2) wake checks for Codex-like agents (not
     built — an explicit no-op, kept as the slot the path lands in),
     (3) consume this node's pending spawn notices, (4) ON_STALE
-    marking (design §5.8). All future periodic work goes into this same
+    marking (design §5.8), (5) token-usage collection (byte-capped
+    drain, so a backlog first-ingest cannot block spawns). All future periodic work goes into this same
     loop. Runs until stop_event is set; a DB outage does not kill the
     loop."""
     from workflow_app.adapters import consume_spawn_notices
@@ -93,6 +94,24 @@ def heartbeat_loop(
                 use_actor("system")
                 for task_id in mark_stale_tasks(engine):
                     log.info("task parked ON_STALE: %s", task_id)
+                # (5) Token-usage collection from harness transcripts.
+                if node_id:
+                    try:
+                        from workflow_app.tokens import (
+                            HEARTBEAT_BYTE_CAP, collect_tokens)
+                        collected = collect_tokens(
+                            engine, node_id, byte_cap=HEARTBEAT_BYTE_CAP)
+                        if collected["files_ingested"] or collected["errors"]:
+                            log.info(
+                                "token collection: ingested %s file(s), "
+                                "%s row(s), deferred %s, errors %s",
+                                collected["files_ingested"],
+                                collected["rows_upserted"],
+                                collected["files_deferred"],
+                                collected["errors"] or "none",
+                            )
+                    except Exception:  # noqa: BLE001 — never kill the loop
+                        log.exception("token collection failed (loop continues)")
             finally:
                 engine.close()
         except Exception:  # noqa: BLE001 — the loop must not die on a DB outage

@@ -26,7 +26,7 @@ MIGRATIONS_DIR = APP_DIR / "migrations"
 SEEDS_DIR = APP_DIR / "seeds"
 REAL_FIXTURE_DIR = APP_DIR / "tests" / "fixtures" / "history-real"
 SCRATCH_DB = "workflow_rebuild_test"
-APP_VERSION = "7.0.4"
+APP_VERSION = "7.0.5"
 
 
 def _scratch_dsn() -> str:

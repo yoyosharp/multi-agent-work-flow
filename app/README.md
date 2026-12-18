@@ -1,4 +1,4 @@
-# v7 workflow application — v7.0.4
+# v7 workflow application — v7.0.5
 
 ## 1. Overview
 
@@ -6,7 +6,7 @@ Application-driven orchestration. The plane stays the orchestrator; this app
 holds the state, the tools, and the DB, and provides deterministic tools via
 MCP/CLI that the plane calls. The plane decides; the tool executes and reports.
 
-- Version: **v7.0.4**
+- Version: **v7.0.5**
 - Design: `~/workspace/v7-design.md` (and the live record
   `~/workspace/workflow-app-adaptation-draft.md`)
 - Build plan: `~/workspace/v7-build-plan.md` (10 phases, 0–9)
@@ -172,6 +172,7 @@ workflow-app version
 workflow-app boot       # daemon: MCP on 127.0.0.1:8792, board on 127.0.0.1:8791
 workflow-app shutdown   # stop the daemon (fire-and-forget)
 workflow-app logs       # daemon log tail (--follow streams it live, --lines N)
+workflow-app collect-tokens  # ingest Claude transcript token usage (daemon does this each heartbeat)
 ```
 
 Board: http://127.0.0.1:8791 — task list, task detail, pending gates,
@@ -293,7 +294,7 @@ registration (see §4).
 
 If the project's applied workflow version is post-v7, `migrate` replaces
 the static files in the project dir, using the static manifest (see
-§5.5). That is the whole migration: role instructions, the assembled
+§5.6). That is the whole migration: role instructions, the assembled
 instruction, tools, task state, and config live in the DB and are served
 by the MCP server, so they update automatically when the app updates.
 The DB schema update is done once by the app's `update` command, not
@@ -379,7 +380,30 @@ committed, so a re-import needs no restore — a restore is only needed
 when an import "completes" with a bad result and its receipt is
 committed.
 
-### 5.5 The static manifest
+### 5.5 Remove the pre-v7 leftovers
+
+The import landing is not the end of migration. The repo still carries
+the v6 surface, and an agent that finds it can boot through the legacy
+path and fight the v7 guard. After the import verifies and before the
+first v7 boot, move the leftovers to `.v6-attic/` (recoverable;
+permanent deletion is the human's call):
+
+- `.claude/skills/` v6 workflow skills; `.claude/commands/` extras
+  beyond the v7 declare set; `.claude/plane.lock`,
+  `.history/plane.lock`; `.claude/` settings `.bak` files
+- `docs/workflow/**`; `.history/_bin/{linux,mac,windows}/`
+- `.workflow/` when it is a nested v6 template clone (own `.git`)
+- `.agents/skills/` v6 set (Codex) — remove or rewrite to v7
+- watcher crontab / Task Scheduler poll entries
+
+Flag for human edit: v6 pointers in `CLAUDE.md` / `AGENTS.md`. Keep
+`.history/` task dirs, `.worktree/`, `0.scratch/`, project code, and
+the v7 static files. `init` and `migrate` print a warning naming the
+markers they detect; a clean migration ends with no warning. The full
+instruction for the migrating agent is in the normalization
+instruction `migrate` serves into the project.
+
+### 5.6 The static manifest
 
 The app ships `static-manifest.json`: the app version plus the static
 files (paths + sha256). The project records which version's static files
@@ -408,7 +432,7 @@ diff.
   gitignored for that reason.
 - Do **not** hand-edit the shipped static files in a project dir and
   expect the edits to stick — `drift-check --repair` restores them from
-  the manifest (see §5.5).
+  the manifest (see §5.6).
 
 ## 7. `update` — the app-level operation
 
@@ -445,13 +469,14 @@ Resources (the role instructions come from the `agent_roles` table):
   task (template + the task's form at its recorded version + transition table
   + config + task state).
 
-Tools (31 at v7.0.1): read tools — `list_tasks`, `get_task`, `get_notices`,
+Tools (32 at v7.0.5; 31 at v7.0.1): read tools — `list_tasks`, `get_task`, `get_notices`,
 `get_inbox`, `list_forms`, `get_form`, `health_check`, `status`, `metrics`;
 lifecycle tools — `create_task`, `update_task`, `transition`, `claim`,
 `ratify`, `closecheck`, `declare_role`, `register_agent`, `load_config`,
 `spawn`; worker tools — `submit_artifact`, `log_work`, `send_inbox`,
 `ask_qa`, `request_review`, `record_review`, `prepare_delivery`,
-`fill_decision`, `release_decision`, `ack_decision`, `heartbeat`,
+`fill_decision`, `release_decision`, `ack_decision`, `resolve_slot`
+(decisiveness Qn/Dn/Fn attempts, self-resolutions, escalations), `heartbeat`,
 `liveness`. Read tools take an id cursor (`after_id`, primary) and a time
 filter (`since`); `list_tasks` also takes status / form / project filters
 and a limit (default 50, max 200). `get_inbox` defaults to pending
@@ -519,7 +544,7 @@ sudo pg_ctlcluster 16 main stop   # start with: sudo pg_ctlcluster 16 main start
 - `bootstrap/` — the shipped static resources (hook scripts, boot
   instruction, normalization instruction). Installed project-scoped only.
 - `static-manifest.json` — the shipped manifest for the static resources:
-  app version + the static files with paths + sha256 (see §5.5).
+  app version + the static files with paths + sha256 (see §5.6).
 - `tests/` — the test suite (selftest + eval grow here). Phase 8.
 
 ## 11. What is NOT here

@@ -3,11 +3,14 @@
 #
 # Contract: Codex runs this before every matched tool call (wired in
 # the project's .codex/hooks.json by the board settings install). Input: hook JSON on stdin
-# (tool_name, tool_input.file_path / tool_input.command, cwd). Output: a
-# JSON decision on stdout — {"decision": "allow"} or {"decision": "deny",
-# "reason": "..."} — and ALWAYS exit 0 (a non-zero exit is treated by
-# Codex as a hook error and the call proceeds, so a deny must be JSON +
-# exit 0).
+# (tool_name, tool_input.file_path / tool_input.command, cwd). Output
+# follows the Codex PreToolUse schema (verified live, Codex 0.178.0):
+# allow = {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+# "permissionDecision": "allow"}}; deny = same shape with
+# "permissionDecision": "deny" + "permissionDecisionReason". Always
+# exit 0. (Top-level "decision" only accepts "approve"/"block";
+# "allow"/"deny" there is invalid — the hook fails, tools still run,
+# and the guard does not enforce: fail-open.)
 #
 # Like the Claude hook, this script enforces nothing itself: it asks the
 # app (`workflow-app guard-check`). If the app is down, guard-check denies
@@ -23,7 +26,7 @@
 set -u
 
 INPUT=$(cat)
-deny_json() { printf '{"decision": "deny", "reason": %s}\n' "$(printf '%s' "$1" | python3 -c 'import sys, json; print(json.dumps(sys.stdin.read()))' 2>/dev/null || printf '""')"; exit 0; }
+deny_json() { printf '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": %s}}\n' "$(printf '%s' "$1" | python3 -c 'import sys, json; print(json.dumps(sys.stdin.read()))' 2>/dev/null || printf '"denied"')"; exit 0; }
 command -v python3 >/dev/null 2>&1 || deny_json "domain-guard: python3 is required"
 APP_COMMAND="{{APP_COMMAND}}"
 if [ ! -x "$APP_COMMAND" ]; then
@@ -102,7 +105,7 @@ OUT=$("$APP_COMMAND" guard-check "${ARGS[@]}" \
   --tool "$TOOL" --path "$FPATH" --command "$CMD" --cwd "$CWD" --project-root "$ROOT" 2>/dev/null)
 RC=$?
 if [ "$RC" -eq 0 ]; then
-  printf '{"decision": "allow"}\n'
+  printf '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}}\n'
   exit 0
 fi
 REASON=$(printf '%s' "$OUT" | python3 -c 'import sys, json; d = json.load(sys.stdin); print(d.get("reason", "denied"))' 2>/dev/null || printf 'denied')

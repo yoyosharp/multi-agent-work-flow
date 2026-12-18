@@ -23,6 +23,7 @@ closed) instead of showing stale data (Layer 3 Q8).
 
 from __future__ import annotations
 
+import contextvars
 import html
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,7 +37,6 @@ from workflow_app.db import Engine, connect, epoch_to_iso, now_epoch, parse_json
 from workflow_app.stale import park_task, resume_task, touch_task
 from workflow_app.human import fill_decision, pending_gates, release_decision
 from workflow_app.plane import spawn as spawn_tool
-from workflow_app.summary import compose_summary, render_summary_html
 
 # The board's page size (the list loads all, shows paginated).
 DEFAULT_PER_PAGE = 20
@@ -44,6 +44,13 @@ MAX_PER_PAGE = 100
 
 # Terminal statuses (a migration warning only concerns incomplete tasks).
 TERMINAL_STATUSES = ("DONE", "DELIVERED", "CANCEL")
+
+
+# Board theme (v7.0.5 Stitch dark palette): ?theme=dark|light sets a
+# cookie; the handler stores the choice here for _page. No external
+# assets — the dark palette is board CSS with the Stitch tokens.
+_THEME: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "board_theme", default="light")
 
 
 def _escape(value: Any) -> str:
@@ -61,8 +68,10 @@ def _page(title: str, body: str, active: str = "") -> bytes:
     def _nav(key: str, href: str, label: str) -> str:
         cls = ' class="active"' if key == active else ""
         return f'<a href="{href}"{cls}>{label}</a>'
+    theme = _THEME.get()
+    toggle = "light" if theme == "dark" else "dark"
     return f"""<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="{theme}">
 <head><meta charset="utf-8"><title>{_escape(title)} — workflow board</title>
 <style>
 body {{ font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; background: #F6F8FB; color: #1E293B; margin: 0; font-size: 14px; line-height: 1.45; }}
@@ -148,11 +157,82 @@ dialog::backdrop {{ background: rgba(15,23,42,0.35); }}
 dialog h2 {{ margin-top: 0; }}
 .artifact-open {{ background: none; border: none; color: #3B82F6; cursor: pointer; font: inherit; padding: 0; text-decoration: underline; }}
 .missing {{ color: #B91C1C; }}
+.kpi-strip {{ display: flex; flex-wrap: wrap; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; margin: 12px 0; }}
+.kpi {{ flex: 1 1 140px; padding: 14px 16px; border-right: 1px solid #E2E8F0; }}
+.kpi:last-child {{ border-right: none; }}
+.kpi-label {{ font-size: 12px; color: #64748B; font-weight: 600; }}
+.kpi-value {{ font-size: 24px; font-weight: 600; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }}
+.kpi-sub {{ font-size: 12px; color: #94A3B8; }}
+.summary-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin: 12px 0; }}
+.summary-panel {{ background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 16px 20px; }}
+.summary-panel h3 {{ margin: 0 0 12px; font-size: 16px; font-weight: 600; }}
+.bar-row {{ display: flex; align-items: center; gap: 10px; font-size: 13px; margin: 6px 0; }}
+.bar-label {{ width: 110px; color: #475569; }}
+.bar-track {{ flex: 1; height: 10px; background: #F1F5F9; border-radius: 5px; overflow: hidden; display: flex; }}
+.bar-fill {{ height: 100%; background: #3B82F6; }}
+.bar-fill-alt {{ height: 100%; background: #6366F1; }}
+.bar-fill-done {{ height: 100%; background: #16A34A; }}
+.bar-value {{ width: 90px; text-align: right; font-variant-numeric: tabular-nums; color: #475569; }}
+.segmented {{ display: inline-flex; border: 1px solid #E2E8F0; border-radius: 8px; overflow: hidden; background: #FFFFFF; }}
+.segmented a {{ padding: 5px 12px; font-size: 13px; color: #64748B; text-decoration: none; }}
+.segmented a.seg-on {{ background: #3B82F6; color: #FFFFFF; font-weight: 600; }}
+.progress-track {{ width: 140px; height: 8px; background: #F1F5F9; border-radius: 4px; overflow: hidden; display: inline-block; vertical-align: middle; }}
+.health-ok {{ color: #166534; font-weight: 600; }}
+.health-warn {{ color: #92400E; font-weight: 600; }}
+.status-strip {{ display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 10px 16px; margin: 0 0 16px; font-size: 13px; }}
+.status-strip .strip-item {{ display: inline-flex; align-items: center; gap: 6px; color: #475569; }}
+.status-strip .strip-value {{ font-weight: 600; color: #1E293B; font-variant-numeric: tabular-nums; }}
+.status-strip .strip-warn {{ color: #92400E; font-weight: 600; }}
+.dot {{ display: inline-block; width: 7px; height: 7px; border-radius: 999px; background: currentColor; margin-right: 6px; vertical-align: 1px; }}
+.dot-online {{ background: #16A34A; }}
+.dot-offline {{ background: #CBD5E1; }}
+.pill .dot {{ margin-right: 5px; }}
+dl.summary-dl {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px 20px; margin: 8px 0 0; }}
+dl.summary-dl dt {{ font-size: 12px; font-weight: 600; color: #64748B; }}
+dl.summary-dl dd {{ margin: 2px 0 0; font-size: 13px; }}
+.summary-entry {{ background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; padding: 12px 16px; margin: 0 0 10px; }}
+.theme-toggle {{ display: block; margin-top: 16px; font-size: 13px; color: #64748B; }}
+.ledger-filter {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0 0 10px; font-size: 13px; }}
+html[data-theme="dark"] body {{ background: #0B0F17; color: #F8FAFC; }}
+html[data-theme="dark"] .sidebar {{ background: #111827; border-right-color: #1E293B; }}
+html[data-theme="dark"] .sidebar a {{ color: #F8FAFC; }}
+html[data-theme="dark"] .sidebar a.active {{ color: #60A5FA; border-left-color: #60A5FA; }}
+html[data-theme="dark"] a {{ color: #60A5FA; }}
+html[data-theme="dark"] th, html[data-theme="dark"] td {{ border-color: #1E293B; }}
+html[data-theme="dark"] table.grid, html[data-theme="dark"] .toolbar,
+html[data-theme="dark"] .panel, html[data-theme="dark"] .summary-panel,
+html[data-theme="dark"] .kpi-strip, html[data-theme="dark"] .status-strip,
+html[data-theme="dark"] .summary-entry, html[data-theme="dark"] .segmented,
+html[data-theme="dark"] .chip, html[data-theme="dark"] .phase-card,
+html[data-theme="dark"] .mini-phase {{ background: #111827; border-color: #1E293B; color: #F8FAFC; }}
+html[data-theme="dark"] table.grid th {{ background: #1E293B; color: #94A3B8; }}
+html[data-theme="dark"] table.grid tr:hover td {{ background: #1E293B; }}
+html[data-theme="dark"] .phase-detail-row td {{ background: #1E293B; }}
+html[data-theme="dark"] select, html[data-theme="dark"] input[type="text"] {{ background: #111827; border-color: #334155; color: #F8FAFC; }}
+html[data-theme="dark"] pre {{ background: #111827; border-color: #1E293B; }}
+html[data-theme="dark"] dialog.phase-modal, html[data-theme="dark"] dialog#artifact-modal {{ background: #111827; border-color: #334155; color: #F8FAFC; }}
+html[data-theme="dark"] .supporting, html[data-theme="dark"] .kpi-label,
+html[data-theme="dark"] .bar-label, html[data-theme="dark"] .bar-value,
+html[data-theme="dark"] .footer-counts, html[data-theme="dark"] .toolbar .toolbar-label,
+html[data-theme="dark"] dl.summary-dl dt {{ color: #94A3B8; }}
+html[data-theme="dark"] .status-strip .strip-item {{ color: #94A3B8; }}
+html[data-theme="dark"] .status-strip .strip-value,
+html[data-theme="dark"] .footer-counts strong {{ color: #F8FAFC; }}
+html[data-theme="dark"] .bar-track, html[data-theme="dark"] .progress-track {{ background: #1E293B; }}
+html[data-theme="dark"] .chip-on {{ background: #2563EB; border-color: #2563EB; color: #FFFFFF; }}
+html[data-theme="dark"] .pill-planned {{ color: #94A3B8; border-color: #334155; background: #1E293B; }}
+html[data-theme="dark"] .pill-in-progress {{ color: #DBEAFE; border-color: #1E3A8A; background: #1E3A8A; }}
+html[data-theme="dark"] .pill-in-review {{ color: #FDE68A; border-color: #78350F; background: #78350F; }}
+html[data-theme="dark"] .pill-done {{ color: #BBF7D0; border-color: #14532D; background: #14532D; }}
+html[data-theme="dark"] .pill-cancel {{ color: #FECACA; border-color: #7F1D1D; background: #7F1D1D; }}
+html[data-theme="dark"] .pill-on-stale {{ color: #FDE68A; border-color: #78350F; background: #451A03; }}
+html[data-theme="dark"] .warning {{ background: #451A03; border-color: #78350F; color: #FDE68A; }}
 </style></head>
 <body>
 <div class="layout">
 <nav class="sidebar">{_nav("dashboard", "/", "Dashboard")}{_nav("projects", "/projects", "Projects")}
-{_nav("setting", "/settings", "Setting")}</nav>
+{_nav("setting", "/settings", "Setting")}
+<a class="theme-toggle" href="?theme={toggle}">{'Light theme' if theme == 'dark' else 'Dark theme'}</a></nav>
 <main>
 <h1>{_escape(title)}</h1>
 {body}
@@ -227,7 +307,8 @@ def _status_pill(status: Any) -> str:
     """A workflow status as a colored pill (color is functional: it maps
     to the workflow's own states, same everywhere on the board)."""
     label = str(status or "")
-    return f'<span class="pill pill-{label.lower().replace("_", "-")}">{_escape(label)}</span>'
+    return (f'<span class="pill pill-{label.lower().replace("_", "-")}">'
+            f'<span class="dot"></span>{_escape(label)}</span>')
 
 
 def _filter_url(statuses: list[str], form_id: str | None,
@@ -907,6 +988,28 @@ def _submit_slots(engine: Engine, task_id: str, form: dict[str, str]) -> None:
                 fill_decision(engine, task_id, row["gate"], value,
                               decided_by="human", release=True)
         touch_task(engine, task_id, "human")
+        # Human fill is never refused (decisiveness): record it in the
+        # ledger as a human resolution. Pre-0022 DBs have no ledger.
+        try:
+            from workflow_app.decisiveness import record_resolution
+
+            for key, value in form.items():
+                if not value.strip():
+                    continue
+                if key.startswith("qa_"):
+                    record_resolution(engine, task_id, "Q", key[3:],
+                                      "human slot fill", value.strip(),
+                                      "human", None, None, "adopted")
+                elif key.startswith("dn_"):
+                    record_resolution(engine, task_id, "D", key[3:],
+                                      "human slot fill", value.strip(),
+                                      "human", None, None, "adopted")
+                elif key.startswith("fn_"):
+                    record_resolution(engine, task_id, "F", key[3:],
+                                      "human slot fill", value.strip(),
+                                      "human", None, None, "adopted")
+        except Exception:  # noqa: BLE001 — ledger is a record, not a gate
+            pass
         record_audit(engine, "task", task_id, "slots:submit", "human")
 
 
@@ -1132,19 +1235,149 @@ def _pending_gates_html(engine: Engine) -> str:
     return "\n".join(parts)
 
 
+def _status_strip_html(engine: Engine) -> str:
+    """Top status strip (Stitch baseline): the five-second check —
+    plane online, living workers, pending gates, needs review."""
+    workers = len(_living_workers(engine))
+    row = engine.fetchone(
+        "SELECT config_value FROM config WHERE scope = 'global' "
+        "AND config_key = 'ladder.stale_after'")
+    try:
+        stale_after = int(row["config_value"]) if row is not None else 30
+    except (TypeError, ValueError):
+        stale_after = 30
+    plane = engine.fetchone(
+        """SELECT COUNT(*) AS n FROM agents WHERE role = 'plane'
+           AND last_heartbeat IS NOT NULL AND last_heartbeat > %s""",
+        (now_epoch() - stale_after * 60,))
+    plane_online = bool(plane and plane["n"])
+    gates = engine.fetchone(
+        "SELECT COUNT(*) AS n FROM decisions WHERE status = 'HELD'")
+    review = engine.fetchone(
+        "SELECT COUNT(*) AS n FROM tasks WHERE status = 'IN_REVIEW'")
+    gate_n = gates["n"] if gates else 0
+    review_n = review["n"] if review else 0
+    return (
+        '<div class="status-strip">'
+        f'<span class="strip-item"><span class="dot '
+        f'{"dot-online" if plane_online else "dot-offline"}"></span>'
+        f'Plane {"online" if plane_online else "offline"}</span>'
+        f'<span class="strip-item">Living workers: '
+        f'<span class="strip-value">{workers}</span></span>'
+        f'<span class="strip-item">Pending gates: '
+        f'<span class="strip-value{" strip-warn" if gate_n else ""}">'
+        f'{gate_n}</span></span>'
+        f'<span class="strip-item">Needs review: '
+        f'<span class="strip-value{" strip-warn" if review_n else ""}">'
+        f'{review_n}</span></span>'
+        "</div>"
+    )
+
+
+def _ledger_html(engine: Engine, query: dict[str, list[str]]) -> str:
+    """Decisiveness ledger (v7.0.5): self-resolved + escalated slots,
+    filterable by task and resolver. Review by exception."""
+    from workflow_app.decisiveness import ledger_rows
+
+    task_filter = (query.get("ledger_task") or [""])[0] or None
+    resolver_filter = (query.get("ledger_resolver") or [""])[0] or None
+    try:
+        rows = ledger_rows(engine, task_filter, resolver_filter, limit=50)
+    except Exception:  # noqa: BLE001 — pre-0022 DB: no ledger yet
+        rows = []
+    counts = {"adopted": 0, "escalated": 0, "overridden": 0}
+    for row in rows:
+        if row.get("status") in counts:
+            counts[row["status"]] += 1
+    parts = [
+        '<p class="supporting">Slots agents resolved without prompting '
+        "the human, and escalations with the record that justified "
+        f"asking. Adopted {counts['adopted']} · escalated "
+        f"{counts['escalated']} · overridden {counts['overridden']} "
+        "(shown rows).</p>",
+        '<form class="ledger-filter" method="get" action="/">'
+        f'<label>Task <input type="text" name="ledger_task" '
+        f'value="{_escape(task_filter or "")}"></label>'
+        '<label>Resolver <select name="ledger_resolver">'
+        + "".join(
+            f'<option value="{name}"'
+            f'{" selected" if resolver_filter == name else ""}>'
+            f'{name or "all"}</option>'
+            for name in ("", "worker", "plane", "human"))
+        + '</select></label><input type="submit" value="Filter ledger">'
+        "</form>",
+    ]
+    if not rows:
+        parts.append("<p>No slot resolutions recorded yet.</p>")
+        return "\n".join(parts)
+    parts.append(
+        '<table class="grid"><tr><th>Slot</th><th>Task</th><th>Summary</th>'
+        "<th>Resolution</th><th>Resolved by</th><th>Evidence</th>"
+        "<th>Confidence</th><th>Status</th></tr>")
+    for row in rows:
+        parts.append(
+            f"<tr><td><code>{_escape(row['slot_type'])}{_escape(row['slot_ref'])}</code></td>"
+            f'<td><a href="/tasks/{_escape(row["task_id"])}">'
+            f"{_escape(row['task_id'])}</a></td>"
+            f"<td>{_escape(row.get('summary') or '')}</td>"
+            f"<td>{_escape(row.get('resolution') or '')}</td>"
+            f"<td>{_escape(row.get('resolved_by') or '')}</td>"
+            f"<td>{_escape(row.get('evidence') or '')}</td>"
+            f"<td>{_escape(row.get('confidence') or '')}</td>"
+            f"<td>{_escape(row.get('status') or '')}</td></tr>")
+    parts.append("</table>")
+    return "\n".join(parts)
+
+
+def _control_summary_html(engine: Engine) -> str:
+    """Control-plane summary as structured definition lists (Stitch
+    baseline; compose_summary data, the app does not judge)."""
+    from workflow_app.summary import compose_summary
+
+    entries = [e for e in compose_summary(engine)
+               if e["status"] not in ("DELIVERED", "CANCEL")][:10]
+    if not entries:
+        return "<p>No open tasks.</p>"
+    parts = ['<p class="supporting">The app composes this from the DB; '
+             "it does not judge. Judge from the summary; if you cannot, "
+             "tell the plane to do it.</p>"]
+    for entry in entries:
+        blocker = entry.get("blocker")
+        blocker_text = (f"{blocker['text']} ({blocker['ref']})"
+                        if blocker else "none recorded")
+        parts.append(
+            '<div class="summary-entry">'
+            f'<a href="{_escape(entry["report_link"])}">'
+            f"<code>{_escape(entry['task_id'])}</code></a> "
+            + _status_pill(entry["status"])
+            + f' <span class="supporting">/ {_escape(entry["phase"])}</span>'
+            '<dl class="summary-dl">'
+            f"<div><dt>Purpose</dt><dd>{_escape(entry.get('purpose') or '')}</dd></div>"
+            f"<div><dt>Blocker / risk</dt><dd>{_escape(blocker_text)}</dd></div>"
+            f"<div><dt>Next action</dt><dd>{_escape(entry.get('next_action') or '')}</dd></div>"
+            f"<div><dt>Acceptance</dt><dd>{_escape(entry.get('acceptance_outcome') or '')}</dd></div>"
+            "</dl></div>")
+    return "\n".join(parts)
+
+
 def _dashboard_html(engine: Engine, query: dict[str, list[str]]) -> str:
     """The Dashboard: the old contents first, as-is, in one page —
     Tasks, then Pending gates, then Summary, then Status. Same data,
     same tables; the old /decisions, /summary and /status URLs redirect
     to the matching section here."""
     return "\n".join([
+        _status_strip_html(engine),
         '<h2 id="tasks">Tasks</h2>',
         _task_list_html(engine, query),
         '<h2 id="gates">Pending gates</h2>',
         _pending_gates_html(engine),
         '<div id="summary">',
-        render_summary_html(compose_summary(engine)),
+        _summary_html(engine, query),
         "</div>",
+        '<h2 id="ledger">Decisiveness ledger</h2>',
+        _ledger_html(engine, query),
+        '<h2 id="control-summary">Control-plane summary</h2>',
+        _control_summary_html(engine),
         '<h2 id="status">Status</h2>',
         _status_html(engine),
     ])
@@ -1206,7 +1439,7 @@ def _projects_list_html(engine: Engine, node_id: str | None = None) -> str:
         )
     return (
         "<h2>Registered projects</h2>"
-        "<table><tr><th>Project</th><th>Name</th><th>Tasks by status</th>"
+        '<table class="grid"><tr><th>Project</th><th>Name</th><th>Tasks by status</th>'
         "<th>Pending gates</th><th>Last task activity</th>"
         "<th>Repo on this node</th><th>Workflow version</th>"
         "<th>Guard/hook</th></tr>" + "".join(rows) + "</table>"
@@ -1505,6 +1738,228 @@ def _setting_html(engine: Engine, config: Config, tab: str = "general") -> str:
     return tabs + _general_info_html(engine, config)
 
 
+SUMMARY_RANGES = (("all", None), ("7", 7), ("14", 14), ("30", 30))
+
+
+def _summary_range(query: dict[str, list[str]]) -> tuple[str, int | None]:
+    raw = (query.get("range") or ["all"])[0]
+    for label, days in SUMMARY_RANGES:
+        if raw == label:
+            return label, days
+    return "all", None
+
+
+def _fmt_tokens(value: int) -> str:
+    if value >= 1_000_000:
+        return f"{value / 1_000_000:.1f}M"
+    if value >= 1_000:
+        return f"{value / 1_000:.1f}k"
+    return str(value)
+
+
+def _token_rows(engine: Engine, since_epoch: int | None) -> list[dict[str, Any]]:
+    """Per-day token aggregates; empty when token_usage is not migrated yet."""
+    exists = engine.fetchone(
+        "SELECT 1 AS ok FROM information_schema.tables "
+        "WHERE table_name = 'token_usage'")
+    if exists is None:
+        return []
+    where = "WHERE day_epoch >= %s" if since_epoch is not None else ""
+    params = [since_epoch] if since_epoch is not None else []
+    return engine.fetchall(
+        f"""SELECT day_epoch, SUM(calls) AS calls, SUM(fresh) AS fresh,
+                   SUM(cache_read) AS cache_read,
+                   SUM(cache_creation) AS cache_creation,
+                   SUM(output_tokens) AS output_tokens
+            FROM token_usage {where}
+            GROUP BY day_epoch ORDER BY day_epoch""", params)
+
+
+def _summary_data(engine: Engine, days: int | None) -> dict[str, Any]:
+    now = now_epoch()
+    since = now - days * 86400 if days else None
+    task_where = "WHERE created_at >= %s" if since else ""
+    task_params = [since] if since else []
+    by_status = {row["status"]: row["n"] for row in engine.fetchall(
+        f"SELECT status, COUNT(*) AS n FROM tasks {task_where} GROUP BY status",
+        task_params)}
+    total = sum(by_status.values())
+    delivered = by_status.get("DELIVERED", 0)
+    gates = engine.fetchone(
+        """SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM decisions
+           WHERE status = 'HELD'""")
+    workers = len(_living_workers(engine))
+    today = now - (now % 86400)
+    token_days = _token_rows(engine, since)
+    fresh_today = sum(int(r["fresh"] or 0) for r in _token_rows(engine, today))
+    # Weekly trend: last 6 weeks (or range weeks), created vs delivered.
+    weeks = max(1, min(6, (days + 6) // 7)) if days else 6
+    trend = []
+    for back in range(weeks - 1, -1, -1):
+        start = today - ((today // 86400 + 3) % 7) * 86400 - back * 7 * 86400
+        end = start + 7 * 86400
+        created = engine.fetchone(
+            "SELECT COUNT(*) AS n FROM tasks WHERE created_at >= %s AND created_at < %s",
+            (start, end))["n"]
+        done = engine.fetchone(
+            """SELECT COUNT(*) AS n FROM tasks WHERE status = 'DELIVERED'
+               AND updated_at >= %s AND updated_at < %s""", (start, end))["n"]
+        trend.append({"week_start": start, "created": created, "delivered": done})
+    projects = engine.fetchall(
+        """SELECT p.project_id,
+                  COUNT(t.task_id) AS total,
+                  SUM(CASE WHEN t.status = 'DELIVERED' THEN 1 ELSE 0 END) AS delivered,
+                  SUM(CASE WHEN t.status = 'ON_STALE' THEN 1 ELSE 0 END) AS stale,
+                  (SELECT COUNT(*) FROM decisions d JOIN tasks dt
+                     ON dt.task_id = d.task_id
+                    WHERE dt.project_id = p.project_id AND d.status = 'HELD') AS gates
+           FROM projects p LEFT JOIN tasks t ON t.project_id = p.project_id
+           GROUP BY p.project_id ORDER BY p.project_id""")
+    return {
+        "by_status": by_status, "total": total, "delivered": delivered,
+        "delivered_pct": round(100 * delivered / total) if total else 0,
+        "on_stale": by_status.get("ON_STALE", 0),
+        "gates": gates["n"] if gates else 0,
+        "gate_oldest_age_days": (
+            max(0, (now - gates["oldest"]) // 86400)
+            if gates and gates.get("oldest") else None),
+        "workers": workers, "fresh_today": fresh_today,
+        "token_days": token_days, "trend": trend, "projects": projects,
+    }
+
+
+def _summary_html(engine: Engine, query: dict[str, list[str]]) -> str:
+    """Summary redesign: KPI strip, status distribution, weekly trend,
+    token panel, project health — aggregates only, server-rendered."""
+    label, days = _summary_range(query)
+    data = _summary_data(engine, days)
+    segmented = '<span class="segmented">' + "".join(
+        f'<a href="/?range={name}#summary"'
+        f'{" class=\"seg-on\"" if name == label else ""}>'
+        f'{"All" if name == "all" else name + " days"}</a>'
+        for name, _days in SUMMARY_RANGES) + "</span>"
+    gate_sub = (f"oldest {data['gate_oldest_age_days']}d"
+                if data["gate_oldest_age_days"] is not None else "none waiting")
+    kpis = [
+        ("Total tasks", data["total"], f"{data['delivered']} delivered"),
+        ("Delivered", f"{data['delivered_pct']}%",
+         f"{data['delivered']} / {data['total']}"),
+        ("ON_STALE", data["on_stale"], "parked, idle"),
+        ("Pending gates", data["gates"], gate_sub),
+        ("Living workers", data["workers"], "heartbeat fresh"),
+        ("Fresh tokens today", _fmt_tokens(data["fresh_today"]),
+         "transcript ground truth"),
+    ]
+    parts = [
+        f'<div class="toolbar"><span class="toolbar-label">Range</span>'
+        f'{segmented}<a class="clear-filter" '
+        f'href="/summary.csv?range={label}">Export CSV</a></div>',
+        '<div class="kpi-strip">' + "".join(
+            f'<div class="kpi"><div class="kpi-label">{_escape(name)}</div>'
+            f'<div class="kpi-value">{_escape(value)}</div>'
+            f'<div class="kpi-sub">{_escape(sub)}</div></div>'
+            for name, value, sub in kpis) + "</div>",
+    ]
+    # Status distribution
+    max_status = max(data["by_status"].values(), default=0) or 1
+    status_bars = "".join(
+        f'<div class="bar-row"><span class="bar-label">{_escape(status)}</span>'
+        f'<span class="bar-track"><span class="bar-fill" '
+        f'style="width:{round(100 * count / max_status)}%"></span></span>'
+        f'<span class="bar-value">{count}</span></div>'
+        for status, count in sorted(data["by_status"].items()))
+    # Weekly trend
+    max_trend = max([max(t["created"], t["delivered"]) for t in data["trend"]],
+                    default=0) or 1
+    trend_bars = "".join(
+        f'<div class="bar-row"><span class="bar-label">'
+        f'{_escape((epoch_to_iso(t["week_start"]) or "")[:10])}</span>'
+        f'<span class="bar-track">'
+        f'<span class="bar-fill" style="width:{round(50 * t["created"] / max_trend)}%"></span>'
+        f'<span class="bar-fill-done" style="width:{round(50 * t["delivered"] / max_trend)}%"></span>'
+        f'</span><span class="bar-value">{t["created"]} created · '
+        f'{t["delivered"]} delivered</span></div>'
+        for t in data["trend"])
+    # Token panel
+    token_days = data["token_days"]
+    if token_days:
+        totals = {key: sum(int(r[key] or 0) for r in token_days)
+                  for key in ("fresh", "cache_read", "output_tokens", "calls")}
+        idle_floor = min(int(r["fresh"] or 0) for r in token_days)
+        max_fresh = max(int(r["fresh"] or 0) for r in token_days) or 1
+        token_bars = "".join(
+            f'<div class="bar-row"><span class="bar-label">'
+            f'{_escape((epoch_to_iso(r["day_epoch"]) or "")[:10])}</span>'
+            f'<span class="bar-track"><span class="bar-fill-alt" '
+            f'style="width:{round(100 * int(r["fresh"] or 0) / max_fresh)}%"></span></span>'
+            f'<span class="bar-value">{_fmt_tokens(int(r["fresh"] or 0))} fresh</span></div>'
+            for r in token_days[-14:])
+        token_panel = (
+            f'<p class="supporting">Fresh {_fmt_tokens(totals["fresh"])} · '
+            f'cache-read {_fmt_tokens(totals["cache_read"])} · '
+            f'output {_fmt_tokens(totals["output_tokens"])} · '
+            f'{totals["calls"]} calls · idle floor '
+            f'{_fmt_tokens(idle_floor)} fresh/day (lowest day in range)</p>'
+            + token_bars)
+    else:
+        token_panel = ('<p class="supporting">No token usage collected yet — '
+                       'the daemon collects Claude transcripts each heartbeat, '
+                       'or run <code>workflow-app collect-tokens</code>.</p>')
+    parts.append(
+        '<div class="summary-grid">'
+        f'<div class="summary-panel"><h3>Status distribution</h3>'
+        f'{status_bars or "<p class=supporting>No tasks in range.</p>"}</div>'
+        f'<div class="summary-panel"><h3>Weekly trend</h3>'
+        f'<p class="supporting">Created (blue) vs delivered (green) per week.</p>'
+        f'{trend_bars}</div>'
+        f'<div class="summary-panel"><h3>Token usage</h3>{token_panel}</div>'
+        "</div>")
+    # Project health
+    rows = []
+    for project in data["projects"]:
+        total_p = project["total"] or 0
+        delivered_p = project["delivered"] or 0
+        pct = round(100 * delivered_p / total_p) if total_p else 0
+        warn = bool(project["stale"] or project["gates"])
+        verdict = "Needs attention" if warn else "On track"
+        rows.append(
+            f'<tr><td>{_escape(project["project_id"])}</td>'
+            f'<td class="{"health-warn" if warn else "health-ok"}">{verdict}</td>'
+            f'<td><span class="progress-track"><span class="bar-fill-done" '
+            f'style="display:block;width:{pct}%"></span></span> {pct}% '
+            f'({delivered_p}/{total_p})</td>'
+            f'<td>{project["stale"] or 0}</td><td>{project["gates"] or 0}</td>'
+            f'<td><a href="/projects">Detail</a></td></tr>')
+    parts.append(
+        '<div class="summary-panel"><h3>Project health</h3>'
+        '<table class="grid"><tr><th>Project</th><th>Health</th>'
+        '<th>Progress</th><th>ON_STALE</th><th>Pending gates</th><th></th></tr>'
+        + "".join(rows) + "</table></div>")
+    return "\n".join(parts)
+
+
+def _summary_csv(engine: Engine, query: dict[str, list[str]]) -> str:
+    _label, days = _summary_range(query)
+    data = _summary_data(engine, days)
+    lines = ["section,key,value"]
+    lines.append(f"kpi,total_tasks,{data['total']}")
+    lines.append(f"kpi,delivered_pct,{data['delivered_pct']}")
+    lines.append(f"kpi,on_stale,{data['on_stale']}")
+    lines.append(f"kpi,pending_gates,{data['gates']}")
+    lines.append(f"kpi,living_workers,{data['workers']}")
+    lines.append(f"kpi,fresh_tokens_today,{data['fresh_today']}")
+    for status, count in sorted(data["by_status"].items()):
+        lines.append(f"status,{status},{count}")
+    for row in data["token_days"]:
+        day = (epoch_to_iso(row["day_epoch"]) or "")[:10]
+        lines.append(f"tokens,{day},{int(row['fresh'] or 0)}")
+    for project in data["projects"]:
+        lines.append(
+            f"project,{project['project_id']},"
+            f"{project['delivered'] or 0}/{project['total'] or 0}")
+    return "\n".join(lines) + "\n"
+
+
 def _status_html(engine: Engine) -> str:
     """Live counts: tasks by status, running agents, pending notices, HELD decisions."""
     by_status = engine.fetchall(
@@ -1533,8 +1988,8 @@ def _status_html(engine: Engine) -> str:
         f"HELD inbox entries: {held_inbox['n']}.</p>"
     )
     parts.append(
-        "<p>Metrics (token / phase / gate) land with the metrics tool "
-        "(Phase 6) — the metrics table is the store; nothing writes to it yet.</p>"
+        "<p>Token usage is collected from harness transcripts into "
+        "token_usage and shown in Summary above.</p>"
     )
     return "\n".join(parts)
 
@@ -1552,6 +2007,10 @@ class BoardHandler(BaseHTTPRequestHandler):
 
     def _send(self, status: int, body: bytes, content_type: str = "text/html; charset=utf-8") -> None:
         self.send_response(status)
+        theme = getattr(self, "_theme_cookie", None)
+        if theme:
+            self.send_header(
+                "Set-Cookie", f"board_theme={theme}; Path=/; SameSite=Lax")
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -1571,6 +2030,14 @@ class BoardHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802 — BaseHTTPRequestHandler's name
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
+        theme = (query.get("theme") or [""])[0]
+        if theme in ("dark", "light"):
+            _THEME.set(theme)
+            self._theme_cookie = theme
+        elif "board_theme=dark" in (self.headers.get("Cookie") or ""):
+            _THEME.set("dark")
+        else:
+            _THEME.set("light")
         try:
             engine = self._engine()
         except Exception as exc:  # noqa: BLE001 — the DB is down: fail closed
@@ -1592,6 +2059,9 @@ class BoardHandler(BaseHTTPRequestHandler):
                 self._send(status, _page(f"Task {task_id}", body, active="dashboard"))
             elif parsed.path == "/decisions":
                 self._redirect("/#gates")
+            elif parsed.path == "/summary.csv":
+                self._send(200, _summary_csv(engine, query).encode("utf-8"),
+                           content_type="text/csv; charset=utf-8")
             elif parsed.path == "/summary":
                 self._redirect("/#summary")
             elif parsed.path == "/status":

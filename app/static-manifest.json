@@ -1,5 +1,5 @@
 {
-  "app_version": "7.0.4",
+  "app_version": "7.0.5",
   "files": [
     {
       "src": "hooks/domain-guard.sh",
@@ -17,7 +17,7 @@
       "src": "hooks/domain-guard-codex.sh",
       "dest": ".codex/hooks/domain-guard.sh",
       "harness": "codex",
-      "sha256": "042df701812774cd8dec11a5c4e8e0e7c6775d57af76ad6e7c4182304eb499c8"
+      "sha256": "30b57d0975a9fad25ea598fc6bcf32cf58d931e7a026b97f1c01b11acbeb0bfa"
     },
     {
       "src": "hooks/domain-guard.ps1",
@@ -35,7 +35,7 @@
       "src": "hooks/domain-guard-codex.ps1",
       "dest": ".codex/hooks/domain-guard.ps1",
       "harness": "codex",
-      "sha256": "43e9346039ecb3498f43193a361b5d3d1a20688ea5b7617cc77b8aff2f1bb4e6"
+      "sha256": "10e788d6ce8ebc2f29ac09e4634c79f9f5fc2f1266764997760f594c4f47251d"
     },
     {
       "src": "boot-instruction.md",
@@ -53,7 +53,7 @@
       "src": "commands/worker.md",
       "dest": ".claude/commands/worker.md",
       "harness": "claude",
-      "sha256": "55dcd02edfb7ede67fb163c636b08d47685f5d085bc919d0dfa0c1b50cf75799"
+      "sha256": "f14b306644c5cf8a315cd53186cb13b792ac960e04a8f1c6800d79f5e4830a90"
     },
     {
       "src": "commands/grill.md",

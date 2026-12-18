@@ -676,3 +676,65 @@ def mcp_registration_entry(harness: str) -> Any | None:
             return None
         return (data.get("mcp_servers") or {}).get("workflow")
     raise ValueError(f"no bootstrap layout for harness {harness!r} (known: claude, codex)")
+
+
+# Pre-v7 (v6-era) surface markers in a project repo. Their presence after
+# migration means an agent can still boot through the legacy path (live
+# evidence 2026-12-17: a Codex plane booted v6 via AGENTS.md +
+# .agents/skills, ran boot.ps1, and fought the v7 guard). Detection is a
+# warning, never a block; removal is the migrating agent's job per the
+# normalization instruction (move to .v6-attic after import verifies).
+_V7_COMMANDS = {"control-plane.md", "worker.md", "grill.md", "helper.md"}
+
+
+def detect_pre_v7_leftovers(project_dir: str | Path) -> list[str]:
+    """Name the pre-v7 leftover markers present in a project dir."""
+    project = Path(project_dir)
+    found: list[str] = []
+    skills = project / ".claude" / "skills"
+    if skills.is_dir() and any(skills.iterdir()):
+        found.append(".claude/skills/ (v6 workflow skills)")
+    commands = project / ".claude" / "commands"
+    if commands.is_dir():
+        extras = sorted(p.name for p in commands.glob("*.md")
+                        if p.name not in _V7_COMMANDS)
+        if extras:
+            found.append(".claude/commands/ extras: " + ", ".join(extras))
+    if (project / ".claude" / "plane.lock").exists():
+        found.append(".claude/plane.lock")
+    if (project / ".history" / "plane.lock").exists():
+        found.append(".history/plane.lock")
+    for bak in sorted(project.glob(".claude/*.bak*")):
+        found.append(f".claude/{bak.name} (settings backup)")
+    if (project / "docs" / "workflow").is_dir():
+        found.append("docs/workflow/ (v6 workflow docs)")
+    for os_name in ("linux", "mac", "windows"):
+        if (project / ".history" / "_bin" / os_name).is_dir():
+            found.append(f".history/_bin/{os_name}/ (v6 scripts)")
+    workflow_clone = project / ".workflow"
+    if (workflow_clone / ".git").exists():
+        found.append(".workflow/ (nested v6 template clone)")
+    agents_skills = project / ".agents" / "skills"
+    if agents_skills.is_dir() and any(agents_skills.iterdir()):
+        found.append(".agents/skills/ (Codex v6 skills — check each points at v7)")
+    for pointer in ("CLAUDE.md", "AGENTS.md"):
+        path = project / pointer
+        if path.is_file():
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if "docs/workflow" in text or "_bin/" in text or "plane.lock" in text:
+                found.append(f"{pointer} (v6 pointers — human edit)")
+    return found
+
+
+def leftover_warning(project_dir: str | Path) -> str | None:
+    """One warning block naming detected leftovers, or None when clean."""
+    found = detect_pre_v7_leftovers(project_dir)
+    if not found:
+        return None
+    lines = ["pre-v7 leftovers detected in the project repo — an agent can "
+             "still boot through the legacy v6 path until these are removed "
+             "(move to .v6-attic/ after the import verifies, before the "
+             "first v7 boot; see the normalization instruction):"]
+    lines += [f"  - {item}" for item in found]
+    lines.append("  - also check: watcher crontab / Task Scheduler poll entries")
+    return "\n".join(lines)

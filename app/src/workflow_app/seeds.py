@@ -34,8 +34,9 @@ def seed_forms(engine: Engine, seeds_dir: Path) -> int:
             engine.execute(
                 """INSERT INTO forms
                    (form_id, form_version, schema_version, phases, gates, artifacts,
-                    charter_requirements, done_criteria, carve_outs, created_at)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    charter_requirements, done_criteria, carve_outs, slot_policy,
+                    created_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (form_id, form_version) DO NOTHING""",
                 (
                     form["form_id"],
@@ -47,6 +48,7 @@ def seed_forms(engine: Engine, seeds_dir: Path) -> int:
                     json.dumps(form.get("charter_requirements", [])),
                     json.dumps(form.get("done_criteria", {})),
                     json.dumps(form.get("carve_outs", [])),
+                    json.dumps(form.get("slot_policy", {})),
                     now_epoch(),
                 ),
             )

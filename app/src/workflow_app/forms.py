@@ -183,6 +183,29 @@ def validate_status_path(engine, form: dict) -> None:
             )
 
 
+def validate_slot_policy(form: dict) -> None:
+    """The decisiveness slot policy (v7.0.5 form v1): per slot type Q/D/F,
+    whether agents resolve first, which attempt roles are required, whether
+    evidence is required, and which triggers force human fill. Absent
+    (form v0) is valid — no policy, grandfathered."""
+    policy = form.get("slot_policy")
+    if policy is None:
+        return
+    if not isinstance(policy, dict):
+        raise FormValidationError("slot_policy must be an object keyed by slot type")
+    for slot_type, entry in policy.items():
+        if slot_type not in ("Q", "D", "F"):
+            raise FormValidationError(f"slot_policy: unknown slot type {slot_type!r}")
+        if not isinstance(entry, dict):
+            raise FormValidationError(f"slot_policy[{slot_type}] must be an object")
+        for role in entry.get("attempts_required") or []:
+            if role not in ("worker", "plane"):
+                raise FormValidationError(
+                    f"slot_policy[{slot_type}].attempts_required: {role!r} "
+                    "is not a role that attempts (worker/plane)"
+                )
+
+
 def validate_form(form: dict) -> None:
     """Run all migration-time checks for one form row."""
     if not form.get("form_id"):
@@ -191,6 +214,7 @@ def validate_form(form: dict) -> None:
         raise FormValidationError(f"form {form.get('form_id')!r} has no phases")
     if not form.get("done_criteria"):
         raise FormValidationError(f"form {form.get('form_id')!r} has no done_criteria")
+    validate_slot_policy(form)
     validate_phase_order(form["phases"])
     validate_phase_statuses(form)
     validate_references(form)

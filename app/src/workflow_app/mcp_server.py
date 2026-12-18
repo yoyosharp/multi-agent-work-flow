@@ -107,6 +107,7 @@ from workflow_app.health import (
 from workflow_app.health import (
     status as _status,
 )
+from workflow_app.decisiveness import resolve_slot as _resolve_slot
 from workflow_app.human import (
     fill_decision as _fill_decision,
 )
@@ -639,10 +640,32 @@ def build_server(config: Config | None = None) -> MCPServer:
         task_id: str,
         question: str,
         agent_id: str | None = None,
+        slot_ref: str | None = None,
+        human_trigger: str | None = None,
     ) -> dict[str, Any]:
-        """Ask a question (worker-only). The entry starts OPEN, answer NULL."""
+        """Ask a question (worker-only). The entry starts OPEN, answer NULL. Decisiveness (form v1): surfacing a Qn is refused unless worker + plane failed attempts are on record for slot_ref (resolve_slot) or human_trigger='human-only-info'."""
         with _engine(cfg) as engine:
-            return _ask_qa(engine, task_id, question, agent_id)
+            return _ask_qa(engine, task_id, question, agent_id,
+                           slot_ref=slot_ref, human_trigger=human_trigger)
+
+    @tool()
+    def resolve_slot(
+        task_id: str,
+        slot_type: str,
+        slot_ref: str,
+        outcome: str,
+        summary: str,
+        resolution: str | None = None,
+        evidence: str | None = None,
+        confidence: str | None = None,
+        human_trigger: str | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Decisiveness slot record (worker + plane). outcome='failed' records your attempt; 'resolved' self-resolves with evidence + confidence (low/medium/high) into the ledger; 'escalate' surfaces to the human, refused unless worker + plane failed attempts are on record or a declared human trigger applies. Human fill is never refused."""
+        with _engine(cfg) as engine:
+            return _resolve_slot(engine, task_id, slot_type, slot_ref,
+                                 outcome, summary, resolution, evidence,
+                                 confidence, human_trigger, agent_id)
 
     @tool()
     def record_review(

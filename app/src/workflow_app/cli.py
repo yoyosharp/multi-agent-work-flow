@@ -364,7 +364,7 @@ def cmd_init(args: argparse.Namespace) -> int:
     version. A project with .history/ is pre-v7 — the version stays NULL
     until `migrate` imports the history and marks it.
     """
-    from workflow_app.bootstrap import HARNESSES, install_static_resources
+    from workflow_app.bootstrap import HARNESSES, install_static_resources, leftover_warning
     from workflow_app.db import now_epoch
 
     project_id = (args.name or "").strip()
@@ -436,6 +436,9 @@ def cmd_init(args: argparse.Namespace) -> int:
             print("init: workflow version: pre-v7 (.history/ found — run migrate to import it)")
         for item in installed:
             print(f"init: {item}")
+        warning = leftover_warning(repo)
+        if warning:
+            print(f"init: WARNING: {warning}", file=sys.stderr)
         return 0
     finally:
         engine.close()
@@ -448,7 +451,7 @@ def cmd_migrate(args: argparse.Namespace) -> int:
     data, app stopped), then run the import on the normalized data. The
     current rehearsal process is dropped; this command is the process."""
     from workflow_app.backup import read_manifest
-    from workflow_app.bootstrap import serve_normalization_instruction
+    from workflow_app.bootstrap import leftover_warning, serve_normalization_instruction
     from workflow_app.daemon import is_daemon_running
     from workflow_app.history_import import import_history
     from workflow_app.static_manifest import apply_static_files
@@ -504,6 +507,9 @@ def cmd_migrate(args: argparse.Namespace) -> int:
                 f"migrate: project {project_id!r} is post-v7 (version {workflow_version}) — "
                 "replaced the static files:"
             )
+            warning = leftover_warning(repo)
+            if warning:
+                print(f"migrate: WARNING: {warning}", file=sys.stderr)
             print(
                 f"migrate: added: {report['added'] or 'none'}; "
                 f"deleted: {report['deleted'] or 'none'}; "
@@ -577,6 +583,9 @@ def cmd_migrate(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return 1
+        warning = leftover_warning(repo)
+        if warning:
+            print(f"migrate: WARNING: {warning}", file=sys.stderr)
         print(json.dumps(report, indent=2, default=str))
         print(
             f"migrate: {report['counts']['tasks']} tasks imported, "
@@ -924,6 +933,28 @@ def cmd_unbind_helper(args: argparse.Namespace) -> int:
         engine.close()
 
 
+def cmd_collect_tokens(args: argparse.Namespace) -> int:
+    """Collect token usage from harness transcripts into token_usage
+    (manual/backfill form of the daemon heartbeat job). Claude
+    transcripts only; Codex rows are absent until its format is parsed."""
+    from workflow_app.tokens import collect_tokens
+
+    config = load_config()
+    engine = connect(config.db_dsn)
+    try:
+        node_id = _read_node_id(config)
+        if node_id is None:
+            print("collect-tokens: no node_id file — run install first",
+                  file=sys.stderr)
+            return 1
+        claude_dir = Path(args.claude_dir) if args.claude_dir else None
+        report = collect_tokens(engine, node_id, claude_dir=claude_dir)
+        print(json.dumps(report, indent=2))
+        return 0
+    finally:
+        engine.close()
+
+
 def cmd_version(_args: argparse.Namespace) -> int:
     print(f"workflow-app {__version__}")
     return 0
@@ -1012,6 +1043,8 @@ def build_parser() -> argparse.ArgumentParser:
     uh_p.add_argument("--harness", default=None, choices=["claude", "codex"],
                       help="harness (default: any)")
     sub.add_parser("board", help="serve the board only (standalone, for testing the UI)")
+    ct_p = sub.add_parser("collect-tokens", help="collect token usage from harness transcripts (Claude) into token_usage")
+    ct_p.add_argument("--claude-dir", default=None, help="Claude transcript root (default ~/.claude/projects)")
     sub.add_parser("version", help="print the version")
     return parser
 
@@ -1042,6 +1075,7 @@ def main(argv: list[str] | None = None) -> int:
         "restore": cmd_restore,
         "bind-helper": cmd_bind_helper,
         "unbind-helper": cmd_unbind_helper,
+        "collect-tokens": cmd_collect_tokens,
         "version": cmd_version,
     }[args.command]
     return handler(args)

@@ -143,7 +143,7 @@ def get_task(engine: Engine, task_id: str) -> dict[str, Any]:
         raise ValueError(f"no such task: {task_id!r}")
     form = engine.fetchone(
         """SELECT form_id, form_version, schema_version, phases, gates, artifacts,
-                  charter_requirements, done_criteria, carve_outs
+                  charter_requirements, done_criteria, carve_outs, slot_policy
            FROM forms WHERE form_id = %s AND form_version = %s""",
         (task["form_id"], task["form_version"]),
     )
@@ -151,7 +151,7 @@ def get_task(engine: Engine, task_id: str) -> dict[str, Any]:
         # The form's JSON columns are stored as TEXT (design §3.1).
         form = parse_json_fields(
             form, "phases", "gates", "artifacts", "charter_requirements",
-            "done_criteria", "carve_outs",
+            "done_criteria", "carve_outs", "slot_policy",
         )
     claim = engine.fetchone(
         """SELECT claim_id, worker_id, phase, resource_tokens, status, reason, created_at
@@ -320,14 +320,14 @@ def get_form(engine: Engine, form_id: str, form_version: int | None = None) -> d
     if form_version is None:
         row = engine.fetchone(
             """SELECT form_id, form_version, schema_version, phases, gates, artifacts,
-                      charter_requirements, done_criteria, carve_outs
+                      charter_requirements, done_criteria, carve_outs, slot_policy
                FROM forms WHERE form_id = %s ORDER BY form_version DESC LIMIT 1""",
             (form_id,),
         )
     else:
         row = engine.fetchone(
             """SELECT form_id, form_version, schema_version, phases, gates, artifacts,
-                      charter_requirements, done_criteria, carve_outs
+                      charter_requirements, done_criteria, carve_outs, slot_policy
                FROM forms WHERE form_id = %s AND form_version = %s""",
             (form_id, form_version),
         )
@@ -335,5 +335,5 @@ def get_form(engine: Engine, form_id: str, form_version: int | None = None) -> d
         raise ValueError(f"no such form: {form_id!r} (version {form_version})")
     return _serialise(parse_json_fields(
         row, "phases", "gates", "artifacts", "charter_requirements",
-        "done_criteria", "carve_outs",
+        "done_criteria", "carve_outs", "slot_policy",
     ))

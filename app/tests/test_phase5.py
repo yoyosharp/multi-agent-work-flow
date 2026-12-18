@@ -295,7 +295,8 @@ def test_summary_composes_from_the_db() -> None:
 
         worker_id = _worker(engine, pid=959004, task_id="test-phase5-summary")
         log_work(engine, "test-phase5-summary", "read the code", agent_id=worker_id)
-        ask_qa(engine, "test-phase5-summary", "where is the login?", agent_id=worker_id)
+        ask_qa(engine, "test-phase5-summary", "where is the login?", agent_id=worker_id,
+               human_trigger="human-only-info")
         summary = compose_summary(engine)
         mine = next(row for row in summary if row["task_id"] == "test-phase5-summary")
         assert mine["purpose"] == "test test-phase5-summary"
@@ -378,7 +379,7 @@ def test_board_serves_pages_and_the_submit_releases() -> None:
         assert "<h2>Artifacts</h2>" in detail  # collapsed list, modal on click (v7.0.4)
         assert "Audit trail" in detail
         assert "test-phase5-board" in get("/decisions") or "No gates" in get("/decisions")
-        assert "Control-plane summary" in get("/summary")
+        assert "Project health" in get("/summary")  # Summary redesign fix round 5
         assert "Tasks by status" in get("/status")
         # The gate form Submit: fill + release in one step.
         location = post("/decisions", {

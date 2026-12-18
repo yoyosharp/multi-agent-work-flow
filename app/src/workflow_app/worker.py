@@ -666,19 +666,28 @@ def send_inbox(
 
 
 def ask_qa(
-    engine: Engine, task_id: str, question: str, agent_id: str | None = None
+    engine: Engine, task_id: str, question: str, agent_id: str | None = None,
+    slot_ref: str | None = None, human_trigger: str | None = None,
 ) -> dict[str, Any]:
     """Ask a question (worker-only). The entry starts OPEN, answer NULL.
 
-    No tool answers it yet — the design's tool list has ask_qa for the
-    worker and no answer tool for the plane. The qa row is the record
-    itself, so it is not also written to the audit trail.
+    Decisiveness (v7.0.5): on a form-v1 task, surfacing a Qn to the
+    human is refused unless worker + plane failed attempts are on
+    record for the slot (resolve_slot) or a declared human trigger
+    applies (human-only information). Form-v0 tasks are grandfathered.
+    slot_ref names the Qn (e.g. "3" for Q3); without one the question
+    text itself is the slot identity.
     """
     use_actor(agent_id or "worker")
     require_role(engine, agent_id, "worker")
-    require_not_parked(_task_or_raise(engine, task_id))
+    task = _task_or_raise(engine, task_id)
+    require_not_parked(task)
     if not (question or "").strip():
         raise ValueError("ask_qa needs a non-empty question")
+    from workflow_app.decisiveness import check_escalation
+
+    check_escalation(engine, task, "Q", slot_ref or question.strip(),
+                     human_trigger)
     with engine.transaction():
         row = engine.fetchone(
             """INSERT INTO qa (task_id, question, answer, status, created_at)

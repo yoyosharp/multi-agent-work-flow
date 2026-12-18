@@ -39,6 +39,7 @@ ROLE_TOOLS: dict[str, list[str]] = {
         "prepare_delivery(task-set)",
         "load_config(source)",
         "ack_decision(inbox entry addressed to the plane)",
+        "resolve_slot(task, Q/D/F, ref, outcome) — decisiveness attempts/resolutions/escalations",
     ],
     "worker": [
         "claim(task, phase, worker)",
@@ -50,6 +51,7 @@ ROLE_TOOLS: dict[str, list[str]] = {
         "heartbeat(task)",
         "liveness",
         "ack_decision(decision)",
+        "resolve_slot(task, Q/D/F, ref, outcome) — decisiveness attempts/resolutions/escalations",
     ],
     "helper": [
         "install",
@@ -173,8 +175,24 @@ def _format_form(form: dict[str, Any]) -> str:
             "",
             "**Carve-outs:**",
             *[f"- {c}" for c in (form.get("carve_outs") or [])],
+            *_format_slot_policy(form),
         ]
     )
+
+
+def _format_slot_policy(form: dict[str, Any]) -> list[str]:
+    """The decisiveness slot policy lines (form v1+; absent on v0)."""
+    policy = form.get("slot_policy") or {}
+    if not policy:
+        return []
+    lines = ["", "**Slot policy (decisiveness):** resolve what you can; "
+             "only the residue prompts the human. Record attempts and "
+             "self-resolutions with resolve_slot."]
+    for slot_type in ("Q", "D", "F"):
+        entry = policy.get(slot_type) or {}
+        if entry.get("rule"):
+            lines.append(f"- {slot_type}n: {entry['rule']}")
+    return lines
 
 
 def compose_assembled_instruction(
@@ -197,7 +215,7 @@ def compose_assembled_instruction(
     if task_id is not None:
         form = engine.fetchone(
             """SELECT form_id, form_version, schema_version, phases, gates, artifacts,
-                      charter_requirements, done_criteria, carve_outs
+                      charter_requirements, done_criteria, carve_outs, slot_policy
                FROM forms WHERE form_id = %s AND form_version = %s""",
             (task["form_id"], task["form_version"]),
         )
@@ -205,7 +223,7 @@ def compose_assembled_instruction(
         # them back before formatting.
         form = parse_json_fields(
             form, "phases", "gates", "artifacts", "charter_requirements",
-            "done_criteria", "carve_outs",
+            "done_criteria", "carve_outs", "slot_policy",
         )
         parts += ["## 2. Your task and form", "", _format_form(form), ""]
         claim = engine.fetchone(

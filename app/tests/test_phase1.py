@@ -89,16 +89,16 @@ def test_seeds_load() -> None:
     try:
         apply_migrations(engine, MIGRATIONS_DIR)
         seeded = apply_seeds(engine, SEEDS_DIR)
-        assert seeded["forms"] == 3
+        assert seeded["forms"] == 6
         assert seeded["transitions"] == 16
         assert seeded["agent_roles"] == 4
         assert seeded["config"] == 8
         assert seeded["guard_policy"] == 1
-        forms = engine.fetchall("SELECT form_id, form_version FROM forms ORDER BY form_id")
+        forms = engine.fetchall("SELECT form_id, form_version FROM forms ORDER BY form_id, form_version")
         assert [(row["form_id"], row["form_version"]) for row in forms] == [
-            ("bugfix", 0),
-            ("feature", 0),
-            ("snippet-review", 0),
+            ("bugfix", 0), ("bugfix", 1),
+            ("feature", 0), ("feature", 1),
+            ("snippet-review", 0), ("snippet-review", 1),
         ]
         roles = engine.fetchall("SELECT name FROM agent_roles ORDER BY name")
         assert [row["name"] for row in roles] == ["helper", "plane", "scoper", "worker"]
@@ -151,7 +151,7 @@ def test_seeds_are_idempotent() -> None:
             )["n"],
         }
         assert before == after == {
-            "forms": 3,
+            "forms": 6,
             "transitions": 16,
             "agent_roles": 4,
             "config_global": 8,
@@ -190,13 +190,13 @@ def test_two_form_versions_can_coexist() -> None:
         apply_migrations(engine, MIGRATIONS_DIR)
         apply_seeds(engine, SEEDS_DIR)
         engine.execute(
-            "INSERT INTO forms (form_id, form_version, schema_version) VALUES ('feature', 1, 1)"
+            "INSERT INTO forms (form_id, form_version, schema_version) VALUES ('feature', 99, 1)"
         )
         rows = engine.fetchall(
             "SELECT form_version FROM forms WHERE form_id = 'feature' ORDER BY form_version"
         )
-        assert [row["form_version"] for row in rows] == [0, 1]
-        engine.execute("DELETE FROM forms WHERE form_id = 'feature' AND form_version = 1")
+        assert [row["form_version"] for row in rows] == [0, 1, 99]
+        engine.execute("DELETE FROM forms WHERE form_id = 'feature' AND form_version = 99")
     finally:
         engine.close()
 
@@ -241,6 +241,12 @@ def test_migrations_roll_forward_and_back() -> None:
         assert "0015_app_version" in applied_migrations(engine)
         assert "0016_helper_binding" in applied_migrations(engine)
         assert "0020_windows_guard_policy" in applied_migrations(engine)
+        assert "0021_token_usage" in applied_migrations(engine)
+        assert "0022_decisiveness" in applied_migrations(engine)
+        assert "0023_app_version" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0023_app_version")
+        rollback_migration(engine, MIGRATIONS_DIR, "0022_decisiveness")
+        rollback_migration(engine, MIGRATIONS_DIR, "0021_token_usage")
         rollback_migration(engine, MIGRATIONS_DIR, "0020_windows_guard_policy")
         rollback_migration(engine, MIGRATIONS_DIR, "0016_helper_binding")
         rollback_migration(engine, MIGRATIONS_DIR, "0015_app_version")
@@ -265,7 +271,8 @@ def test_migrations_roll_forward_and_back() -> None:
             "0008_scenarios", "0009_import_receipts", "0010_project_version",
             "0011_app_version", "0012_topology", "0013_app_version",
             "0014_audit_columns", "0015_app_version", "0016_helper_binding",
-            "0020_windows_guard_policy",
+            "0020_windows_guard_policy", "0021_token_usage",
+            "0022_decisiveness", "0023_app_version",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)

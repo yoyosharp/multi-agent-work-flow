@@ -145,9 +145,9 @@ def test_mcp_contract_check() -> None:
     task-scoped assembled resource."""
     from workflow_app.selftest import EXPECTED_TOOLS, _mcp_contract
 
-    assert len(EXPECTED_TOOLS) == 31
+    assert len(EXPECTED_TOOLS) == 32
     result = _mcp_contract(Config(db_dsn=load_config().db_dsn))
-    assert result["tools"] == 31, result
+    assert result["tools"] == 32, result
     assert result["resources_checked"] == 9, result
     assert result["failures"] == [], result
 

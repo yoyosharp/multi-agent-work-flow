@@ -1,7 +1,7 @@
-# v7 history normalization instruction — v7.0.4
+# v7 history normalization instruction — v7.0.5
 
 This instruction is shipped with the v7 workflow application (version
-7.0.4) and is updated with the app version, so it always matches the
+7.0.5) and is updated with the app version, so it always matches the
 current importer's expected dialect. The `migrate` command serves it into
 the project when the data is not normalized yet.
 
@@ -86,3 +86,44 @@ each other — the normalized copy is a cross-check for the fixed importer,
 and vice versa. Read the `normalization-report.md` before importing: the
 agent's judgment calls are listed there, and they become the canonical
 record for the normalized copy.
+
+## Pre-v7 leftovers in the project repo — remove them
+
+Migration is not done when the import lands. The project repo still
+carries the v6 surface, and any agent that finds it can boot through
+the legacy path (v6 docs, v6 boot scripts, v6 locks) and fight the v7
+guard — this happened live on 2026-12-17. Removing the leftovers is
+part of the migration, and it is your job as the migrating agent.
+
+Order matters: **inventory first, remove after the import verifies,
+before the first v7 boot.** Until the import verifies, the source tree
+is read-only (normalization reads it). Report the inventory in your
+normalization report; report the removal when done.
+
+Remove (move to `.v6-attic/` in the repo root — out of the active
+surface, recoverable until v7 is proven stable; permanent deletion is
+the human's call):
+
+- `.claude/skills/` — v6 workflow skills
+- `.claude/commands/` extras beyond the v7 declare set
+  (`control-plane.md`, `worker.md`, `grill.md`, `helper.md`)
+- `.claude/plane.lock` and `.history/plane.lock`
+- `.claude/` settings `.bak` files
+- `docs/workflow/**` — v6 workflow docs
+- `.history/_bin/{linux,mac,windows}/` — v6 scripts
+- `.workflow/` when it is a nested v6 template clone (has its own
+  `.git`); the v7 static files under `.workflow/` stay
+- `.agents/skills/` v6 set (Codex surface: `shutdown`, `worker`,
+  `helper`, `grill`, `requirements-grill`, `workflow-init`, …) —
+  remove or rewrite each to point at the v7 boot instruction
+- watcher crontab entries / Task Scheduler poll tasks from the v6 era
+
+Flag for human edit, do not rewrite yourself: v6 pointer sections in
+`CLAUDE.md` / `AGENTS.md` (they must point at
+`.workflow/boot-instruction.md` and forbid legacy v6 scripts/docs).
+
+Keep: `.history/` task dirs (the state record), `.worktree/`,
+`0.scratch/`, project code, and every v7 static file the app installed.
+
+`workflow-app init` and `migrate` print a warning naming the markers
+they detect in the repo. A clean migration ends with no warning.

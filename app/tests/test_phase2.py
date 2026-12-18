@@ -205,9 +205,9 @@ def test_list_forms_and_get_form() -> None:
     try:
         forms = list_forms(engine)
         assert [(f["form_id"], f["form_version"]) for f in forms] == [
-            ("bugfix", 0),
-            ("feature", 0),
-            ("snippet-review", 0),
+            ("bugfix", 0), ("bugfix", 1),
+            ("feature", 0), ("feature", 1),
+            ("snippet-review", 0), ("snippet-review", 1),
         ]
         feature = get_form(engine, "feature")
         assert feature["form_id"] == "feature"
@@ -375,6 +375,7 @@ def test_mcp_server_in_process() -> None:
                 "register_agent",
                 "release_decision",
                 "request_review",
+                "resolve_slot",
                 "send_inbox",
                 "spawn",
                 "status",
@@ -402,9 +403,8 @@ def test_mcp_server_in_process() -> None:
             assert tasks.structured_content == {"result": []}
             forms = await client.call_tool("list_forms", {})
             assert [f["form_id"] for f in forms.structured_content["result"]] == [
-                "bugfix",
-                "feature",
-                "snippet-review",
+                "bugfix", "bugfix", "feature", "feature",
+                "snippet-review", "snippet-review",
             ]
             form = await client.call_tool("get_form", {"form_id": "bugfix"})
             assert form.structured_content["form_id"] == "bugfix"

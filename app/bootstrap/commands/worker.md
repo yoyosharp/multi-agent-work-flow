@@ -22,15 +22,20 @@ You are a worker on task `$ARGUMENTS`. Boot sequence:
    path tokens (e.g. `["src/feature/"]`; omit them and the app defaults
    to a task token, guard rule 3 worktree domain). Then do the work
    for that phase through the MCP tools.
-5. Register your watch wake. While you hold the claim, nothing wakes
-   you otherwise — a RELEASED gate decision or plane message sits
-   unread until you poll. With your harness scheduler (Claude:
-   `CronCreate`, durable), register a recurring wake every 3 minutes
-   whose prompt tells you to `heartbeat` and check `get_notices` /
-   `get_inbox`; verify it exists (`CronList`) right after claiming.
-   Delete it when the phase ends, and keep it while idle-blocked
-   waiting on the plane or a gate. If your harness has no scheduler,
-   tell the human — do not silently run wake-less.
+5. Register your watch wake, with ladder discipline (same as the
+   plane). While you hold the claim, nothing wakes you otherwise — a
+   RELEASED gate decision or plane message sits unread until you
+   poll. With your harness scheduler (Claude: `CronCreate`, durable),
+   register a recurring wake whose prompt tells you to `heartbeat`
+   and check `get_notices` / `get_inbox`. Start HOT every 3 minutes
+   on claim and on any state change; step down to WATCH every 10
+   minutes after BACKOFF_AFTER 3 no-change checks; while idle-blocked
+   waiting on the plane or a gate, keep stepping down to the IDLE cap
+   of 30 minutes — never sit at 3 minutes overnight. Re-register
+   (delete + `CronCreate`) on each ladder transition; verify it
+   exists (`CronList`) right after claiming and after each
+   re-register. Delete it when the phase ends. If your harness has
+   no scheduler, tell the human — do not silently run wake-less.
 6. Inbox discipline: `get_inbox` defaults to pending (HELD + RELEASED);
    never walk CONSUMED history on catch-up — scope reads with
    `since=<boot time>` and `recipient_role=worker`. List bodies are

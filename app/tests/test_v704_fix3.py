@@ -206,10 +206,10 @@ def test_board_chip_filter_counts_and_pagination(engine):
         # Explicit empty set + search.
         html_none = _task_list_html(engine, {
             "project_id": [PROJECT], "status": ["NONE"]})
-        assert ids[0] not in html_none and "0 task(s)" in html_none
+        assert "0 task(s)" in html_none  # ledger/summary sections are unfiltered by design
         html_search = _task_list_html(engine, {
             "project_id": [PROJECT], "q": ["chip-b"]})
-        assert ids[1] in html_search and ids[0] not in html_search
+        assert ids[1] in html_search and "1 task(s)" in html_search  # ids[0] appears only in the form-migration warning (v0 task, v1 latest)
     finally:
         for task_id in ids:
             _cleanup(engine, task_id)
@@ -297,7 +297,7 @@ def test_charter_tool_descriptions_and_list_goal(engine):
 
         async with Client(server) as client:
             tools = {t.name: t for t in (await client.list_tools()).tools}
-            assert len(tools) == 31
+            assert len(tools) == 32
             for name in ("create_task", "update_task"):
                 description = tools[name].description or ""
                 assert "charter rides in goal" in description, name

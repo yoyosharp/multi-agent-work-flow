@@ -55,7 +55,7 @@ SHIPPED_BOOTSTRAP_DIR = APP_DIR / "bootstrap"
 COUNT_TABLES = (
     "tasks", "claims", "notices", "inbox", "qa", "reviews", "worklog",
     "artifacts", "agents", "decisions", "init_receipts",
-    "defect_ledger", "guard_policy", "routing_table", "config", "metrics",
+    "defect_ledger", "guard_policy", "routing_table", "config", "metrics", "token_usage", "token_ingest_state", "slot_attempts", "slot_resolutions",
     "audit_trail", "scenarios", "import_receipts",
 )
 
