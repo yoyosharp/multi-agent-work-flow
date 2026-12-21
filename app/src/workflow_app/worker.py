@@ -537,7 +537,11 @@ def _artifact_content_size(
     for candidate in candidates:
         try:
             if os.path.isfile(candidate):
-                return os.path.getsize(candidate)
+                with open(candidate, "r", encoding="utf-8", errors="replace") as handle:
+                    return sum(
+                        len(chunk)
+                        for chunk in iter(lambda: handle.read(65536), "")
+                    )
         except OSError:
             continue
     return len(ref) if len(ref) > budget else None

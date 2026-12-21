@@ -77,9 +77,12 @@ def _fake_agent(tmp_path: Path, name: str = "claude") -> subprocess.Popen:
 
     if os.name == "nt":
         link = tmp_path / f"{name}.exe"
+        base_prefix = Path(sys.base_prefix)
         if not link.exists():
-            shutil.copy2(sys.executable, link)
-        env = dict(os.environ, PYTHONHOME=sys.base_prefix)
+            shutil.copy2(base_prefix / "python.exe", link)
+        env = dict(os.environ, PYTHONHOME=str(base_prefix))
+        env["PATH"] = str(base_prefix) + os.pathsep + env.get("PATH", "")
+        env.pop("__PYVENV_LAUNCHER__", None)
         proc = subprocess.Popen(
             [str(link), "-c", "import time; time.sleep(60)"], env=env
         )
@@ -111,7 +114,7 @@ def _pytest_collect(env_extra: dict[str, str]) -> subprocess.CompletedProcess:
     env.update(env_extra)
     return subprocess.run(
         [sys.executable, "-m", "pytest", "tests/test_phase0.py",
-         "--collect-only", "-q"],
+         "--collect-only", "-q", "-p", "no:cacheprovider"],
         cwd=str(APP_DIR), env=env, capture_output=True, text=True, timeout=120,
     )
 
@@ -520,7 +523,15 @@ def test_hook_works_without_workflow_app_on_path(tmp_path: Path) -> None:
 @requires_db
 def test_board_helper_bind_unbind(engine, tmp_path: Path) -> None:
     loaded = load_config()
-    cfg = Config(board_port=BOARD_PORT, db_dsn=loaded.db_dsn, run_dir=loaded.run_dir)
+    node_id = "test-fix-board-node"
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "node_id").write_text(node_id, encoding="utf-8")
+    engine.execute(
+        "INSERT INTO nodes (node_id) VALUES (%s) ON CONFLICT (node_id) DO NOTHING",
+        (node_id,),
+    )
+    cfg = Config(board_port=BOARD_PORT, db_dsn=loaded.db_dsn, run_dir=str(run_dir))
     BoardHandler.config = cfg
     server = ThreadingHTTPServer(("127.0.0.1", BOARD_PORT), BoardHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -560,3 +571,6 @@ def test_board_helper_bind_unbind(engine, tmp_path: Path) -> None:
         proc.terminate()
         proc.wait(timeout=10)
         server.shutdown()
+        server.server_close()
+        engine.execute("DELETE FROM agents WHERE pid = %s", (proc.pid,))
+        engine.execute("DELETE FROM nodes WHERE node_id = %s", (node_id,))
