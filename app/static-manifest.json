@@ -74,34 +74,34 @@
       "sha256": "9bc3b3806e4eb7b7c165deec1d2b0c80e3e3594c6cfd91f7ff7ed8a07f2e843f"
     },
     {
-      "src": "codex/commands/control-plane.md",
-      "dest": ".codex/commands/control-plane.md",
+      "src": "codex/skills/control-plane/SKILL.md",
+      "dest": ".agents/skills/control-plane/SKILL.md",
       "harness": "codex",
-      "sha256": "45825cbdf9e3170999d3772b200dcb50a6f2da095acbe19936902a417e7e87ed"
+      "sha256": "de868504674adff9d587aac8bb3c8a96d87c0c2f93a444d52c6f38feb3f2c8a6"
     },
     {
-      "src": "codex/commands/worker.md",
-      "dest": ".codex/commands/worker.md",
+      "src": "codex/skills/worker/SKILL.md",
+      "dest": ".agents/skills/worker/SKILL.md",
       "harness": "codex",
-      "sha256": "132417cef344eb2533379e8c0b4ed01a070d533a626fa39141e2491d8da7d06a"
+      "sha256": "34ef2b067fc302c8da03e9272f82469cc3f0e34d48a679b33a0ae6f798fe9460"
     },
     {
-      "src": "codex/commands/grill.md",
-      "dest": ".codex/commands/grill.md",
+      "src": "codex/skills/grill/SKILL.md",
+      "dest": ".agents/skills/grill/SKILL.md",
       "harness": "codex",
-      "sha256": "27e3bb66cb9a3cd45bd63002bbd9523338c477477bb05535016fdd5563931e60"
+      "sha256": "5d27d2072848ebe561f035205e08a15ba2b904a69332ea4850ef8c6e8f9271bb"
     },
     {
-      "src": "codex/commands/helper.md",
-      "dest": ".codex/commands/helper.md",
+      "src": "codex/skills/helper/SKILL.md",
+      "dest": ".agents/skills/helper/SKILL.md",
       "harness": "codex",
-      "sha256": "08043e3dc4ee2641cd0a1e37c3d8eec851b76e59cb27072f3555f223b5bce96d"
+      "sha256": "24bb421e85b573a3c7f5a66baf277c05cd9b597cf70c903fbd7bc535fd571acb"
     },
     {
-      "src": "codex/commands/shutdown.md",
-      "dest": ".codex/commands/shutdown.md",
+      "src": "codex/skills/shutdown/SKILL.md",
+      "dest": ".agents/skills/shutdown/SKILL.md",
       "harness": "codex",
-      "sha256": "5e1dcdbe33fa1f072f8258f439fc7f83f8c785d044e2879bcc7c81e56b4fbb1f"
+      "sha256": "c76b337d8b9ddb911f6b65d88d19757b58a94e9052cd507d01afb3117ffb3132"
     }
   ]
 }

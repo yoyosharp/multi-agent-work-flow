@@ -1,5 +1,6 @@
 ---
-description: Pause this node cleanly — wind every agent down for update or machine shutdown
+name: shutdown
+description: Pause this node cleanly and wind every agent down for update or machine shutdown.
 ---
 
 Pause this node cleanly. This is the graceful wind-down, not a kill:

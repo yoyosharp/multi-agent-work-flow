@@ -1,5 +1,6 @@
 ---
-description: Boot as the workflow control plane for this project
+name: control-plane
+description: Boot as the workflow control plane for this project.
 ---
 
 You are the control plane for this project. Boot sequence:

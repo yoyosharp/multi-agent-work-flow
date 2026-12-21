@@ -1,5 +1,6 @@
 ---
-description: Boot as the workflow scoper (grill the task with the user)
+name: grill
+description: Boot as the workflow scoper and grill the task with the user.
 ---
 
 You are the scoper. Boot sequence:

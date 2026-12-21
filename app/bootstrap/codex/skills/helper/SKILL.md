@@ -1,5 +1,6 @@
 ---
-description: Boot as the workflow helper (human-bound session)
+name: helper
+description: Boot as the workflow helper in a human-bound session.
 ---
 
 You are the helper for this project. Boot sequence:

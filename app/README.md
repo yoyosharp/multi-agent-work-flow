@@ -219,7 +219,8 @@ hooks/guard install are independent and can happen in either order:
     + `<project>/.claude/hooks/` (domain-guard, wake-gate) +
     `<project>/.claude/commands/` (declare-set commands).
   - **Codex:** `<project>/.codex/hooks.json` + `<project>/.codex/hooks/`
-    (domain-guard) + `<project>/.codex/commands/` (declare-set commands).
+    (domain-guard) + `<project>/.agents/skills/<name>/SKILL.md`
+    (declare-set Codex skills).
 
 The guard stays project-scoped: a session outside the project never sees
 the hooks. Codex loads project-scoped configuration only for trusted
@@ -234,15 +235,17 @@ independent and can happen in either order.
 
 Starting an agent in a project (human-launched): the declare-set commands
 are installed project-scoped for both harnesses, mirroring the same five
-entry files — `/control-plane`, `/worker <task-id>`, `/grill` (scoper),
-`/helper`, and `/shutdown`. Claude Code reads them from `.claude/commands/`;
-Codex receives the matching Codex-specific set in `.codex/commands/`.
-Each is a thin boot sequence: connect to the `workflow` MCP server, load
-the role instructions from `workflow://instructions/<role>`, and declare
-the role with that harness (the project is resolved from the session cwd;
-within a harness, command bodies are identical in every project).
-`.workflow/boot-instruction.md` remains the harness-neutral fallback boot
-entry.
+entry points — `control-plane`, `worker <task-id>`, `grill` (scoper),
+`helper`, and `shutdown`. Claude Code reads them as `/control-plane`,
+`/worker <task-id>`, `/grill`, `/helper`, and `/shutdown` under
+`.claude/commands/`. Codex receives the matching Codex-specific repo skills
+in `.agents/skills/<name>/SKILL.md`, invoked as `$control-plane`,
+`$worker`, `$grill`, `$helper`, and `$shutdown`. Each is a thin boot
+sequence: connect to the `workflow` MCP server, load the role instructions
+from `workflow://instructions/<role>`, and declare the role with that
+harness (the project is resolved from the session cwd; within a harness,
+entry bodies are identical in every project). `.workflow/boot-instruction.md`
+remains the harness-neutral fallback boot entry.
 
 Helper is human-declarable only: an agent cannot declare or register
 itself as helper. The human binds a live session pid as helper from the
@@ -391,13 +394,13 @@ path and fight the v7 guard. After the import verifies and before the
 first v7 boot, move the leftovers to `.v6-attic/` (recoverable;
 permanent deletion is the human's call):
 
-- `.claude/skills/` v6 workflow skills; `.claude/commands/` and
-  `.codex/commands/` extras beyond the v7 declare set;
-  `.claude/plane.lock`, `.history/plane.lock`; `.claude/` settings
-  `.bak` files
+- `.claude/skills/` v6 workflow skills; `.claude/commands/` extras beyond
+  the v7 declare set; `.claude/plane.lock`, `.history/plane.lock`;
+  `.claude/` settings `.bak` files
 - `docs/workflow/**`; `.history/_bin/{linux,mac,windows}/`
 - `.workflow/` when it is a nested v6 template clone (own `.git`)
-- `.agents/skills/` v6 set (Codex) — remove or rewrite to v7
+- `.agents/skills/` extras beyond the v7 Codex declare set (`plane`,
+  `requirements-grill`, `workflow-init`, …)
 - watcher crontab / Task Scheduler poll entries
 
 Flag for human edit: v6 pointers in `CLAUDE.md` / `AGENTS.md`. Keep
@@ -546,9 +549,9 @@ sudo pg_ctlcluster 16 main stop   # start with: sudo pg_ctlcluster 16 main start
 - `seeds/` — seed data (form registry, transition table, agent roles, config
   defaults). Phase 1.
 - `board/` — the server-side rendered board. Phase 5.
-- `bootstrap/` — the shipped static resources (hook scripts, declare-set
-  commands for Claude and Codex, boot instruction, normalization
-  instruction). Installed project-scoped only.
+- `bootstrap/` — the shipped static resources (hook scripts, Claude
+  commands, Codex skills, boot instruction, normalization instruction).
+  Installed project-scoped only.
 - `static-manifest.json` — the shipped manifest for the static resources:
   app version + the static files with paths + sha256 (see §5.6).
 - `tests/` — the test suite (selftest + eval grow here). Phase 8.

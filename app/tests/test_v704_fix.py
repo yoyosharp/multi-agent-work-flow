@@ -386,7 +386,7 @@ def test_commands_installed_and_drift_repair_delivers(tmp_path: Path) -> None:
     assert not result["drifted"] and not result["missing"], result
 
 
-def test_codex_install_has_commands_and_drift_repair_delivers(
+def test_codex_install_has_skills_and_drift_repair_delivers(
     tmp_path: Path, monkeypatch
 ) -> None:
     home = tmp_path / "home"
@@ -395,26 +395,28 @@ def test_codex_install_has_commands_and_drift_repair_delivers(
     project = tmp_path / "project"
     project.mkdir()
     bootstrap.install_static_resources("codex", str(project))
-    # Codex mirrors Claude's declare-set static path, project-scoped only.
+    # Codex installs repo-scoped skills under .agents/skills, project-scoped only.
     assert not (project / ".claude").exists()
+    assert not (project / ".codex" / "commands").exists()
     assert not (home / ".codex").exists()
     for name in ("control-plane", "worker", "grill", "helper", "shutdown"):
-        command = project / ".codex" / "commands" / f"{name}.md"
-        assert command.is_file(), name
-        text = command.read_text(encoding="utf-8")
+        skill = project / ".agents" / "skills" / name / "SKILL.md"
+        assert skill.is_file(), name
+        text = skill.read_text(encoding="utf-8")
+        assert f"name: {name}" in text
         assert "workflow://instructions/" in text
-    plane_cmd = (project / ".codex" / "commands" / "control-plane.md").read_text(
+    plane_cmd = (project / ".agents" / "skills" / "control-plane" / "SKILL.md").read_text(
         encoding="utf-8"
     )
     assert "harness `codex`" in plane_cmd and "the `codex`" in plane_cmd
     assert "harness: claude" not in plane_cmd
-    helper_cmd = (project / ".codex" / "commands" / "helper.md").read_text(
+    helper_cmd = (project / ".agents" / "skills" / "helper" / "SKILL.md").read_text(
         encoding="utf-8"
     )
     assert "--harness codex" in helper_cmd
 
-    # Missing Codex commands are drift, and repair restores them.
-    victim = project / ".codex" / "commands" / "worker.md"
+    # Missing Codex skills are drift, and repair restores them.
+    victim = project / ".agents" / "skills" / "worker" / "SKILL.md"
     victim.unlink()
     result = bootstrap.drift_check("codex", str(project))
     assert str(victim) in result["missing"], result

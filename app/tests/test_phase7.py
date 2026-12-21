@@ -571,11 +571,11 @@ def test_bootstrap_files_exist_and_hooks_executable() -> None:
     for rel in (
         "boot-instruction.md",
         "claude/mcp.json",
-        "codex/commands/control-plane.md",
-        "codex/commands/worker.md",
-        "codex/commands/grill.md",
-        "codex/commands/helper.md",
-        "codex/commands/shutdown.md",
+        "codex/skills/control-plane/SKILL.md",
+        "codex/skills/worker/SKILL.md",
+        "codex/skills/grill/SKILL.md",
+        "codex/skills/helper/SKILL.md",
+        "codex/skills/shutdown/SKILL.md",
         "codex/mcp-servers.toml",
         "codex/hooks.json",
         "hooks/domain-guard.sh",
@@ -630,7 +630,7 @@ def test_bootstrap_install_and_drift(tmp_path: Path, monkeypatch) -> None:
             hooks = json.loads((project / ".codex" / "hooks.json").read_text(encoding="utf-8"))
             assert hooks["hooks"]["PreToolUse"]
             assert (project / ".codex" / "hooks" / "domain-guard.sh").exists()
-            assert (project / ".codex" / "commands" / "worker.md").exists()
+            assert (project / ".agents" / "skills" / "worker" / "SKILL.md").exists()
             assert (project / ".workflow" / "boot-instruction.md").exists()
         result = drift_check(harness, str(project))
         assert not result["drifted"] and not result["missing"], result

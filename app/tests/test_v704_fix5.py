@@ -228,22 +228,22 @@ def test_detect_pre_v7_leftovers(tmp_path):
     (tmp_path / ".claude" / "commands").mkdir(parents=True)
     (tmp_path / ".claude" / "commands" / "control-plane.md").write_text("v7")
     (tmp_path / ".claude" / "commands" / "requirements-grill.md").write_text("v6")
-    (tmp_path / ".codex" / "commands").mkdir(parents=True)
-    (tmp_path / ".codex" / "commands" / "control-plane.md").write_text("v7")
-    (tmp_path / ".codex" / "commands" / "requirements-grill.md").write_text("v6")
+    (tmp_path / ".agents" / "skills" / "worker").mkdir(parents=True)
+    (tmp_path / ".agents" / "skills" / "worker" / "SKILL.md").write_text("v7")
+    (tmp_path / ".agents" / "skills" / "workflow-init").mkdir(parents=True)
+    (tmp_path / ".agents" / "skills" / "workflow-init" / "SKILL.md").write_text("v6")
     (tmp_path / ".claude" / "plane.lock").write_text("host:1")
     (tmp_path / ".claude" / "settings.json.bak").write_text("{}")
     (tmp_path / "docs" / "workflow").mkdir(parents=True)
     (tmp_path / ".history" / "_bin" / "windows").mkdir(parents=True)
     (tmp_path / ".workflow" / ".git").mkdir(parents=True)
-    (tmp_path / ".agents" / "skills" / "shutdown").mkdir(parents=True)
     (tmp_path / "AGENTS.md").write_text("read docs/workflow/anchors.md")
     found = detect_pre_v7_leftovers(tmp_path)
     joined = "\n".join(found)
     for marker in (".claude/skills", ".claude/commands/ extras",
-                   ".codex/commands/ extras", "requirements-grill.md", "plane.lock",
+                   ".agents/skills/ extras", "requirements-grill.md", "plane.lock",
                    "settings.json.bak", "docs/workflow", "_bin/windows",
-                   ".workflow/", ".agents/skills", "AGENTS.md"):
+                   ".workflow/", "AGENTS.md"):
         assert marker in joined, marker
     warning = leftover_warning(tmp_path)
     assert warning and ".v6-attic" in warning
@@ -252,9 +252,10 @@ def test_detect_pre_v7_leftovers(tmp_path):
 def test_detect_leftovers_clean_repo(tmp_path):
     (tmp_path / ".claude" / "commands").mkdir(parents=True)
     (tmp_path / ".claude" / "commands" / "worker.md").write_text("v7")
-    (tmp_path / ".codex" / "commands").mkdir(parents=True)
-    (tmp_path / ".codex" / "commands" / "worker.md").write_text("v7")
-    (tmp_path / ".codex" / "commands" / "shutdown.md").write_text("v7")
+    (tmp_path / ".agents" / "skills" / "worker").mkdir(parents=True)
+    (tmp_path / ".agents" / "skills" / "worker" / "SKILL.md").write_text("v7")
+    (tmp_path / ".agents" / "skills" / "shutdown").mkdir(parents=True)
+    (tmp_path / ".agents" / "skills" / "shutdown" / "SKILL.md").write_text("v7")
     assert detect_pre_v7_leftovers(tmp_path) == []
     assert leftover_warning(tmp_path) is None
 

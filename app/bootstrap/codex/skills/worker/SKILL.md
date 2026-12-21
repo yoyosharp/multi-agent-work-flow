@@ -1,6 +1,6 @@
 ---
-description: Boot as a workflow worker on one task
-argument-hint: [task-id]
+name: worker
+description: Boot as a workflow worker on one task.
 ---
 
 You are a worker on task `$ARGUMENTS`. Boot sequence:

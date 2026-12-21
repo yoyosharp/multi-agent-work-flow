@@ -25,8 +25,8 @@ The bootstrap is static and local, per project and per harness:
   (b) the wake-gate hook (Claude UserPromptSubmit);
   (c) the static skill / minimal boot instruction (``.workflow/
       boot-instruction.md`` in the project);
-  (d) the declare-set command files (``.claude/commands/`` and
-      ``.codex/commands/`` in the project).
+  (d) the declare-set entry points (Claude ``.claude/commands/`` and
+      Codex repo skills ``.agents/skills/<name>/SKILL.md`` in the project).
 
 The bootstrap must NOT do: no state reads, no claims, no transitions, no
 form loading — all of those need the live app.
@@ -132,15 +132,15 @@ def installed_locations(harness: str, project_dir: str) -> dict[str, Path]:
         }
     if harness == "codex":
         hooks = project / ".codex" / "hooks"
-        commands = project / ".codex" / "commands"
+        skills = project / ".agents" / "skills"
         return {
             "hooks/domain-guard-codex.sh": hooks / "domain-guard.sh",
             "hooks/domain-guard-codex.ps1": hooks / "domain-guard.ps1",
-            "commands/control-plane.md": commands / "control-plane.md",
-            "commands/worker.md": commands / "worker.md",
-            "commands/grill.md": commands / "grill.md",
-            "commands/helper.md": commands / "helper.md",
-            "commands/shutdown.md": commands / "shutdown.md",
+            "codex/skills/control-plane/SKILL.md": skills / "control-plane" / "SKILL.md",
+            "codex/skills/worker/SKILL.md": skills / "worker" / "SKILL.md",
+            "codex/skills/grill/SKILL.md": skills / "grill" / "SKILL.md",
+            "codex/skills/helper/SKILL.md": skills / "helper" / "SKILL.md",
+            "codex/skills/shutdown/SKILL.md": skills / "shutdown" / "SKILL.md",
         }
     raise ValueError(f"no bootstrap layout for harness {harness!r} (known: claude, codex)")
 
@@ -696,6 +696,7 @@ def mcp_registration_entry(harness: str) -> Any | None:
 # normalization instruction (move to .v6-attic after import verifies).
 _V7_COMMANDS = {"control-plane.md", "worker.md", "grill.md",
                 "helper.md", "shutdown.md"}
+_V7_CODEX_SKILLS = {"control-plane", "worker", "grill", "helper", "shutdown"}
 
 
 def detect_pre_v7_leftovers(project_dir: str | Path) -> list[str]:
@@ -705,13 +706,12 @@ def detect_pre_v7_leftovers(project_dir: str | Path) -> list[str]:
     skills = project / ".claude" / "skills"
     if skills.is_dir() and any(skills.iterdir()):
         found.append(".claude/skills/ (v6 workflow skills)")
-    for harness_dir in (".claude", ".codex"):
-        commands = project / harness_dir / "commands"
-        if commands.is_dir():
-            extras = sorted(p.name for p in commands.glob("*.md")
-                            if p.name not in _V7_COMMANDS)
-            if extras:
-                found.append(f"{harness_dir}/commands/ extras: " + ", ".join(extras))
+    commands = project / ".claude" / "commands"
+    if commands.is_dir():
+        extras = sorted(p.name for p in commands.glob("*.md")
+                        if p.name not in _V7_COMMANDS)
+        if extras:
+            found.append(".claude/commands/ extras: " + ", ".join(extras))
     if (project / ".claude" / "plane.lock").exists():
         found.append(".claude/plane.lock")
     if (project / ".history" / "plane.lock").exists():
@@ -727,8 +727,11 @@ def detect_pre_v7_leftovers(project_dir: str | Path) -> list[str]:
     if (workflow_clone / ".git").exists():
         found.append(".workflow/ (nested v6 template clone)")
     agents_skills = project / ".agents" / "skills"
-    if agents_skills.is_dir() and any(agents_skills.iterdir()):
-        found.append(".agents/skills/ (Codex v6 skills — check each points at v7)")
+    if agents_skills.is_dir():
+        extras = sorted(p.name for p in agents_skills.iterdir()
+                        if p.name not in _V7_CODEX_SKILLS)
+        if extras:
+            found.append(".agents/skills/ extras: " + ", ".join(extras))
     for pointer in ("CLAUDE.md", "AGENTS.md"):
         path = project / pointer
         if path.is_file():
