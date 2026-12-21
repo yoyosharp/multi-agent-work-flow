@@ -160,9 +160,9 @@ def _validate_gate_and_verdict(
     """The gate must be a gate the task's form declares (with a verdict it
     declares), a waiver gate naming a DEFER finding, or "human-order"."""
     if not (gate or "").strip():
-        raise ValueError("fill_decision needs a gate")
+        raise ValueError("fill_decision needs a gate — gate is a form gates[] name; example: fill_decision(task_id='<task>', gate='charter', verdict='APPROVE', release=True)")
     if not (verdict or "").strip():
-        raise ValueError("fill_decision needs a verdict")
+        raise ValueError("fill_decision needs a verdict — one of the gate's declared verdicts; example: fill_decision(task_id='<task>', gate='charter', verdict='APPROVE', release=True)")
     if gate.startswith(WAIVE_GATE_PREFIX):
         if verdict != "WAIVE":
             raise ValueError(
@@ -202,7 +202,7 @@ def _parse_expires_at(expires_at: str | None) -> int | None:
         return iso_to_epoch(text)
     except ValueError:
         raise ValueError(
-            f"expires_at must be an ISO timestamp, got {expires_at!r}"
+            f"expires_at must be an ISO timestamp, got {expires_at!r}; example: expires_at='2026-12-22T09:00:00+07:00'"
         ) from None
 
 

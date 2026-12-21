@@ -111,7 +111,7 @@ def _latest_form(engine: Engine, form_id: str) -> dict[str, Any]:
         (form_id,),
     )
     if row is None:
-        raise ValueError(f"no such form: {form_id!r}")
+        raise ValueError(f"no such form: {form_id!r} — form_id is one of list_forms() (feature/bugfix/snippet-review), e.g. create_task(form_id='feature', goal='<charter>', project_id='<project>')")
     # The form's JSON columns are stored as TEXT (design §3.1): parse them
     # back into lists / objects at the fetch site.
     return parse_json_fields(
@@ -255,18 +255,18 @@ def create_task(
     use_actor(agent_id or "plane")
     require_role(engine, agent_id, "plane")
     if not goal or not goal.strip():
-        raise ValueError("create_task needs a non-empty goal")
+        raise ValueError("create_task needs a non-empty goal — the charter rides in goal; example: create_task(form_id='feature', goal='<goal, scope, criteria, gates, DoD>', project_id='<project>')")
     form = _latest_form(engine, form_id)
     project = engine.fetchone("SELECT 1 AS ok FROM projects WHERE project_id = %s", (project_id,))
     if project is None:
-        raise ValueError(f"no such project: {project_id!r} (add the project first)")
+        raise ValueError(f"no such project: {project_id!r} (add the project first — board Projects tab or `workflow-app init`)")
     _check_plane_scope_project(engine, agent_id, project_id)
     first_phase = (form.get("phases") or [{}])[0].get("phase")
     if not first_phase:
         raise ValueError(f"form {form_id!r} has no phases")
     slug = task_id or _generate_task_id(engine, goal)
     if engine.fetchone("SELECT 1 AS ok FROM tasks WHERE task_id = %s", (slug,)):
-        raise ValueError(f"task already exists: {slug!r}")
+        raise ValueError(f"task already exists: {slug!r} — pick a new task_id or omit it to auto-generate, e.g. create_task(form_id='feature', goal='<charter>', project_id='<project>')")
     with engine.transaction():
         now = now_epoch()
         engine.execute(
@@ -293,7 +293,7 @@ def update_task(
     use_actor(agent_id or "plane")
     require_role(engine, agent_id, "plane")
     if goal is None:
-        raise ValueError("update_task needs something to update (goal)")
+        raise ValueError("update_task needs something to update (goal) — example: update_task(task_id='<task>', goal='<revised charter>'); status/phase go through transition")
     task = _task_or_raise(engine, task_id)
     _check_plane_scope(engine, agent_id, task)
     require_not_parked(task)
@@ -366,7 +366,7 @@ def load_config_tool(
             if row["config_key"] == config_key:
                 return {"config_key": config_key, "value": row["config_value"],
                         "scope": row["scope"], "project_id": row.get("project_id")}
-        raise ValueError(f"no such config key: {config_key!r}")
+        raise ValueError(f"no such config key: {config_key!r} — load_config(project_id='<project>') lists the effective keys")
     return {"project_id": project_id, "config": effective,
             "app_version": __version__}
 
@@ -824,7 +824,7 @@ def ratify(
         (claim_id,),
     )
     if claim is None:
-        raise ValueError(f"no such claim: {claim_id}")
+        raise ValueError(f"no such claim: {claim_id} — claim_id is the integer id returned by claim, e.g. ratify(claim_id=42)")
     task = _task_or_raise(engine, claim["task_id"])
     _check_plane_scope(engine, agent_id, task)
     require_not_parked(task)
@@ -1039,7 +1039,7 @@ def transition(
     phases = form.get("phases") or []
     names = [entry.get("phase") for entry in phases]
     if phase is None and to_status is None:
-        raise ValueError("transition needs a target phase or a to_status")
+        raise ValueError("transition needs a target phase or a to_status — example: transition(task_id='<task>', phase='review'); cancel: transition(task_id='<task>', to_status='CANCEL', evidence='<human order>')")
     if phase is None:
         # Status-only move: only CANCEL.
         if to_status != "CANCEL":
@@ -1048,7 +1048,7 @@ def transition(
             )
         if not (evidence or "").strip():
             raise ValueError(
-                "cancelling a task needs evidence (the human's order / reason)"
+                "cancelling a task needs evidence (the human's order / reason) — example: transition(task_id='<task>', to_status='CANCEL', evidence='<human order>')"
             )
         if not _status_change_legal(engine, task, task["status"], "CANCEL"):
             raise ValueError(
@@ -1112,7 +1112,7 @@ def transition(
                 "backward)"
             )
         if not (evidence or "").strip():
-            raise ValueError("reopening a DONE task needs evidence (the CR)")
+            raise ValueError("reopening a DONE task needs evidence (the CR) — example: transition(task_id='<task>', phase='impl', evidence='<CR reference>')")
     else:
         raise ValueError(f"task {task_id!r} is already at phase {phase!r}")
     if not _status_change_legal(engine, task, task["status"], target_status):

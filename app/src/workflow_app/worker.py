@@ -503,7 +503,7 @@ def submit_artifact(
             f"not {effective_phase!r}"
         )
     if content_ref is None or not str(content_ref).strip():
-        raise ValueError("submit_artifact needs a content_ref")
+        raise ValueError("submit_artifact needs a content_ref — example: submit_artifact(task_id='<task>', name='plan.md', content_ref='.history/<task>/plan.md', agent_id='<your agent_id>')")
     if name in COMMIT_LIST_ARTIFACTS:
         try:
             shas = json.loads(content_ref)
@@ -616,7 +616,7 @@ def log_work(
     require_role(engine, agent_id, "worker")
     require_not_parked(_task_or_raise(engine, task_id))
     if not (entry or "").strip():
-        raise ValueError("log_work needs a non-empty entry")
+        raise ValueError("log_work needs a non-empty entry — example: log_work(task_id='<task>', entry='<what changed>', agent_id='<your agent_id>')")
     with engine.transaction():
         row = engine.fetchone(
             """INSERT INTO worklog (task_id, agent_id, entry, created_at)
@@ -654,9 +654,9 @@ def send_inbox(
             f"(expected one of {', '.join(ROLES)})"
         )
     if not (message_type or "").strip():
-        raise ValueError("send_inbox needs a message_type")
+        raise ValueError("send_inbox needs a message_type — example: send_inbox(task_id='<task>', recipient_role='plane', message_type='status', body={'text': '...'}, agent_id='<your agent_id>')")
     if body is not None and not isinstance(body, dict):
-        raise ValueError("send_inbox body must be a JSON object")
+        raise ValueError("send_inbox body must be a JSON object — example: body={'text': '...'}")
     with engine.transaction():
         row = engine.fetchone(
             """INSERT INTO inbox (task_id, sender, recipient_role, message_type, body, status, created_at)
@@ -688,7 +688,7 @@ def ask_qa(
     task = _task_or_raise(engine, task_id)
     require_not_parked(task)
     if not (question or "").strip():
-        raise ValueError("ask_qa needs a non-empty question")
+        raise ValueError("ask_qa needs a non-empty question — example: ask_qa(task_id='<task>', question='<question>', agent_id='<your agent_id>', slot_ref='Q1')")
     from workflow_app.decisiveness import check_escalation
 
     check_escalation(engine, task, "Q", slot_ref or question.strip(),
@@ -734,14 +734,14 @@ def record_review(
     if not isinstance(findings, list) or not all(
         isinstance(finding, dict) for finding in findings
     ):
-        raise ValueError("findings must be a list of objects")
+        raise ValueError("findings must be a list of objects — example: findings=[{'severity': 'major', 'text': '...'}], or [] for none")
     review = engine.fetchone(
         """SELECT review_id, task_id, phase, reviewer, verdict, findings
            FROM reviews WHERE review_id = %s""",
         (review_id,),
     )
     if review is None:
-        raise ValueError(f"no such review slot: {review_id}")
+        raise ValueError(f"no such review slot: {review_id} — review_id is the integer id from request_review, e.g. record_review(review_id=42, verdict='PASS', agent_id='<your agent_id>')")
     require_not_parked(_task_or_raise(engine, review["task_id"]))
     if review.get("verdict") is not None:
         raise ValueError(
@@ -792,7 +792,7 @@ def heartbeat(engine: Engine, agent_id: str | None = None,
     """
     use_actor(agent_id or "worker")
     if agent_id is None:
-        raise ValueError("heartbeat needs an agent_id (register first)")
+        raise ValueError("heartbeat needs an agent_id (register first) — example: heartbeat(agent_id='<your agent_id from declare_role>')")
     agent = engine.fetchone(
         "SELECT agent_id, role, task_id, node_id FROM agents WHERE agent_id = %s",
         (agent_id,),
@@ -873,7 +873,7 @@ def liveness(
             )
     else:
         raise ValueError(
-            "liveness needs an agent_id, a task_id, or a caller (agent_id)"
+            "liveness needs an agent_id, a task_id, or a caller (agent_id) — example: liveness(task_id='<task>')"
         )
     out: list[dict[str, Any]] = []
     now = now_epoch()

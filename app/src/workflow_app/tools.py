@@ -84,7 +84,7 @@ def _parse_since(since: str | None) -> int | None:
     try:
         return iso_to_epoch(since)
     except ValueError:
-        raise ValueError(f"since must be an ISO timestamp, got {since!r}") from None
+        raise ValueError(f"since must be an ISO timestamp, got {since!r}; example: since='2026-12-21T09:00:00+07:00'") from None
 
 
 def list_tasks(
@@ -140,7 +140,7 @@ def get_task(engine: Engine, task_id: str) -> dict[str, Any]:
         (task_id,),
     )
     if task is None:
-        raise ValueError(f"no such task: {task_id!r}")
+        raise ValueError(f"no such task: {task_id!r} — task_id is the slug from list_tasks, e.g. get_task(task_id='2026-12-21-example-task')")
     form = engine.fetchone(
         """SELECT form_id, form_version, schema_version, phases, gates, artifacts,
                   charter_requirements, done_criteria, carve_outs, slot_policy
@@ -194,7 +194,7 @@ def get_notices(
             (notice_id,),
         )
         if row is None:
-            raise ValueError(f"no such notice: {notice_id}")
+            raise ValueError(f"no such notice: {notice_id} — notice_id is the integer id from get_notices, e.g. get_notices(notice_id=42)")
         return [_serialise({**row, **_body_fields(row.get("body"), detail=True)})]
     where = ["is_pending"]
     params: list[Any] = []
@@ -266,7 +266,7 @@ def get_inbox(
             (inbox_id,),
         )
         if row is None:
-            raise ValueError(f"no such inbox entry: {inbox_id}")
+            raise ValueError(f"no such inbox entry: {inbox_id} — inbox_id is the integer id from get_inbox, e.g. get_inbox(inbox_id=42)")
         return [_serialise({**row, **_body_fields(row.get("body"), detail=True)})]
     where = [status_where]
     params: list[Any] = list(status_params)
@@ -332,7 +332,7 @@ def get_form(engine: Engine, form_id: str, form_version: int | None = None) -> d
             (form_id, form_version),
         )
     if row is None:
-        raise ValueError(f"no such form: {form_id!r} (version {form_version})")
+        raise ValueError(f"no such form: {form_id!r} (version {form_version}) — form_id is one of list_forms(), e.g. get_form(form_id='feature')")
     return _serialise(parse_json_fields(
         row, "phases", "gates", "artifacts", "charter_requirements",
         "done_criteria", "carve_outs", "slot_policy",

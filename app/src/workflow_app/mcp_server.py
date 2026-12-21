@@ -156,6 +156,48 @@ def _text(value: str | list[str] | dict[str, Any] | None) -> str | None:
     return json.dumps(value)
 
 
+# One compact example call per tool. Appended to every tool description
+# (prevents the wrong call) and to every tool error that does not already
+# carry one (fixes it in one retry) — agents must not need to
+# reverse-engineer the contract from app source after a refusal.
+TOOL_EXAMPLES = {
+    "list_tasks": "list_tasks(status='IN_PROGRESS', limit=20)",
+    "health_check": "health_check()",
+    "status": "status(agent_id='<your agent_id>')",
+    "metrics": "metrics(agent_id='<your agent_id>')",
+    "get_task": "get_task(task_id='2026-12-21-example-task')",
+    "get_notices": "get_notices(recipient_role='plane', limit=20)",
+    "get_inbox": "get_inbox(recipient_role='worker', since='<boot ISO time>')",
+    "list_forms": "list_forms()",
+    "get_form": "get_form(form_id='feature')",
+    "declare_role": "declare_role(role='worker', task_id='<task>', pid=<pid>, harness='claude', cwd='<repo path>')",
+    "register_agent": "register_agent(pid=<pid>, harness='claude', role='worker', task_id='<task>')",
+    "create_task": "create_task(form_id='feature', goal='<full charter text>', project_id='<project>')",
+    "update_task": "update_task(task_id='<task>', goal='<revised charter text>')",
+    "load_config": "load_config(project_id='<project>')  # read; add config_key+config_value to set",
+    "spawn": "spawn(role='worker', task_id='<task>', phase='impl')",
+    "ratify": "ratify(claim_id=<id from claim>)",
+    "closecheck": "closecheck(task_id='<task>', evidence={'output_tail': '<verbatim tail>'})",
+    "transition": "transition(task_id='<task>', phase='review')  # cancel: transition(task_id='<task>', to_status='CANCEL', evidence='<human order>')",
+    "request_review": "request_review(task_id='<task>', phase='review')",
+    "prepare_delivery": "prepare_delivery(task_id='<task>')  # task must be DONE",
+    "fill_decision": "fill_decision(task_id='<task>', gate='charter', verdict='APPROVE', release=True)",
+    "release_decision": "release_decision(decision_id=<id from fill_decision>)",
+    "claim": "claim(task_id='<task>', phase='<current phase>', reason='<evidence>', agent_id='<your agent_id>')",
+    "submit_artifact": "submit_artifact(task_id='<task>', name='plan.md', content_ref='.history/<task>/plan.md', agent_id='<your agent_id>')",
+    "log_work": "log_work(task_id='<task>', entry='<what changed>', agent_id='<your agent_id>')",
+    "send_inbox": "send_inbox(task_id='<task>', recipient_role='plane', message_type='status', body={'text': '...'}, agent_id='<your agent_id>')",
+    "ask_qa": "ask_qa(task_id='<task>', question='<question>', agent_id='<your agent_id>', slot_ref='Q1')",
+    "resolve_slot": "resolve_slot(task_id='<task>', slot_type='Q', slot_ref='Q1', outcome='failed', summary='<what you tried>', agent_id='<your agent_id>')",
+    "record_review": "record_review(review_id=<id>, verdict='PASS', findings=[], agent_id='<your agent_id>')",
+    "heartbeat": "heartbeat(agent_id='<your agent_id>')",
+    "node_pause": "node_pause()  # read status; node_pause(paused=True) winds the node down",
+    "liveness": "liveness(task_id='<task>')",
+    "ack_decision": "ack_decision(inbox_id=<id>, agent_id='<your agent_id>')",
+    "ack_notice": "ack_notice(notice_id=<id>, agent_id='<your agent_id>')  # bulk: ack_notice(notice_type='diff', agent_id=...)",
+}
+
+
 F = TypeVar("F", bound=Callable[..., Any])
 
 
@@ -183,6 +225,9 @@ def _surface_errors(
             message = str(exc).strip()
             if not message:
                 message = type(exc).__name__
+            example = TOOL_EXAMPLES.get(fn.__name__)
+            if example and "example:" not in message.lower():
+                message = f"{message} | correct use — example: {example}"
             raise error_type(message) from exc
 
     return wrapper  # type: ignore[return-value]
@@ -298,6 +343,9 @@ def build_server(config: Config | None = None) -> MCPServer:
         """@server.tool() with error surfacing (see _surface_errors)."""
 
         def register(fn: F) -> F:
+            example = TOOL_EXAMPLES.get(fn.__name__)
+            if example and "Example:" not in (fn.__doc__ or ""):
+                fn.__doc__ = f"{(fn.__doc__ or '').strip()} Example: {example}."
             return server.tool()(_surface_errors(fn))
 
         return register
