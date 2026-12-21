@@ -139,3 +139,37 @@ def test_slot_phase_stamped_and_in_phase_modal(engine):
     assert "TO FILL" in detail
     assert 'id="artifact-modal"' in detail
     assert detail.index("TO FILL") < detail.index("Worklog")
+
+
+class _FakeEngine:
+    def __init__(self, ref, repo=None):
+        self.ref, self.repo = ref, repo
+    def fetchone(self, sql, params=()):
+        if "FROM artifacts" in sql:
+            return {"name": "plan.md", "phase": "plan", "kind": "document",
+                    "content_ref": self.ref, "project_id": PROJECT}
+        if "project_locations" in sql:
+            return {"repo": self.repo} if self.repo else None
+        return None
+
+
+def test_inline_document_ref_renders_as_markdown():
+    from workflow_app.board import _artifact_content_html
+    doc = "# PLAN — task (rev 1)\n\n" + ("body line\n" * 400)
+    status, body = _artifact_content_html(_FakeEngine(doc), "t", 1, NODE)
+    assert status == 200 and "PLAN" in body and "inline document" in body
+
+
+def test_inline_document_ref_oversized_falls_back():
+    from workflow_app.board import _artifact_content_html
+    doc = "# big\n" + ("x" * 200_001)
+    status, body = _artifact_content_html(_FakeEngine(doc), "t", 1, NODE)
+    assert status == 200 and "over the 200 KB render cap" in body
+
+
+def test_long_single_line_ref_no_newline_cannot_raise(tmp_path):
+    from workflow_app.board import _artifact_content_html
+    ref = "y" * 6000
+    status, body = _artifact_content_html(
+        _FakeEngine(ref, repo=str(tmp_path)), "t", 1, NODE)
+    assert status == 200 and "not a readable file" in body

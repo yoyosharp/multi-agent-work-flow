@@ -974,10 +974,16 @@ def _artifact_content_html(engine: Engine, task_id: str, artifact_id: int,
     )
     if row is None:
         return 404, "<p>No such artifact.</p>"
+    ref = (row.get("content_ref") or "").strip()
+    # Header ref display: an inline document must not dump itself here.
+    if "\n" in ref or len(ref) > 120:
+        first = ref.splitlines()[0][:80] if ref else ""
+        ref_display = f"{first}… (inline document, {len(ref)} chars)"
+    else:
+        ref_display = ref
     head = (f"<h2>{_escape(row['name'])}</h2>"
             f"<p class=\"supporting\">phase {_escape(row['phase'] or '')} · "
-            f"{_escape(row['kind'] or '')} · ref <code>{_escape(row['content_ref'] or '')}</code></p>")
-    ref = (row.get("content_ref") or "").strip()
+            f"{_escape(row['kind'] or '')} · ref <code>{_escape(ref_display)}</code></p>")
     # Commit-list artifacts store a JSON list of SHAs.
     try:
         parsed = json.loads(ref)
@@ -986,17 +992,28 @@ def _artifact_content_html(engine: Engine, task_id: str, artifact_id: int,
     if isinstance(parsed, list):
         items = "".join(f"<li><code>{_escape(item)}</code></li>" for item in parsed)
         return 200, head + f"<ul>{items}</ul>"
+    # Inline document: workers who cannot write .history submit the full
+    # markdown as content_ref. A newline can never be a repo-relative
+    # path, and treating it as one raises ENAMETOOLONG on Linux.
+    if "\n" in ref:
+        if len(ref) > 200_000:
+            return 200, head + (f"<p>Inline document is {len(ref)} chars, "
+                                "over the 200 KB render cap — not rendered.</p>")
+        return 200, head + _render_markdown(ref)
     location = engine.fetchone(
         """SELECT repo FROM project_locations
            WHERE project_id = %s AND node_id = %s""",
         (row["project_id"], node_id),
     ) if node_id else None
     if location and location.get("repo") and ref:
-        repo = Path(location["repo"]).resolve()
-        candidate = (repo / ref).resolve() if not Path(ref).is_absolute() else Path(ref).resolve()
-        if candidate.is_file() and repo in candidate.parents:
-            text = candidate.read_text(encoding="utf-8", errors="replace")[:200_000]
-            return 200, head + _render_markdown(text)
+        try:
+            repo = Path(location["repo"]).resolve()
+            candidate = (repo / ref).resolve() if not Path(ref).is_absolute() else Path(ref).resolve()
+            if candidate.is_file() and repo in candidate.parents:
+                text = candidate.read_text(encoding="utf-8", errors="replace")[:200_000]
+                return 200, head + _render_markdown(text)
+        except OSError:
+            pass  # pathological ref (ENAMETOOLONG etc.) — fall through
     return 200, head + ("<p>The artifact content is not a readable file in "
                         "this node's repo — the recorded reference above is "
                         "what the app holds.</p>")

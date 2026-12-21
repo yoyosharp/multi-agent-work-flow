@@ -92,7 +92,7 @@ def test_seeds_load() -> None:
         assert seeded["forms"] == 6
         assert seeded["transitions"] == 16
         assert seeded["agent_roles"] == 4
-        assert seeded["config"] == 8
+        assert seeded["config"] == 9
         assert seeded["guard_policy"] == 1
         forms = engine.fetchall("SELECT form_id, form_version FROM forms ORDER BY form_id, form_version")
         assert [(row["form_id"], row["form_version"]) for row in forms] == [
@@ -112,6 +112,7 @@ def test_seeds_load() -> None:
             "SELECT config_key FROM config WHERE scope = 'global' ORDER BY config_key"
         )
         assert [row["config_key"] for row in config] == [
+            "artifact_budget_chars",
             "ladder.backoff_after",
             "ladder.challenge_window",
             "ladder.hot",
@@ -154,7 +155,7 @@ def test_seeds_are_idempotent() -> None:
             "forms": 6,
             "transitions": 16,
             "agent_roles": 4,
-            "config_global": 8,
+            "config_global": 9,
         }
     finally:
         engine.close()
@@ -248,6 +249,10 @@ def test_migrations_roll_forward_and_back() -> None:
         assert "0025_slot_phase" in applied_migrations(engine)
         assert "0026_notice_ack_templates" in applied_migrations(engine)
         assert "0027_tool_error_discipline_templates" in applied_migrations(engine)
+        assert "0028_review_dispatch_template" in applied_migrations(engine)
+        assert "0029_artifact_budget" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0029_artifact_budget")
+        rollback_migration(engine, MIGRATIONS_DIR, "0028_review_dispatch_template")
         rollback_migration(engine, MIGRATIONS_DIR, "0027_tool_error_discipline_templates")
         rollback_migration(engine, MIGRATIONS_DIR, "0026_notice_ack_templates")
         rollback_migration(engine, MIGRATIONS_DIR, "0025_slot_phase")
@@ -283,6 +288,8 @@ def test_migrations_roll_forward_and_back() -> None:
             "0022_decisiveness", "0023_app_version", "0024_node_pause",
             "0025_slot_phase", "0026_notice_ack_templates",
             "0027_tool_error_discipline_templates",
+            "0028_review_dispatch_template",
+            "0029_artifact_budget",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)

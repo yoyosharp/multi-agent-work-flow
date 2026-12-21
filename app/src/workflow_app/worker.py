@@ -66,6 +66,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from typing import Any
 
 from workflow_app.audit import record_audit
@@ -91,6 +92,15 @@ ROW_ARTIFACT_TOOLS = {
 
 # Document artifacts whose content_ref is a JSON array of commit SHAs.
 COMMIT_LIST_ARTIFACTS = ("impl-commits", "fix-commits", "TEST_-commits")
+
+# Artifact size budget (2026-12-21): submit_artifact warns — never
+# refuses — when an artifact exceeds the configured budget. The value
+# lives in config (artifact_budget_chars, global default seeded,
+# project row overrides); a charter line `artifact_budget_chars: <n>`
+# in task.goal overrides both. This constant is only the fallback
+# when no config row exists (pre-0029 DB).
+DEFAULT_ARTIFACT_BUDGET_CHARS = 8000
+_CHARTER_BUDGET_RE = re.compile(r"artifact_budget_chars\s*[:=]\s*(\d+)")
 
 
 def _serialise(row: dict[str, Any]) -> dict[str, Any]:
@@ -460,6 +470,110 @@ def resolve_artifact_ref(
     return os.path.join(repo, ref)
 
 
+def _artifact_budget_chars(engine: Engine, task: dict[str, Any]) -> int:
+    """The size budget for this task's artifacts: charter line in
+    task.goal wins, then project config row, then global, then the
+    built-in default (pre-0029 DB with no config row)."""
+    match = _CHARTER_BUDGET_RE.search(task.get("goal") or "")
+    if match:
+        budget = int(match.group(1))
+        if budget > 0:
+            return budget
+    rows = engine.fetchall(
+        """SELECT scope, config_value FROM config
+           WHERE config_key = 'artifact_budget_chars'
+             AND (scope = 'global' OR project_id = %s)
+           ORDER BY scope""",
+        (task["project_id"],),
+    )
+    value: Any = None
+    for row in rows:  # global first, project overwrites
+        value = parse_json(row.get("config_value"))
+    try:
+        budget = int(value) if value is not None else DEFAULT_ARTIFACT_BUDGET_CHARS
+    except (TypeError, ValueError):
+        return DEFAULT_ARTIFACT_BUDGET_CHARS
+    return budget if budget > 0 else DEFAULT_ARTIFACT_BUDGET_CHARS
+
+
+def _artifact_content_size(
+    engine: Engine, task: dict[str, Any], name: str,
+    content_ref: str, agent_id: str | None, budget: int,
+) -> int | None:
+    """Measured artifact size in chars, or None when unmeasurable.
+
+    Inline document refs (newline in the ref, per the board's rule)
+    measure as their own length. File refs stat when readable on this
+    node — absolute as-is, repo-relative against the worker node's
+    repo for the project (any node's repo as fallback). Commit lists
+    are SHA arrays, not prose: unmeasured. A non-file ref longer than
+    any plausible path is an inline document without newlines and
+    measures as its length; a short unreadable ref is skipped.
+    """
+    if name in COMMIT_LIST_ARTIFACTS:
+        return None
+    ref = str(content_ref)
+    if "\n" in ref:
+        return len(ref)
+    candidates: list[str] = []
+    if os.path.isabs(ref):
+        candidates.append(ref)
+    else:
+        node_id = None
+        if agent_id is not None:
+            worker = engine.fetchone(
+                "SELECT node_id FROM agents WHERE agent_id = %s", (agent_id,)
+            )
+            node_id = worker.get("node_id") if worker is not None else None
+        locations = engine.fetchall(
+            """SELECT repo FROM project_locations WHERE project_id = %s
+               ORDER BY (node_id = %s) DESC, node_id""",
+            (task["project_id"], node_id),
+        )
+        candidates.extend(
+            os.path.join(loc["repo"], ref) for loc in locations if loc.get("repo")
+        )
+        candidates.append(ref)
+    for candidate in candidates:
+        try:
+            if os.path.isfile(candidate):
+                return os.path.getsize(candidate)
+        except OSError:
+            continue
+    return len(ref) if len(ref) > budget else None
+
+
+def _artifact_budget_warning(
+    engine: Engine, task: dict[str, Any], name: str,
+    content_ref: str, agent_id: str | None,
+) -> dict[str, Any] | None:
+    """Warning fields when the artifact exceeds its budget, else None.
+
+    Never raises: the submission is already recorded when this runs,
+    and a measuring failure must not turn a recorded submit into an
+    error the worker retries against.
+    """
+    try:
+        budget = _artifact_budget_chars(engine, task)
+        size = _artifact_content_size(engine, task, name, content_ref, agent_id, budget)
+    except Exception:
+        return None
+    if size is None or size <= budget:
+        return None
+    return {
+        "artifact_size_chars": size,
+        "artifact_budget_chars": budget,
+        "warning": (
+            f"artifact {name!r} is {size} chars, over the {budget}-char "
+            "budget — trim to the point (verdict first, evidence by "
+            "pointer, cut bullets that change no decision) and resubmit, "
+            "or keep the size only when the evidence load genuinely "
+            "requires it and say so in the artifact; the submission is "
+            "recorded, not refused"
+        ),
+    }
+
+
 def submit_artifact(
     engine: Engine,
     task_id: str,
@@ -477,6 +591,11 @@ def submit_artifact(
     of an earlier phase may be backfilled by the worker holding the
     task's current-phase claim (imported tasks resumed past a phase;
     commit lists are not imported).
+
+    Size budget (2026-12-21): an artifact over the configured
+    artifact_budget_chars still records; the result carries a warning
+    naming size vs budget with the trim instruction. Never a refusal —
+    evidence-heavy artifacts may legitimately exceed.
     """
     use_actor(agent_id or "worker")
     require_role(engine, agent_id, "worker")
@@ -594,7 +713,11 @@ def submit_artifact(
         record_audit(engine, "artifact", str(row["artifact_id"]),
                      f"backfill:{name}" if backfill else f"submit:{name}",
                      agent_id or "worker")
-    return _serialise(row)
+    result = _serialise(row)
+    warning = _artifact_budget_warning(engine, task, name, content_ref, agent_id)
+    if warning is not None:
+        result.update(warning)
+    return result
 
 
 # ---------------------------------------------------------------------------

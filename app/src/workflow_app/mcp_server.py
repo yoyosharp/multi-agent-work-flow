@@ -656,7 +656,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         content_ref: str | list[str] | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Submit a document artifact for a phase (worker-only). The worker must hold a claim for the task + phase. Commit-list artifacts (impl-commits, fix-commits, TEST_-commits) take the SHAs as a list or as a JSON array string."""
+        """Submit a document artifact for a phase (worker-only). The worker must hold a claim for the task + phase. Commit-list artifacts (impl-commits, fix-commits, TEST_-commits) take the SHAs as a list or as a JSON array string. An artifact over the configured size budget (artifact_budget_chars) still records; the result carries a warning naming size vs budget — trim and resubmit, or keep only when evidence load requires it."""
         # The MCP SDK pre-parses a JSON-looking string into a list for any
         # field whose annotation is not exactly `str` (pre_parse_json), so
         # a commit list sent as '["abc123"]' arrives as ['abc123'] — accept
