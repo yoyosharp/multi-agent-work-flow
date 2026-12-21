@@ -17,13 +17,13 @@
       "src": "hooks/domain-guard-codex.sh",
       "dest": ".codex/hooks/domain-guard.sh",
       "harness": "codex",
-      "sha256": "30b57d0975a9fad25ea598fc6bcf32cf58d931e7a026b97f1c01b11acbeb0bfa"
+      "sha256": "6c59ae6703f4ec8bf1d0ecde88a95a76da5025b16bd767df41939c431ea8bfd3"
     },
     {
       "src": "hooks/domain-guard.ps1",
       "dest": ".claude/hooks/domain-guard.ps1",
       "harness": "claude",
-      "sha256": "201f8af8d33a5d4dfe4c6690cfd8db70035ecba669b585cc9d34b63ae6b8ed12"
+      "sha256": "59fb0db0b4d4bb0edb11a4661bf8ced600c4d90b25467ce7ced50cf429e8fcf1"
     },
     {
       "src": "hooks/wake-gate.ps1",
@@ -35,7 +35,7 @@
       "src": "hooks/domain-guard-codex.ps1",
       "dest": ".codex/hooks/domain-guard.ps1",
       "harness": "codex",
-      "sha256": "10e788d6ce8ebc2f29ac09e4634c79f9f5fc2f1266764997760f594c4f47251d"
+      "sha256": "ba2d43bb166a4c806e82651d344e587de9e821e6f612d4de068dff78e29cf0cc"
     },
     {
       "src": "boot-instruction.md",
@@ -72,6 +72,36 @@
       "dest": ".claude/commands/shutdown.md",
       "harness": "claude",
       "sha256": "9bc3b3806e4eb7b7c165deec1d2b0c80e3e3594c6cfd91f7ff7ed8a07f2e843f"
+    },
+    {
+      "src": "codex/skills/control-plane/SKILL.md",
+      "dest": ".agents/skills/control-plane/SKILL.md",
+      "harness": "codex",
+      "sha256": "de868504674adff9d587aac8bb3c8a96d87c0c2f93a444d52c6f38feb3f2c8a6"
+    },
+    {
+      "src": "codex/skills/worker/SKILL.md",
+      "dest": ".agents/skills/worker/SKILL.md",
+      "harness": "codex",
+      "sha256": "34ef2b067fc302c8da03e9272f82469cc3f0e34d48a679b33a0ae6f798fe9460"
+    },
+    {
+      "src": "codex/skills/grill/SKILL.md",
+      "dest": ".agents/skills/grill/SKILL.md",
+      "harness": "codex",
+      "sha256": "5d27d2072848ebe561f035205e08a15ba2b904a69332ea4850ef8c6e8f9271bb"
+    },
+    {
+      "src": "codex/skills/helper/SKILL.md",
+      "dest": ".agents/skills/helper/SKILL.md",
+      "harness": "codex",
+      "sha256": "24bb421e85b573a3c7f5a66baf277c05cd9b597cf70c903fbd7bc535fd571acb"
+    },
+    {
+      "src": "codex/skills/shutdown/SKILL.md",
+      "dest": ".agents/skills/shutdown/SKILL.md",
+      "harness": "codex",
+      "sha256": "c76b337d8b9ddb911f6b65d88d19757b58a94e9052cd507d01afb3117ffb3132"
     }
   ]
 }

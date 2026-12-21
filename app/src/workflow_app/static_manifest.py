@@ -9,9 +9,9 @@ installed manifest and the current manifest, computes the diff
 
 The manifest covers the standalone static files ``init`` installs into a
 project: the hook scripts, the static skill (the minimal boot
-instruction), and the declare-set command files (.claude/commands/ —
-/control-plane, /worker, /grill, /helper, /shutdown; Claude only, Codex has no
-project-scoped command mechanism). The merged configs (the hook settings in
+instruction), Claude's declare-set commands (``.claude/commands/``), and
+Codex's declare-set skills (``.agents/skills/*/SKILL.md`` — control-plane,
+worker, grill, helper, shutdown). The merged configs (the hook settings in
 ``.claude/settings.json`` / ``.codex/hooks.json``) are not standalone files
 — the merge functions in ``bootstrap.py`` handle them, and the drift check
 verifies them. The MCP registration is global, not a static file, so it is
@@ -52,9 +52,9 @@ INSTALLED_MANIFEST_NAME = ".workflow/static-manifest.json"
 
 # The static files, as (src relative to the bootstrap tree, dest relative
 # to the project dir, harness). "both" means every harness gets it. The
-# declare-set commands are Claude-only: Codex custom prompts are global
-# (~/.codex/prompts), and a global install is refused by design — Codex
-# sessions boot from the boot instruction instead.
+# declare-set entry points are installed project-scoped for both harnesses:
+# Claude commands under .claude/commands/, Codex repo-scoped skills under
+# .agents/skills/<name>/SKILL.md.
 STATIC_FILES: tuple[tuple[str, str, str], ...] = (
     ("hooks/domain-guard.sh", ".claude/hooks/domain-guard.sh", "claude"),
     ("hooks/wake-gate.sh", ".claude/hooks/wake-gate.sh", "claude"),
@@ -68,6 +68,11 @@ STATIC_FILES: tuple[tuple[str, str, str], ...] = (
     ("commands/grill.md", ".claude/commands/grill.md", "claude"),
     ("commands/helper.md", ".claude/commands/helper.md", "claude"),
     ("commands/shutdown.md", ".claude/commands/shutdown.md", "claude"),
+    ("codex/skills/control-plane/SKILL.md", ".agents/skills/control-plane/SKILL.md", "codex"),
+    ("codex/skills/worker/SKILL.md", ".agents/skills/worker/SKILL.md", "codex"),
+    ("codex/skills/grill/SKILL.md", ".agents/skills/grill/SKILL.md", "codex"),
+    ("codex/skills/helper/SKILL.md", ".agents/skills/helper/SKILL.md", "codex"),
+    ("codex/skills/shutdown/SKILL.md", ".agents/skills/shutdown/SKILL.md", "codex"),
 )
 
 

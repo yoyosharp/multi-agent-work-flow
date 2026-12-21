@@ -135,7 +135,7 @@ def test_shipped_manifest_lists_files_with_sha256() -> None:
 
     manifest = build_shipped_manifest()
     assert manifest["app_version"] == APP_VERSION
-    assert len(manifest["files"]) == 12
+    assert len(manifest["files"]) == 17
     for entry in manifest["files"]:
         assert entry["sha256"]
         assert (BOOTSTRAP_DIR / entry["src"]).is_file()

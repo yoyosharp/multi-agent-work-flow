@@ -36,8 +36,9 @@ def heartbeat_loop(
 ) -> None:
     """The daemon's single heartbeat loop (design §2.5): the only periodic
     DB poller — one thread, one interval. Jobs run in order each cycle:
-    (1) MCP version check, (2) wake checks for Codex-like agents (not
-    built — an explicit no-op, kept as the slot the path lands in),
+    (1) MCP version check, (2) Codex queue wake (push a wake message
+    into live Codex sessions with pending work — Codex has no
+    in-session scheduler; Claude agents keep the wake-gate ladder),
     (3) consume this node's pending spawn notices, (4) ON_STALE
     marking (design §5.8), (5) token-usage collection (byte-capped
     drain, so a backlog first-ingest cannot block spawns). All future periodic work goes into this same
@@ -71,9 +72,15 @@ def heartbeat_loop(
                             " — MCP refuses to serve until the app is updated",
                             check.get("server_version"), check.get("db_version"),
                         )
-                # (2) Wake checks for Codex-like agents: not built yet.
-                # The wake path is the Claude-only wake-gate hook, and
-                # agents pull via get_notices. No-op by design.
+                # (2) Codex queue wake: queue a wake message into each
+                # live Codex session on this node with pending work
+                # (event-driven: once per pending-signature change,
+                # failures retried capped; logged, never fatal).
+                try:
+                    from workflow_app.codex_wake import queue_codex_wakes
+                    queue_codex_wakes(engine, node_id, logger=log)
+                except Exception:  # noqa: BLE001 — never kill the loop
+                    log.exception("codex queue wake failed (loop continues)")
                 # (3) Consume this node's pending spawn notices.
                 for result in consume_spawn_notices(engine, harness, log_dir, node_id):
                     if result.get("spawned"):
@@ -177,9 +184,9 @@ class Daemon:
             time.sleep(0.01)
 
     def _heartbeat(self) -> None:
-        """The single heartbeat loop: MCP version check, wake checks
-        (not built), consume this node's spawn notices, ON_STALE
-        marking (design §2.5, §5.8)."""
+        """The single heartbeat loop: MCP version check, Codex queue
+        wake, consume this node's spawn notices, ON_STALE marking
+        (design §2.5, §5.8)."""
         node_id_file = Path(self.config.run_dir) / "node_id"
         node_id = (
             node_id_file.read_text(encoding="utf-8").strip()

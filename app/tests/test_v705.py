@@ -207,8 +207,9 @@ def test_codex_ps1_hook_schema_and_bom():
     raw = (APP_DIR / "bootstrap/hooks/domain-guard-codex.ps1").read_bytes()
     assert raw.startswith(b"\xef\xbb\xbf")  # UTF-8 BOM preserved
     text = raw.decode("utf-8-sig")
-    assert '"hookSpecificOutput":{"hookEventName":"PreToolUse",' \
-           '"permissionDecision":"allow"}' in text
+    assert "if ($Decision -eq 'allow') {" in text
+    assert '"permissionDecision":"allow"' not in text
+    assert "permissionDecision = 'deny'" in text
     assert "permissionDecisionReason" in text
     assert '{"decision":"allow"}' not in text
     assert "decision = 'deny'" not in text

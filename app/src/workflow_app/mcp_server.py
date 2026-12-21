@@ -161,13 +161,13 @@ def _text(value: str | list[str] | dict[str, Any] | None) -> str | None:
 # carry one (fixes it in one retry) — agents must not need to
 # reverse-engineer the contract from app source after a refusal.
 TOOL_EXAMPLES = {
-    "list_tasks": "list_tasks(status='IN_PROGRESS', limit=20)",
+    "list_tasks": "list_tasks(agent_id='<your agent_id>', status='IN_PROGRESS', limit=20)",
     "health_check": "health_check()",
     "status": "status(agent_id='<your agent_id>')",
     "metrics": "metrics(agent_id='<your agent_id>')",
-    "get_task": "get_task(task_id='2026-12-21-example-task')",
-    "get_notices": "get_notices(recipient_role='plane', limit=20)",
-    "get_inbox": "get_inbox(recipient_role='worker', since='<boot ISO time>')",
+    "get_task": "get_task(task_id='2026-12-21-example-task', agent_id='<your agent_id>')",
+    "get_notices": "get_notices(recipient_role='plane', agent_id='<your agent_id>', limit=20)",
+    "get_inbox": "get_inbox(recipient_role='worker', agent_id='<your agent_id>', since='<boot ISO time>')",
     "list_forms": "list_forms()",
     "get_form": "get_form(form_id='feature')",
     "declare_role": "declare_role(role='worker', task_id='<task>', pid=<pid>, harness='claude', cwd='<repo path>')",
@@ -391,10 +391,11 @@ def build_server(config: Config | None = None) -> MCPServer:
         after_id: str | None = None,
         since: str | None = None,
         limit: int | None = None,
+        agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """List tasks, filtered by status / form / project, cursor-paginated."""
+        """List tasks, filtered by status / form / project, cursor-paginated. Pass your agent_id: reads are scoped to your declared project, and an explicit other project_id is refused as a cross-project read."""
         with _engine(cfg) as engine:
-            return _list_tasks(engine, status, form_id, project_id, after_id, since, limit)
+            return _list_tasks(engine, status, form_id, project_id, after_id, since, limit, agent_id)
 
     @tool()
     def health_check() -> dict[str, Any]:
@@ -409,7 +410,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Live counts: tasks by status, agents by role, pending notices,
-        HELD decisions, HELD inbox entries. The operator's view (plane-only)."""
+        HELD decisions, HELD inbox entries. The operator's view (plane-only), scoped to your declared project."""
         with _engine(cfg) as engine:
             return _status(engine, agent_id)
 
@@ -418,15 +419,15 @@ def build_server(config: Config | None = None) -> MCPServer:
         agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Token / phase / gate metrics computed from the DB (claims, reviews,
-        decisions, tasks, the audit trail). The operator's view (plane-only)."""
+        decisions, tasks, the audit trail). The operator's view (plane-only), scoped to your declared project."""
         with _engine(cfg) as engine:
             return _metrics(engine, agent_id)
 
     @tool()
-    def get_task(task_id: str) -> dict[str, Any]:
-        """One task's full story: task, form and version, phase, claim, gate verdicts."""
+    def get_task(task_id: str, agent_id: str | None = None) -> dict[str, Any]:
+        """One task's full story: task, form and version, phase, claim, gate verdicts. Pass your agent_id: another project's task is refused as a cross-project read."""
         with _engine(cfg) as engine:
-            return _get_task(engine, task_id)
+            return _get_task(engine, task_id, agent_id)
 
     @tool()
     def get_notices(
@@ -435,10 +436,11 @@ def build_server(config: Config | None = None) -> MCPServer:
         since: str | None = None,
         limit: int | None = None,
         notice_id: int | None = None,
+        agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Pending-only notices, cursor-paginated. Reading does not consume them — ack what you acted on with ack_notice so it leaves the pending set (pending notices pass the wake-gate). List bodies are previews (body_preview/body_truncated/body_bytes); pass notice_id for one row's full body."""
+        """Pending-only notices, cursor-paginated. Reading does not consume them — ack what you acted on with ack_notice so it leaves the pending set (pending notices pass the wake-gate). List bodies are previews (body_preview/body_truncated/body_bytes); pass notice_id for one row's full body. Pass your agent_id: notices are scoped to your declared project (project-less rows stay visible)."""
         with _engine(cfg) as engine:
-            return _get_notices(engine, recipient_role, after_id, since, limit, notice_id)
+            return _get_notices(engine, recipient_role, after_id, since, limit, notice_id, agent_id)
 
     @tool()
     def get_inbox(
@@ -448,10 +450,11 @@ def build_server(config: Config | None = None) -> MCPServer:
         limit: int | None = None,
         status: str | None = None,
         inbox_id: int | None = None,
+        agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Inbox rows, cursor-paginated, PENDING by default (HELD + RELEASED, not yet acked). CONSUMED history is opt-in: status="CONSUMED" or status="ALL" — never walk it on catch-up; scope catch-up with since=<boot time> and recipient_role=<your role>. List bodies are previews (body_preview/body_truncated/body_bytes); pass inbox_id for one row's full body. Ack what you acted on with ack_decision so it leaves the pending set."""
+        """Inbox rows, cursor-paginated, PENDING by default (HELD + RELEASED, not yet acked). CONSUMED history is opt-in: status="CONSUMED" or status="ALL" — never walk it on catch-up; scope catch-up with since=<boot time> and recipient_role=<your role>. List bodies are previews (body_preview/body_truncated/body_bytes); pass inbox_id for one row's full body. Ack what you acted on with ack_decision so it leaves the pending set. Pass your agent_id: inbox rows are scoped to your declared project (project-less rows stay visible)."""
         with _engine(cfg) as engine:
-            return _get_inbox(engine, recipient_role, after_id, since, limit, status, inbox_id)
+            return _get_inbox(engine, recipient_role, after_id, since, limit, status, inbox_id, agent_id)
 
     @tool()
     def list_forms() -> list[dict[str, Any]]:
@@ -476,10 +479,11 @@ def build_server(config: Config | None = None) -> MCPServer:
         cmdline: str | None = None,
         project_id: str | None = None,
         cwd: str | None = None,
+        session_id: str | None = None,
     ) -> dict[str, Any]:
-        """Declare this session's role. Re-declaring a DIFFERENT role is blocked. A plane declares with project_id to claim the project it manages (or cwd, resolved to the project via the registered repo locations); a worker declares with task_id — the task it will claim. Helper cannot be declared: it is human-declarable only (the human binds the session pid from the board or CLI)."""
+        """Declare this session's role. Re-declaring a DIFFERENT role is blocked. A plane declares with project_id to claim the project it manages (or cwd, resolved to the project via the registered repo locations); a worker declares with task_id — the task it will claim. Codex sessions pass session_id (thread UUID) so the daemon can queue wake messages into the session. Helper cannot be declared: it is human-declarable only (the human binds the session pid from the board or CLI)."""
         with _engine(cfg) as engine:
-            row = _declare_role(engine, role, task_id, pid, harness, node_id, cmdline, project_id, cwd)
+            row = _declare_role(engine, role, task_id, pid, harness, node_id, cmdline, project_id, cwd, session_id)
         return _serialise_agent(row)
 
     @tool()
@@ -492,10 +496,11 @@ def build_server(config: Config | None = None) -> MCPServer:
         node_id: str | None = None,
         cmdline: str | None = None,
         project_id: str | None = None,
+        session_id: str | None = None,
     ) -> dict[str, Any]:
-        """Register a running agent (spawn, rejoin, or after app restart). Idempotent."""
+        """Register a running agent (spawn, rejoin, or after app restart). Idempotent. Codex sessions pass session_id (thread UUID) for daemon queue wake."""
         with _engine(cfg) as engine:
-            row = _register_agent(engine, agent_id, pid, harness, role, task_id, node_id, cmdline, project_id)
+            row = _register_agent(engine, agent_id, pid, harness, role, task_id, node_id, cmdline, project_id, session_id)
         return _serialise_agent(row)
 
     # -- Plane tools (Phase 3) ----------------------------------------------
