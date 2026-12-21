@@ -268,10 +268,15 @@ def test_shutdown_command_in_manifest():
     assert shipped == build_shipped_manifest()
     dests = {f["dest"] for f in shipped["files"]}
     assert ".claude/commands/shutdown.md" in dests
+    assert ".codex/commands/shutdown.md" in dests
     text = (APP_DIR / "bootstrap" / "commands" / "shutdown.md").read_text(
         encoding="utf-8")
     assert "node_pause" in text and "held" in text
     assert "Do NOT stop the daemon" in text
+    codex_text = (APP_DIR / "bootstrap" / "codex" / "commands" / "shutdown.md").read_text(
+        encoding="utf-8")
+    assert "node_pause" in codex_text and "held" in codex_text
+    assert "Do NOT stop the daemon" in codex_text
 
 
 def test_templates_carry_pause_discipline():

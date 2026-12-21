@@ -72,6 +72,36 @@
       "dest": ".claude/commands/shutdown.md",
       "harness": "claude",
       "sha256": "9bc3b3806e4eb7b7c165deec1d2b0c80e3e3594c6cfd91f7ff7ed8a07f2e843f"
+    },
+    {
+      "src": "codex/commands/control-plane.md",
+      "dest": ".codex/commands/control-plane.md",
+      "harness": "codex",
+      "sha256": "45825cbdf9e3170999d3772b200dcb50a6f2da095acbe19936902a417e7e87ed"
+    },
+    {
+      "src": "codex/commands/worker.md",
+      "dest": ".codex/commands/worker.md",
+      "harness": "codex",
+      "sha256": "132417cef344eb2533379e8c0b4ed01a070d533a626fa39141e2491d8da7d06a"
+    },
+    {
+      "src": "codex/commands/grill.md",
+      "dest": ".codex/commands/grill.md",
+      "harness": "codex",
+      "sha256": "27e3bb66cb9a3cd45bd63002bbd9523338c477477bb05535016fdd5563931e60"
+    },
+    {
+      "src": "codex/commands/helper.md",
+      "dest": ".codex/commands/helper.md",
+      "harness": "codex",
+      "sha256": "08043e3dc4ee2641cd0a1e37c3d8eec851b76e59cb27072f3555f223b5bce96d"
+    },
+    {
+      "src": "codex/commands/shutdown.md",
+      "dest": ".codex/commands/shutdown.md",
+      "harness": "codex",
+      "sha256": "5e1dcdbe33fa1f072f8258f439fc7f83f8c785d044e2879bcc7c81e56b4fbb1f"
     }
   ]
 }

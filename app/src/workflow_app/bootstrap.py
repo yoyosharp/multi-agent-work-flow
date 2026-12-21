@@ -24,7 +24,9 @@ The bootstrap is static and local, per project and per harness:
       too, and must exist before the app does);
   (b) the wake-gate hook (Claude UserPromptSubmit);
   (c) the static skill / minimal boot instruction (``.workflow/
-      boot-instruction.md`` in the project).
+      boot-instruction.md`` in the project);
+  (d) the declare-set command files (``.claude/commands/`` and
+      ``.codex/commands/`` in the project).
 
 The bootstrap must NOT do: no state reads, no claims, no transitions, no
 form loading — all of those need the live app.
@@ -105,12 +107,13 @@ def _project_dir(project_dir: str) -> Path:
 def installed_locations(harness: str, project_dir: str) -> dict[str, Path]:
     """Where each standalone bootstrap file is installed, per harness.
 
-    Only standalone files are listed (the hook scripts). The merged
-    configs — Claude .claude/settings.json, Codex .codex/hooks.json —
-    are not standalone files: install_static_resources merges the
-    workflow entries into them, and drift_check verifies those entries
-    are present. Everything returned here is under the project dir;
-    nothing is ever installed under the user's home.
+    Only standalone files are listed (the hook scripts and declare-set
+    commands). The merged configs — Claude .claude/settings.json, Codex
+    .codex/hooks.json — are not standalone files:
+    install_static_resources merges the workflow entries into them, and
+    drift_check verifies those entries are present. Everything returned
+    here is under the project dir; nothing is ever installed under the
+    user's home.
     """
     project = _project_dir(project_dir)
     if harness == "claude":
@@ -129,9 +132,15 @@ def installed_locations(harness: str, project_dir: str) -> dict[str, Path]:
         }
     if harness == "codex":
         hooks = project / ".codex" / "hooks"
+        commands = project / ".codex" / "commands"
         return {
             "hooks/domain-guard-codex.sh": hooks / "domain-guard.sh",
             "hooks/domain-guard-codex.ps1": hooks / "domain-guard.ps1",
+            "commands/control-plane.md": commands / "control-plane.md",
+            "commands/worker.md": commands / "worker.md",
+            "commands/grill.md": commands / "grill.md",
+            "commands/helper.md": commands / "helper.md",
+            "commands/shutdown.md": commands / "shutdown.md",
         }
     raise ValueError(f"no bootstrap layout for harness {harness!r} (known: claude, codex)")
 
@@ -177,8 +186,8 @@ def ensure_workflow_gitignore(project_dir: str) -> str:
 
 def install_static_resources(harness: str, project_dir: str, mcp_command: str | None = None) -> list[str]:
     """Install the static resources for a harness, project-scoped: the hook
-    scripts and the static skill (boot instruction) via the static
-    manifest, plus the hook settings merges (Claude
+    scripts, declare-set commands, and the static skill (boot instruction)
+    via the static manifest, plus the hook settings merges (Claude
     ``.claude/settings.json`` hooks; Codex ``.codex/hooks.json`` and the
     ``[features] hooks = true`` flag that enables the hook runtime).
     Returns the installed paths + merge notes.
@@ -696,12 +705,13 @@ def detect_pre_v7_leftovers(project_dir: str | Path) -> list[str]:
     skills = project / ".claude" / "skills"
     if skills.is_dir() and any(skills.iterdir()):
         found.append(".claude/skills/ (v6 workflow skills)")
-    commands = project / ".claude" / "commands"
-    if commands.is_dir():
-        extras = sorted(p.name for p in commands.glob("*.md")
-                        if p.name not in _V7_COMMANDS)
-        if extras:
-            found.append(".claude/commands/ extras: " + ", ".join(extras))
+    for harness_dir in (".claude", ".codex"):
+        commands = project / harness_dir / "commands"
+        if commands.is_dir():
+            extras = sorted(p.name for p in commands.glob("*.md")
+                            if p.name not in _V7_COMMANDS)
+            if extras:
+                found.append(f"{harness_dir}/commands/ extras: " + ", ".join(extras))
     if (project / ".claude" / "plane.lock").exists():
         found.append(".claude/plane.lock")
     if (project / ".history" / "plane.lock").exists():

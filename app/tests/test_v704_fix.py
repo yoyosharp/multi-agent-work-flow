@@ -386,16 +386,42 @@ def test_commands_installed_and_drift_repair_delivers(tmp_path: Path) -> None:
     assert not result["drifted"] and not result["missing"], result
 
 
-def test_codex_install_has_no_commands(tmp_path: Path, monkeypatch) -> None:
+def test_codex_install_has_commands_and_drift_repair_delivers(
+    tmp_path: Path, monkeypatch
+) -> None:
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     project = tmp_path / "project"
     project.mkdir()
     bootstrap.install_static_resources("codex", str(project))
-    # No project-scoped command mechanism in Codex; nothing global either.
+    # Codex mirrors Claude's declare-set static path, project-scoped only.
     assert not (project / ".claude").exists()
     assert not (home / ".codex").exists()
+    for name in ("control-plane", "worker", "grill", "helper", "shutdown"):
+        command = project / ".codex" / "commands" / f"{name}.md"
+        assert command.is_file(), name
+        text = command.read_text(encoding="utf-8")
+        assert "workflow://instructions/" in text
+    plane_cmd = (project / ".codex" / "commands" / "control-plane.md").read_text(
+        encoding="utf-8"
+    )
+    assert "harness `codex`" in plane_cmd and "the `codex`" in plane_cmd
+    assert "harness: claude" not in plane_cmd
+    helper_cmd = (project / ".codex" / "commands" / "helper.md").read_text(
+        encoding="utf-8"
+    )
+    assert "--harness codex" in helper_cmd
+
+    # Missing Codex commands are drift, and repair restores them.
+    victim = project / ".codex" / "commands" / "worker.md"
+    victim.unlink()
+    result = bootstrap.drift_check("codex", str(project))
+    assert str(victim) in result["missing"], result
+    bootstrap.repair_static_files("codex", str(project))
+    assert victim.is_file()
+    result = bootstrap.drift_check("codex", str(project))
+    assert not result["drifted"] and not result["missing"], result
 
 
 @requires_db

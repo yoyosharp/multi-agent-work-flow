@@ -106,7 +106,9 @@ the human's call):
 
 - `.claude/skills/` — v6 workflow skills
 - `.claude/commands/` extras beyond the v7 declare set
-  (`control-plane.md`, `worker.md`, `grill.md`, `helper.md`)
+  (`control-plane.md`, `worker.md`, `grill.md`, `helper.md`, `shutdown.md`)
+- `.codex/commands/` extras beyond the v7 declare set
+  (`control-plane.md`, `worker.md`, `grill.md`, `helper.md`, `shutdown.md`)
 - `.claude/plane.lock` and `.history/plane.lock`
 - `.claude/` settings `.bak` files
 - `docs/workflow/**` — v6 workflow docs
