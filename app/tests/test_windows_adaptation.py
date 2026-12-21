@@ -170,14 +170,17 @@ def test_windows_install_configures_powershell_hooks(tmp_path: Path) -> None:
 @requires_windows
 def test_windows_process_identity_and_parent_walk(tmp_path: Path) -> None:
     fake_agent = tmp_path / "claude.exe"
-    shutil.copy2(sys.executable, fake_agent)
+    base_prefix = Path(sys.base_prefix)
+    shutil.copy2(base_prefix / "python.exe", fake_agent)
     script = (
         "import subprocess, sys, time\n"
         "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
         "print(child.pid, flush=True)\n"
         "time.sleep(30)\n"
     )
-    env = dict(os.environ, PYTHONHOME=sys.base_prefix, PYTHONPATH="")
+    env = dict(os.environ, PYTHONHOME=str(base_prefix), PYTHONPATH="")
+    env["PATH"] = str(base_prefix) + os.pathsep + env.get("PATH", "")
+    env.pop("__PYVENV_LAUNCHER__", None)
     parent = subprocess.Popen(
         [str(fake_agent), "-c", script],
         stdout=subprocess.PIPE,
@@ -279,14 +282,18 @@ def test_powershell_hooks_omit_empty_args_and_keep_contracts(tmp_path: Path) -> 
     result = run_hook("domain-guard-codex.ps1", read_payload)
     assert result.returncode == 0
     decision = json.loads(result.stdout)
-    assert decision["decision"] == "deny"
+    specific = decision["hookSpecificOutput"]
+    assert specific["hookEventName"] == "PreToolUse"
+    assert specific["permissionDecision"] == "deny"
+    assert "decision" not in decision
     args = json.loads((tmp_path / "args.json").read_text(encoding="utf-8"))
     assert "--command" not in args, args
     assert args[args.index("--path") + 1] == str(tmp_path / "README.md")
 
     result = run_hook("domain-guard-codex.ps1", "not json")
     assert result.returncode == 0
-    assert json.loads(result.stdout)["decision"] == "deny"
+    invalid = json.loads(result.stdout)
+    assert invalid["hookSpecificOutput"]["permissionDecision"] == "deny"
 
     result = run_hook("wake-gate.ps1", json.dumps({
         "source": "user", "cwd": str(tmp_path),

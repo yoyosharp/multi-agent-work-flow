@@ -23,6 +23,10 @@ APP_DIR = Path(__file__).resolve().parents[1]
 PROJECT = "test-fix5-project"
 NODE = "test-fix5-node"
 
+requires_posix = pytest.mark.skipif(
+    os.name == "nt", reason="POSIX shell hook; Windows uses the PowerShell hook"
+)
+
 
 def _db_available() -> bool:
     try:
@@ -80,6 +84,7 @@ def _run_codex_hook(tmp_path, guard_rc: int):
                           capture_output=True, text=True, timeout=30)
 
 
+@requires_posix
 def test_codex_hook_allow_uses_hook_specific_output(tmp_path):
     result = _run_codex_hook(tmp_path, guard_rc=0)
     assert result.returncode == 0
@@ -90,6 +95,7 @@ def test_codex_hook_allow_uses_hook_specific_output(tmp_path):
     assert "decision" not in body
 
 
+@requires_posix
 def test_codex_hook_deny_uses_hook_specific_output(tmp_path):
     result = _run_codex_hook(tmp_path, guard_rc=2)
     assert result.returncode == 0
