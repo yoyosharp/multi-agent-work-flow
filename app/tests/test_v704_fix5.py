@@ -85,14 +85,10 @@ def _run_codex_hook(tmp_path, guard_rc: int):
 
 
 @requires_posix
-def test_codex_hook_allow_uses_hook_specific_output(tmp_path):
+def test_codex_hook_allow_uses_empty_output(tmp_path):
     result = _run_codex_hook(tmp_path, guard_rc=0)
     assert result.returncode == 0
-    body = json.loads(result.stdout)
-    specific = body["hookSpecificOutput"]
-    assert specific["hookEventName"] == "PreToolUse"
-    assert specific["permissionDecision"] == "allow"
-    assert "decision" not in body
+    assert result.stdout == ""
 
 
 @requires_posix

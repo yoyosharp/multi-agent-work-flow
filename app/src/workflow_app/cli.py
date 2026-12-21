@@ -726,6 +726,44 @@ def cmd_mcp(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_guard_stdin_payload() -> tuple[str | None, str | None, str | None, str | None]:
+    """Read the harness hook JSON from stdin as (tool, path, command, cwd)."""
+    if hasattr(sys.stdin, "buffer"):
+        raw = sys.stdin.buffer.read().decode("utf-8-sig")
+    else:
+        raw = sys.stdin.read()
+    payload = json.loads(raw)
+    if not isinstance(payload, dict):
+        raise ValueError("hook payload must be a JSON object")
+    tool_input = payload.get("tool_input") or {}
+    if isinstance(tool_input, str):
+        try:
+            tool_input = json.loads(tool_input)
+        except ValueError:
+            tool_input = {}
+    if not isinstance(tool_input, dict):
+        tool_input = {}
+
+    def text(value: object) -> str | None:
+        return value if isinstance(value, str) else None
+
+    return (
+        text(payload.get("tool_name")),
+        text(tool_input.get("file_path")),
+        text(tool_input.get("command")),
+        text(payload.get("cwd")),
+    )
+
+
+def _guard_project_root(cwd: str) -> str:
+    """Walk up from cwd to the enclosing git root, falling back to cwd."""
+    probe = Path(cwd).resolve()
+    for candidate in (probe, *probe.parents):
+        if (candidate / ".git").exists():
+            return str(candidate)
+    return str(probe)
+
+
 def cmd_guard_check(args: argparse.Namespace) -> int:
     """Evaluate one tool call against the guard policy (the hook's entry).
 
@@ -740,6 +778,27 @@ def cmd_guard_check(args: argparse.Namespace) -> int:
         find_agent_pid,
         proc_cmdline,
     )
+
+    tool = args.tool
+    path = args.path
+    shell_command = args.shell_command
+    cwd = args.cwd
+    project_root = args.project_root
+    if getattr(args, "stdin", False):
+        try:
+            hook_tool, hook_path, hook_command, hook_cwd = _load_guard_stdin_payload()
+        except Exception as exc:  # noqa: BLE001 — fail closed on bad hook input
+            verdict = {"allowed": False, "reason": f"invalid hook input: {exc}", "rule": None}
+            print(json.dumps(verdict))
+            print(f"guard-check: {verdict['reason']}", file=sys.stderr)
+            return 2
+        tool = tool or hook_tool
+        path = path or hook_path
+        if shell_command is None:
+            shell_command = hook_command
+        cwd = cwd or hook_cwd or os.getcwd()
+        if not project_root:
+            project_root = _guard_project_root(cwd)
 
     try:
         config = load_config()
@@ -760,8 +819,8 @@ def cmd_guard_check(args: argparse.Namespace) -> int:
             engine,
             pid,
             harness,
-            cwd=args.cwd,
-            project_root=args.project_root,
+            cwd=cwd,
+            project_root=project_root,
         )
         role = args.role or role
         slug = args.slug or slug
@@ -769,11 +828,11 @@ def cmd_guard_check(args: argparse.Namespace) -> int:
         try:
             verdict = guard_check(
                 engine,
-                tool=args.tool,
-                path=args.path,
-                command=args.shell_command,
-                cwd=args.cwd,
-                project_root=args.project_root,
+                tool=tool,
+                path=path,
+                command=shell_command,
+                cwd=cwd,
+                project_root=project_root,
                 role=role,
                 slug=slug,
                 task_id=slug or None,
@@ -1073,6 +1132,8 @@ def build_parser() -> argparse.ArgumentParser:
     gc_p.add_argument("--pid", type=int, default=None, help="agent CLI pid (the hook's parent)")
     gc_p.add_argument("--start-pid", type=int, default=None,
                       help="walk up from this pid to find the agent CLI (Windows hooks)")
+    gc_p.add_argument("--stdin", action="store_true",
+                      help="read tool, path, command, and cwd from hook payload JSON on stdin (Windows hooks)")
     gc_p.add_argument("--harness", default=None, help="harness (claude, codex)")
     gc_p.add_argument("--role", default=None, help="role (overrides derivation)")
     gc_p.add_argument("--slug", default=None, help="task slug (overrides derivation)")

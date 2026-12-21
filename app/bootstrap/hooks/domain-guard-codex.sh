@@ -3,14 +3,11 @@
 #
 # Contract: Codex runs this before every matched tool call (wired in
 # the project's .codex/hooks.json by the board settings install). Input: hook JSON on stdin
-# (tool_name, tool_input.file_path / tool_input.command, cwd). Output
-# follows the Codex PreToolUse schema (verified live, Codex 0.178.0):
-# allow = {"hookSpecificOutput": {"hookEventName": "PreToolUse",
-# "permissionDecision": "allow"}}; deny = same shape with
+# (tool_name, tool_input.file_path / tool_input.command, cwd). Allow =
+# no stdout, exit 0 (Codex rejects a bare permissionDecision "allow"; it
+# is only valid with updatedInput). Deny = hookSpecificOutput with
 # "permissionDecision": "deny" + "permissionDecisionReason". Always
-# exit 0. (Top-level "decision" only accepts "approve"/"block";
-# "allow"/"deny" there is invalid — the hook fails, tools still run,
-# and the guard does not enforce: fail-open.)
+# exit 0.
 #
 # Like the Claude hook, this script enforces nothing itself: it asks the
 # app (`workflow-app guard-check`). If the app is down, guard-check denies
@@ -105,7 +102,6 @@ OUT=$("$APP_COMMAND" guard-check "${ARGS[@]}" \
   --tool "$TOOL" --path "$FPATH" --command "$CMD" --cwd "$CWD" --project-root "$ROOT" 2>/dev/null)
 RC=$?
 if [ "$RC" -eq 0 ]; then
-  printf '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}}\n'
   exit 0
 fi
 REASON=$(printf '%s' "$OUT" | python3 -c 'import sys, json; d = json.load(sys.stdin); print(d.get("reason", "denied"))' 2>/dev/null || printf 'denied')

@@ -360,6 +360,51 @@ def test_guard_check_cli(tmp_path: Path) -> None:
 
 
 @requires_db
+def test_guard_check_stdin_payload_preserves_embedded_quotes(tmp_path: Path) -> None:
+    root = str(tmp_path)
+    commands = [
+        'python -c "entity=\'guard\'; print(entity)"',
+        'Get-CimInstance Win32_Process -Filter "ProcessId=$p"',
+        'rg -n "a|b" .',
+        '"{0} {1}" -f $a, $b',
+    ]
+    for command in commands:
+        payload = json.dumps({
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "cwd": root,
+        })
+        r = subprocess.run(
+            [str(VENV_BIN), "guard-check", "--stdin", "--tool", "Bash",
+             "--role", "plane"],
+            input=payload, capture_output=True, text=True, timeout=30,
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert json.loads(r.stdout)["allowed"] is True
+
+    payload = json.dumps({
+        "tool_name": "Read",
+        "tool_input": {"file_path": os.path.join(os.path.expanduser("~"), ".ssh", "id_rsa")},
+        "cwd": root,
+    })
+    r = subprocess.run(
+        [str(VENV_BIN), "guard-check", "--stdin", "--tool", "Read",
+         "--role", "plane"],
+        input=payload, capture_output=True, text=True, timeout=30,
+    )
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert json.loads(r.stdout)["rule"] == "rule-1"
+
+    r = subprocess.run(
+        [str(VENV_BIN), "guard-check", "--stdin", "--tool", "Bash",
+         "--role", "plane"],
+        input="{bad", capture_output=True, text=True, timeout=30,
+    )
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "invalid hook input" in json.loads(r.stdout)["reason"]
+
+
+@requires_db
 def test_wake_check() -> None:
     engine = connect(load_config().db_dsn)
     task_id = "test-phase7-2026-01-01-fix"
