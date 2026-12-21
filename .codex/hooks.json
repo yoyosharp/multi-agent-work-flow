@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"D:\\Project\\board-bff\\.codex\\hooks\\domain-guard.ps1\"",
+            "commandWindows": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"D:\\Project\\board-bff\\.codex\\hooks\\domain-guard.ps1\"",
+            "timeout": 30,
+            "type": "command"
+          }
+        ]
+      }
+    ]
+  }
+}
