@@ -73,6 +73,9 @@ from workflow_app.worker import (
     ack_decision as _ack_decision,
 )
 from workflow_app.worker import (
+    ack_notice as _ack_notice,
+)
+from workflow_app.worker import (
     ask_qa as _ask_qa,
 )
 from workflow_app.worker import (
@@ -385,7 +388,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         limit: int | None = None,
         notice_id: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Pending-only notices, cursor-paginated. Reading does not consume them. List bodies are previews (body_preview/body_truncated/body_bytes); pass notice_id for one row's full body."""
+        """Pending-only notices, cursor-paginated. Reading does not consume them — ack what you acted on with ack_notice so it leaves the pending set (pending notices pass the wake-gate). List bodies are previews (body_preview/body_truncated/body_bytes); pass notice_id for one row's full body."""
         with _engine(cfg) as engine:
             return _get_notices(engine, recipient_role, after_id, since, limit, notice_id)
 
@@ -729,6 +732,17 @@ def build_server(config: Config | None = None) -> MCPServer:
         """Acknowledge an inbox entry addressed to your role — it becomes CONSUMED and leaves the pending set. Pass your declared agent_id (omitting it derives you as the plane). Plain messages ack directly from HELD; gate-decision entries only after RELEASED (human release first), and acking one also consumes the decision. Acking another role's entry is refused. Ack what you acted on."""
         with _engine(cfg) as engine:
             return _ack_decision(engine, inbox_id, agent_id)
+
+    @tool()
+    def ack_notice(
+        notice_id: int | None = None,
+        notice_type: str | None = None,
+        before: str | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Acknowledge notice(s) addressed to your role — they leave the pending set, so wakes with nothing pending are blocked by the wake-gate again. Single: notice_id. Bulk: notice_type and/or before (ISO timestamp), e.g. ack_notice(notice_type='diff') clears a migration-era backlog in one call; bulk needs at least one filter. Pass your declared agent_id (omitting it derives you as the plane). Spawn notices are refused/excluded: work orders the adapter consumes. Ack what you acted on, same discipline as ack_decision."""
+        with _engine(cfg) as engine:
+            return _ack_notice(engine, notice_id, notice_type, before, agent_id)
 
     return server
 

@@ -39,6 +39,7 @@ ROLE_TOOLS: dict[str, list[str]] = {
         "prepare_delivery(task-set)",
         "load_config(source)",
         "ack_decision(inbox entry addressed to the plane)",
+        "ack_notice(notice addressed to the plane; bulk by notice_type/before)",
         "resolve_slot(task, Q/D/F, ref, outcome) — decisiveness attempts/resolutions/escalations",
         "node_pause(paused) — pause/resume this node cleanly (update / shutdown)",
         "heartbeat(held) — report held when the node is paused",
@@ -53,6 +54,7 @@ ROLE_TOOLS: dict[str, list[str]] = {
         "heartbeat(held) — node_paused rides the response; held=true reports wind-down done",
         "liveness",
         "ack_decision(decision)",
+        "ack_notice(notice addressed to the worker; bulk by notice_type/before)",
         "resolve_slot(task, Q/D/F, ref, outcome) — decisiveness attempts/resolutions/escalations",
     ],
     "helper": [

@@ -8,7 +8,7 @@ suite blocks the version transition — draft Layer 4 brief):
   (``workflow_selftest``), never on the live DB — the suite includes the
   migration-chain test, which drops and re-creates the schema, so running
   it against a live DB would destroy live state.
-- MCP contract: the tool list equals the decided list (33 tools, each with
+- MCP contract: the tool list equals the decided list (34 tools, each with
   an inputSchema), and the role-instruction + assembled-instruction
   resources serve for every role (and for a task).
 - eval: the scenario suite (the pre-live form validation).
@@ -43,11 +43,12 @@ from workflow_app.seeds import apply_seeds
 
 # The decided MCP tool list (design §3, 31 tools; v7.0.5 adds
 # resolve_slot for the decisiveness protocol, node_pause for the
-# clean node wind-down — 33 tools). The contract check
+# clean node wind-down, ack_notice for the notice/wake-gate fix — 34 tools). The contract check
 # asserts the server serves exactly this set — a missing or extra tool is
 # a contract break, not a silent drift.
 EXPECTED_TOOLS = [
     "ack_decision",
+    "ack_notice",
     "ask_qa",
     "claim",
     "closecheck",

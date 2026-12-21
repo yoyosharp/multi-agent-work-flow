@@ -41,7 +41,10 @@ You are a worker on task `$ARGUMENTS`. Boot sequence:
    `since=<boot time>` and `recipient_role=worker`. List bodies are
    previews; fetch a truncated row in full with `get_inbox(inbox_id=...)`.
    Ack what you acted on with `ack_decision(inbox_id, agent_id)` —
-   plain messages from HELD, gate decisions only after RELEASED.
+   plain messages from HELD, gate decisions only after RELEASED. Same
+   for notices: ack what you acted on with
+   `ack_notice(notice_id, agent_id)` (bulk by `notice_type` /
+   `before`) — pending notices pass the wake-gate.
 7. Node pause: `heartbeat` carries `node_paused`. When this node is
    paused (update / machine shutdown preparation), finish the current
    step (`submit_artifact` / `log_work` stay open), write handoff

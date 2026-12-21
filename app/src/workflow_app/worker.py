@@ -1,14 +1,15 @@
 """Worker tools — the worker acts, the tool executes and reports (design §4).
 
 Phase 4 ships: claim, submit_artifact, log_work, send_inbox, ask_qa,
-record_review, heartbeat, liveness, ack_decision. The plane stays the
+record_review, heartbeat, liveness, ack_decision, ack_notice. The plane stays the
 orchestrator; these tools are the worker's half of the contract.
 
 Role enforcement: claim, submit_artifact, log_work, send_inbox, ask_qa and
-record_review are worker-only (require_role). ack_decision is the
-addressed role's tool (fix round 4): the recipient role acks its own
-inbox rows — plane escalations included, which previously could never be
-consumed. heartbeat is open to any registered agent (a plane heartbeats
+record_review are worker-only (require_role). ack_decision and
+ack_notice are the addressed role's tools: the recipient role acks its
+own inbox rows (fix round 4) and notices — plane escalations and
+migration-era diff notices included, which previously could never be
+consumed and kept every wake passing the wake-gate. heartbeat is open to any registered agent (a plane heartbeats
 too). liveness is plane + worker (the plane checks a worker's liveness; a
 worker may check its own).
 
@@ -999,3 +1000,104 @@ def ack_decision(
     )
     assert updated is not None
     return _serialise({**updated, "body": parse_json(updated.get("body"))})
+
+
+# ---------------------------------------------------------------------------
+# ack_notice
+# ---------------------------------------------------------------------------
+
+
+def ack_notice(
+    engine: Engine,
+    notice_id: int | None = None,
+    notice_type: str | None = None,
+    before: str | None = None,
+    agent_id: str | None = None,
+) -> dict[str, Any]:
+    """Acknowledge notice(s) addressed to your role — they leave pending.
+
+    Mirrors ack_decision for the notices table (2026-12-21): get_notices
+    is read-only and only spawn notices were ever consumed (by the
+    adapter), so every review_recorded / review_requested / migration
+    diff notice stayed pending forever and every scheduled wake passed
+    the wake-gate. Ack what you acted on; pending again means unacked.
+
+    Single form: notice_id. Bulk form: notice_type and/or before (ISO
+    timestamp, created_at < before) — clears e.g. the migration-era
+    diff backlog in one call. Bulk requires at least one filter, so an
+    unfiltered call cannot silently ack everything. Only notices
+    addressed to the caller's role are touched. Spawn notices are
+    refused (single) / excluded (bulk): they are work orders the
+    adapter consumes, not notifications. Already-acked single is
+    refused, mirroring ack_decision's already-CONSUMED.
+    """
+    from workflow_app.tools import _parse_since
+
+    caller_role = require_role(engine, agent_id, *ROLES)
+    actor = agent_id or caller_role
+    use_actor(actor)
+    if notice_id is not None and (notice_type is not None or before is not None):
+        raise ValueError(
+            "ack_notice takes notice_id (single) or notice_type/before "
+            "(bulk), not both")
+    if notice_id is not None:
+        row = engine.fetchone(
+            """SELECT notice_id, task_id, recipient_role, notice_type,
+                      is_pending, created_at
+               FROM notices WHERE notice_id = %s""",
+            (notice_id,),
+        )
+        if row is None:
+            raise ValueError(f"no such notice: {notice_id}")
+        if row["recipient_role"] != caller_role:
+            raise ValueError(
+                f"notice {notice_id} is addressed to "
+                f"{row['recipient_role']!r}, not to {caller_role!r} — "
+                "only the addressed role may ack it")
+        if row["notice_type"] == "spawn":
+            raise ValueError(
+                f"notice {notice_id} is a spawn notice — a work order "
+                "the adapter consumes, not a notification to ack")
+        if not row["is_pending"]:
+            raise ValueError(f"notice {notice_id} is already acked")
+        with engine.transaction():
+            engine.execute(
+                "UPDATE notices SET is_pending = false WHERE notice_id = %s",
+                (notice_id,),
+            )
+            record_audit(engine, "notices", str(notice_id), "ack:consumed", actor)
+        return {"acked": 1, "notice_ids": [notice_id], "recipient_role": caller_role}
+    if notice_type is None and before is None:
+        raise ValueError(
+            "ack_notice bulk form needs notice_type and/or before — "
+            "refusing an unfiltered ack of every pending notice")
+    if notice_type == "spawn":
+        raise ValueError(
+            "spawn notices are work orders the adapter consumes, "
+            "not notifications to ack")
+    where = ["is_pending", "recipient_role = %s", "notice_type <> 'spawn'"]
+    params: list[Any] = [caller_role]
+    if notice_type is not None:
+        where.append("notice_type = %s")
+        params.append(notice_type)
+    before_epoch = _parse_since(before)
+    if before_epoch is not None:
+        where.append("created_at < %s")
+        params.append(before_epoch)
+    with engine.transaction():
+        rows = engine.fetchall(
+            f"SELECT notice_id FROM notices WHERE {' AND '.join(where)} "
+            "ORDER BY notice_id FOR UPDATE",
+            params,
+        )
+        ids = [row["notice_id"] for row in rows]
+        if ids:
+            engine.execute(
+                f"UPDATE notices SET is_pending = false "
+                f"WHERE {' AND '.join(where)}",
+                params,
+            )
+            record_audit(
+                engine, "notices", ",".join(str(i) for i in ids),
+                "ack:bulk-consumed", actor)
+    return {"acked": len(ids), "notice_ids": ids, "recipient_role": caller_role}

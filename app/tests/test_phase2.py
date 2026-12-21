@@ -351,6 +351,7 @@ def test_mcp_server_in_process() -> None:
             names = sorted(t.name for t in tools.tools)
             assert names == [
                 "ack_decision",
+                "ack_notice",
                 "ask_qa",
                 "claim",
                 "closecheck",

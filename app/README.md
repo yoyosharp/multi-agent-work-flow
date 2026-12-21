@@ -472,21 +472,21 @@ Resources (the role instructions come from the `agent_roles` table):
   task (template + the task's form at its recorded version + transition table
   + config + task state).
 
-Tools (33 at v7.0.5; 31 at v7.0.1): read tools — `list_tasks`, `get_task`, `get_notices`,
+Tools (34 with the ack_notice fix; 33 at v7.0.5; 31 at v7.0.1): read tools — `list_tasks`, `get_task`, `get_notices`,
 `get_inbox`, `list_forms`, `get_form`, `health_check`, `status`, `metrics`;
 lifecycle tools — `create_task`, `update_task`, `transition`, `claim`,
 `ratify`, `closecheck`, `declare_role`, `register_agent`, `load_config`,
 `spawn`; worker tools — `submit_artifact`, `log_work`, `send_inbox`,
 `ask_qa`, `request_review`, `record_review`, `prepare_delivery`,
-`fill_decision`, `release_decision`, `ack_decision`, `resolve_slot`,
+`fill_decision`, `release_decision`, `ack_decision`, `ack_notice`, `resolve_slot`,
 `node_pause` (pause/resume the node cleanly; plane-only)
 (decisiveness Qn/Dn/Fn attempts, self-resolutions, escalations), `heartbeat`,
 `liveness`. Read tools take an id cursor (`after_id`, primary) and a time
 filter (`since`); `list_tasks` also takes status / form / project filters
 and a limit (default 50, max 200). `get_inbox` defaults to pending
 (HELD + RELEASED; CONSUMED history is opt-in via `status`), list bodies
-are previews with a detail fetch by `inbox_id`, and `ack_decision` is the
-addressed role's ack — plane and worker each consume their own rows. `declare_role` blocks re-declaring a
+are previews with a detail fetch by `inbox_id`, and `ack_decision` / `ack_notice` are the
+addressed role's acks — plane and worker each consume their own inbox rows and notices (ack_notice single by notice_id, bulk by notice_type/before; spawn notices refused), so pending again means unacked and the wake-gate can block empty wakes. `declare_role` blocks re-declaring a
 different role, resolves the project from `cwd` when no `project_id` is
 given, and refuses `helper` (human-declarable only, bound by pid from
 the board/CLI); `register_agent` is idempotent and refuses `helper` the

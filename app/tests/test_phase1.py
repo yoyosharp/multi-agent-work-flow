@@ -246,6 +246,8 @@ def test_migrations_roll_forward_and_back() -> None:
         assert "0023_app_version" in applied_migrations(engine)
         assert "0024_node_pause" in applied_migrations(engine)
         assert "0025_slot_phase" in applied_migrations(engine)
+        assert "0026_notice_ack_templates" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0026_notice_ack_templates")
         rollback_migration(engine, MIGRATIONS_DIR, "0025_slot_phase")
         rollback_migration(engine, MIGRATIONS_DIR, "0024_node_pause")
         rollback_migration(engine, MIGRATIONS_DIR, "0023_app_version")
@@ -277,7 +279,7 @@ def test_migrations_roll_forward_and_back() -> None:
             "0014_audit_columns", "0015_app_version", "0016_helper_binding",
             "0020_windows_guard_policy", "0021_token_usage",
             "0022_decisiveness", "0023_app_version", "0024_node_pause",
-            "0025_slot_phase",
+            "0025_slot_phase", "0026_notice_ack_templates",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)

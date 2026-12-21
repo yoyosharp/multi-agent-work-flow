@@ -47,13 +47,13 @@
       "src": "commands/control-plane.md",
       "dest": ".claude/commands/control-plane.md",
       "harness": "claude",
-      "sha256": "597cf476dc4843a86e0fb932d593b7574c7d9878c6a00dbb80129544d587acee"
+      "sha256": "56a64767819b2e17dbc0b37939c7d41ae0765bffa1e15a3c330ce05923d490b0"
     },
     {
       "src": "commands/worker.md",
       "dest": ".claude/commands/worker.md",
       "harness": "claude",
-      "sha256": "af952c823b89833a153f77f175bb756d97bd4401fbc080acbe1046262c38d01f"
+      "sha256": "8745badec2f14813b0bdc41b7137b7632609a654f484bfccec0cf4ba74ae4598"
     },
     {
       "src": "commands/grill.md",

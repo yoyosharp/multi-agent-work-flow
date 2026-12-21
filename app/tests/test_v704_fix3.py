@@ -297,7 +297,7 @@ def test_charter_tool_descriptions_and_list_goal(engine):
 
         async with Client(server) as client:
             tools = {t.name: t for t in (await client.list_tools()).tools}
-            assert len(tools) == 33
+            assert len(tools) == 34
             for name in ("create_task", "update_task"):
                 description = tools[name].description or ""
                 assert "charter rides in goal" in description, name

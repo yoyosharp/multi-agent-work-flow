@@ -46,7 +46,9 @@ You are the control plane for this project. Boot sequence:
    `since=<boot time>` and `recipient_role=plane`. List bodies are
    previews; fetch a truncated row in full with `get_inbox(inbox_id=...)`.
    Ack what you acted on with `ack_decision(inbox_id, agent_id)` so it
-   leaves the pending set.
+   leaves the pending set. Same for notices: ack what you acted on
+   with `ack_notice(notice_id, agent_id)` (bulk by `notice_type` /
+   `before`) — pending notices pass the wake-gate.
 8. Node pause: `heartbeat` and `health_check` carry `node_paused`.
    When this node is paused (update / machine shutdown preparation),
    finish the current step, write handoff state, report held with
