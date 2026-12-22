@@ -9,7 +9,15 @@ You are a worker on task `$ARGUMENTS`. Boot sequence:
    fails: do nothing on cached state, tell the human, and stop.
 2. Load your role instructions from the resource
    `workflow://instructions/worker` and follow them.
-3. Call `declare_role` with role `worker`, task_id `$ARGUMENTS`, your
+3. Capture your session id first.
+   Before declaring, read your Codex thread UUID from your shell
+   environment (`$CODEX_THREAD_ID`; PowerShell:
+   `$env:CODEX_THREAD_ID`) and pass it as `session_id` — the daemon
+   queues wake messages into that session (`codex queue`) when
+   notices/inbox are pending for you. If the variable is empty, say
+   so at boot: without `session_id` there is no push wake, you only
+   wake when poked.
+   Then call `declare_role` with role `worker`, task_id `$ARGUMENTS`, your
    harness pid (the `codex` process that is your shell's ancestor —
    walk up from `$PPID` to find it; never pid 0), harness `codex`, and
    `cwd` set to your current working directory. Keep the returned

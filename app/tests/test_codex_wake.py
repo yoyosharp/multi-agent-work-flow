@@ -201,6 +201,9 @@ def test_migration_0031_and_seeds_carry_wake():
     assert "codex_queue_wake" in up and "codex_binary_path" in up
     assert "DROP COLUMN IF EXISTS session_id" in down
     seeds = (APP_DIR / "seeds" / "agent_roles.json").read_text()
-    assert "Codex sessions: pass session_id" in seeds
+    assert "CODEX_THREAD_ID" in seeds  # 0032 capture wording
+    assert "when you know it" not in seeds
+    up32 = (APP_DIR / "migrations" / "0032_codex_thread_id_capture.up.sql").read_text()
+    assert "CODEX_THREAD_ID" in up32
     config_seeds = (APP_DIR / "seeds" / "config.json").read_text()
     assert "codex_queue_wake" in config_seeds

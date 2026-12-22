@@ -77,19 +77,19 @@
       "src": "codex/skills/control-plane/SKILL.md",
       "dest": ".agents/skills/control-plane/SKILL.md",
       "harness": "codex",
-      "sha256": "de868504674adff9d587aac8bb3c8a96d87c0c2f93a444d52c6f38feb3f2c8a6"
+      "sha256": "0f67186814606ad5b9bda229b09705725af73b4b075e22047a25f701ed85a418"
     },
     {
       "src": "codex/skills/worker/SKILL.md",
       "dest": ".agents/skills/worker/SKILL.md",
       "harness": "codex",
-      "sha256": "34ef2b067fc302c8da03e9272f82469cc3f0e34d48a679b33a0ae6f798fe9460"
+      "sha256": "1fa7c9a5428bbf62f1d964fbe4b1a01dbec3eba89d300046ed1360ce6a3bdad5"
     },
     {
       "src": "codex/skills/grill/SKILL.md",
       "dest": ".agents/skills/grill/SKILL.md",
       "harness": "codex",
-      "sha256": "5d27d2072848ebe561f035205e08a15ba2b904a69332ea4850ef8c6e8f9271bb"
+      "sha256": "3a05cf980edd5ab7b3bd99a2858b5427fbf9a0851d1e649fd6c1879eaeff85e1"
     },
     {
       "src": "codex/skills/helper/SKILL.md",

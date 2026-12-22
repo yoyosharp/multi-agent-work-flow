@@ -255,6 +255,8 @@ def test_migrations_roll_forward_and_back() -> None:
         assert "0029_artifact_budget" in applied_migrations(engine)
         assert "0030_read_scoping_templates" in applied_migrations(engine)
         assert "0031_codex_queue_wake" in applied_migrations(engine)
+        assert "0032_codex_thread_id_capture" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0032_codex_thread_id_capture")
         rollback_migration(engine, MIGRATIONS_DIR, "0031_codex_queue_wake")
         rollback_migration(engine, MIGRATIONS_DIR, "0030_read_scoping_templates")
         rollback_migration(engine, MIGRATIONS_DIR, "0029_artifact_budget")
@@ -298,6 +300,7 @@ def test_migrations_roll_forward_and_back() -> None:
             "0029_artifact_budget",
             "0030_read_scoping_templates",
             "0031_codex_queue_wake",
+            "0032_codex_thread_id_capture",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)
