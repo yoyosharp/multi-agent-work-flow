@@ -869,6 +869,7 @@ def _upsert_agent(
     project_id: str | None = None,
     bound_by: str | None = None,
     process_start_time_value: int | None = None,
+    session_id: str | None = None,
 ) -> dict[str, Any]:
     """Insert or refresh the agents row for this identity. Returns the row."""
     if project_id is not None:
@@ -884,16 +885,18 @@ def _upsert_agent(
         engine.execute(
             """INSERT INTO agents
                (agent_id, pid, harness, role, task_id, node_id, project_id,
-                last_heartbeat, registered_at, bound_by, process_start_time)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                last_heartbeat, registered_at, bound_by, process_start_time,
+                session_id)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                ON CONFLICT (agent_id) DO UPDATE
                SET pid = EXCLUDED.pid, harness = EXCLUDED.harness, role = EXCLUDED.role,
                    task_id = EXCLUDED.task_id, node_id = EXCLUDED.node_id,
                    project_id = EXCLUDED.project_id, last_heartbeat = EXCLUDED.last_heartbeat,
                    bound_by = EXCLUDED.bound_by,
-                   process_start_time = EXCLUDED.process_start_time""",
+                   process_start_time = EXCLUDED.process_start_time,
+                   session_id = COALESCE(EXCLUDED.session_id, agents.session_id)""",
             (agent_id, pid, harness, role, task_id, node_id, project_id, now, now,
-             bound_by, process_start_time_value),
+             bound_by, process_start_time_value, session_id),
         )
     row = engine.fetchone("SELECT * FROM agents WHERE agent_id = %s", (agent_id,))
     assert row is not None  # inserted above, in the same transaction
@@ -1072,6 +1075,7 @@ def declare_role(
     cmdline: str | None = None,
     project_id: str | None = None,
     cwd: str | None = None,
+    session_id: str | None = None,
 ) -> dict[str, Any]:
     """Declare this session's role. Re-declaring a DIFFERENT role is blocked.
 
@@ -1109,7 +1113,8 @@ def declare_role(
             f"agent {agent_id} already declared as {existing['role']!r}; "
             f"re-declaring a different role ({role!r}) is blocked"
         )
-    return _upsert_agent(engine, agent_id, pid, harness, role, task_id, node_id, project_id)
+    return _upsert_agent(engine, agent_id, pid, harness, role, task_id, node_id, project_id,
+                         session_id=session_id)
 
 
 def register_agent(
@@ -1122,6 +1127,7 @@ def register_agent(
     node_id: str | None = None,
     cmdline: str | None = None,
     project_id: str | None = None,
+    session_id: str | None = None,
 ) -> dict[str, Any]:
     """Register a running agent (spawn, rejoin, or after app restart).
 
@@ -1147,7 +1153,8 @@ def register_agent(
     if existing is not None and existing["role"] == "helper":
         raise RoleError(HELPER_REFUSAL)
     effective_role = role or (existing["role"] if existing is not None else "plane")
-    return _upsert_agent(engine, agent_id, pid, harness, effective_role, task_id, node_id, project_id)
+    return _upsert_agent(engine, agent_id, pid, harness, effective_role, task_id, node_id, project_id,
+                         session_id=session_id)
 
 
 def require_role(engine: Engine, agent_id: str | None, *roles: str) -> str:
@@ -1166,3 +1173,24 @@ def require_role(engine: Engine, agent_id: str | None, *roles: str) -> str:
             f"role {caller_role!r} may not call this tool (requires one of {', '.join(roles)})"
         )
     return caller_role
+
+
+def caller_project_id(engine: Engine, agent_id: str | None) -> str | None:
+    """The caller's declared project, or None when reads stay unscoped.
+
+    Read-tool project scoping (2026-12-22): a declared plane/worker reads
+    its declared project only. Unscoped (None) when: no agent_id, no
+    agents row (unregistered = plane-default bootstrap), the row carries
+    no project_id, or the caller is the human-bound helper (helper
+    binding is unchanged — the grant is human-owned and unrestricted
+    except project files, so reads are not narrowed here).
+    """
+    if agent_id is None:
+        return None
+    row = engine.fetchone(
+        "SELECT role, project_id FROM agents WHERE agent_id = %s", (agent_id,)
+    )
+    if row is None or row.get("role") == "helper":
+        return None
+    project_id = row.get("project_id")
+    return str(project_id) if project_id else None
