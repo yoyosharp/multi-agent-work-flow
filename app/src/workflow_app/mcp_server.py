@@ -33,6 +33,7 @@ import functools
 import json
 import threading
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any, Callable, Iterator, TypeVar
 
 from mcp.server.mcpserver import MCPServer
@@ -325,9 +326,25 @@ def version_gate_state() -> dict[str, Any]:
                 "server_version": __version__}
 
 
+def _local_node_id(engine: Engine, run_dir: str) -> str | None:
+    """The node this MCP server runs on (install's node_id file), so an
+    agent that cannot know its node_id still registers on the right node
+    for queue wake and plane uniqueness. Only when that node exists in
+    the connected DB (a scratch DB has no such node — stay unscoped)."""
+    try:
+        value = (Path(run_dir) / "node_id").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not value:
+        return None
+    row = engine.fetchone("SELECT 1 AS ok FROM nodes WHERE node_id = %s", (value,))
+    return value if row is not None else None
+
+
 def build_server(config: Config | None = None) -> MCPServer:
     """Build the MCP server (tools + resources) for the given config."""
     cfg = config or load_env_config()
+
     server = MCPServer(
         name="workflow-app",
         version=__version__,
@@ -483,6 +500,8 @@ def build_server(config: Config | None = None) -> MCPServer:
     ) -> dict[str, Any]:
         """Declare this session's role. Re-declaring a DIFFERENT role is blocked. A plane declares with project_id to claim the project it manages (or cwd, resolved to the project via the registered repo locations); a worker declares with task_id — the task it will claim. Codex sessions pass session_id (thread UUID) so the daemon can queue wake messages into the session. Helper cannot be declared: it is human-declarable only (the human binds the session pid from the board or CLI)."""
         with _engine(cfg) as engine:
+            if node_id is None:
+                node_id = _local_node_id(engine, cfg.run_dir)
             row = _declare_role(engine, role, task_id, pid, harness, node_id, cmdline, project_id, cwd, session_id)
         return _serialise_agent(row)
 
@@ -500,6 +519,8 @@ def build_server(config: Config | None = None) -> MCPServer:
     ) -> dict[str, Any]:
         """Register a running agent (spawn, rejoin, or after app restart). Idempotent. Codex sessions pass session_id (thread UUID) for daemon queue wake."""
         with _engine(cfg) as engine:
+            if node_id is None:
+                node_id = _local_node_id(engine, cfg.run_dir)
             row = _register_agent(engine, agent_id, pid, harness, role, task_id, node_id, cmdline, project_id, session_id)
         return _serialise_agent(row)
 

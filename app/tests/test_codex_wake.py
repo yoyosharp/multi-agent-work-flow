@@ -207,3 +207,52 @@ def test_migration_0031_and_seeds_carry_wake():
     assert "CODEX_THREAD_ID" in up32
     config_seeds = (APP_DIR / "seeds" / "config.json").read_text()
     assert "codex_queue_wake" in config_seeds
+
+
+@requires_db
+def test_config_values_are_parsed_from_json_text(engine):
+    """Seeded config rows are JSON TEXT: '""' must mean empty (PATH lookup),
+    not the two-character literal that broke codex queue with WinError 2."""
+    from workflow_app.codex_wake import _codex_binary, _config_value, _enabled
+    saved = engine.fetchone(
+        "SELECT config_value FROM config WHERE scope = 'global' "
+        "AND project_id IS NULL AND config_key = 'codex_binary_path'")
+    if saved is None:
+        engine.execute(
+            "INSERT INTO config (config_key, scope, project_id, config_value, "
+            "created_at, updated_at) VALUES ('codex_binary_path', 'global', "
+            "NULL, %s, %s, %s)", ('""', now_epoch(), now_epoch()))
+    else:
+        engine.execute(
+            "UPDATE config SET config_value = %s WHERE scope = 'global' "
+            "AND project_id IS NULL AND config_key = 'codex_binary_path'",
+            ('""',))
+    try:
+        assert _config_value(engine, "codex_binary_path") == ""
+        assert _enabled(engine) is True
+        assert _codex_binary(engine) != '""'
+    finally:
+        if saved is None:
+            engine.execute(
+                "DELETE FROM config WHERE scope = 'global' "
+                "AND project_id IS NULL AND config_key = 'codex_binary_path'")
+        else:
+            engine.execute(
+                "UPDATE config SET config_value = %s WHERE scope = 'global' "
+                "AND project_id IS NULL AND config_key = 'codex_binary_path'",
+                (saved["config_value"],))
+
+
+@requires_db
+def test_local_node_id_reads_install_file(engine, tmp_path):
+    from workflow_app.mcp_server import _local_node_id
+    assert _local_node_id(engine, str(tmp_path)) is None
+    (tmp_path / "node_id").write_text("node-abc\n", encoding="utf-8")
+    assert _local_node_id(engine, str(tmp_path)) is None  # not registered here
+    engine.execute(
+        "INSERT INTO nodes (node_id, created_at) VALUES ('node-abc', %s) "
+        "ON CONFLICT (node_id) DO NOTHING", (now_epoch(),))
+    try:
+        assert _local_node_id(engine, str(tmp_path)) == "node-abc"
+    finally:
+        engine.execute("DELETE FROM nodes WHERE node_id = 'node-abc'")
