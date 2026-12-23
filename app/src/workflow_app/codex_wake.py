@@ -41,7 +41,7 @@ import subprocess
 from typing import Any, Callable
 
 from workflow_app.config import STALE_AFTER
-from workflow_app.db import Engine, now_epoch
+from workflow_app.db import Engine, now_epoch, parse_json
 
 WAKE_MESSAGE = (
     "workflow wake: pull get_notices and get_inbox, act on pending, "
@@ -62,7 +62,7 @@ def _config_value(engine: Engine, key: str) -> Any:
         "AND project_id IS NULL AND config_key = %s",
         (key,),
     )
-    return row["config_value"] if row is not None else None
+    return parse_json(row["config_value"]) if row is not None else None
 
 
 def _enabled(engine: Engine) -> bool:
