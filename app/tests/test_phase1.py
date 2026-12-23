@@ -256,6 +256,8 @@ def test_migrations_roll_forward_and_back() -> None:
         assert "0030_read_scoping_templates" in applied_migrations(engine)
         assert "0031_codex_queue_wake" in applied_migrations(engine)
         assert "0032_codex_thread_id_capture" in applied_migrations(engine)
+        assert "0033_close_evidence_deadlock" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0033_close_evidence_deadlock")
         rollback_migration(engine, MIGRATIONS_DIR, "0032_codex_thread_id_capture")
         rollback_migration(engine, MIGRATIONS_DIR, "0031_codex_queue_wake")
         rollback_migration(engine, MIGRATIONS_DIR, "0030_read_scoping_templates")
@@ -301,6 +303,7 @@ def test_migrations_roll_forward_and_back() -> None:
             "0030_read_scoping_templates",
             "0031_codex_queue_wake",
             "0032_codex_thread_id_capture",
+            "0033_close_evidence_deadlock",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)

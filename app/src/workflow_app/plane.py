@@ -735,6 +735,26 @@ def _release_holding_claims(engine: Engine, task_id: str, phase: str) -> int:
     )
 
 
+def _phase_gate(form: dict[str, Any], phase: str) -> dict[str, Any] | None:
+    """The gate dict declared for a phase, or None (no gate / unknown)."""
+    entry = _phase_entry(form, phase)
+    gate_name = entry.get("gate") if entry is not None else None
+    if gate_name is None:
+        return None
+    return next(
+        (item for item in form.get("gates") or [] if item.get("gate") == gate_name),
+        None,
+    )
+
+
+def _phase_gate_type(form: dict[str, Any], phase: str) -> str | None:
+    """Gate type for a phase ("human decision" / "plane check" /
+    "tool check"), or None when the phase has no (known) gate. Only
+    "tool check" gates produce gate-command close evidence."""
+    gate = _phase_gate(form, phase)
+    return gate.get("type") if gate is not None else None
+
+
 def _phase_gate_check(
     engine: Engine, task_id: str, form: dict[str, Any], phase: str
 ) -> dict[str, Any]:
@@ -756,10 +776,7 @@ def _phase_gate_check(
     gate_name = entry.get("gate") if entry is not None else None
     if gate_name is None:
         return {"ok": True, "reason": "phase has no gate"}
-    gate = next(
-        (item for item in form.get("gates") or [] if item.get("gate") == gate_name),
-        None,
-    )
+    gate = _phase_gate(form, phase)
     if gate is None:
         return {"ok": False, "reason": f"phase {phase!r} names unknown gate {gate_name!r}"}
     gate_type = gate.get("type")
@@ -797,7 +814,9 @@ def _phase_gate_check(
             return {"ok": True}
         return {
             "ok": False,
-            "reason": f"no close evidence recorded for tool gate {gate_name!r}",
+            "reason": f"no close evidence recorded for tool gate {gate_name!r} "
+            f"— run closecheck(task_id={task_id!r}, phase={phase!r}, "
+            "evidence={...}) first",
         }
     return {"ok": True, "reason": f"gate {gate_name!r} has no recorded verdict to check"}
 
@@ -875,6 +894,20 @@ def ratify(
             "ok": True,
             "reason": "first phase: no previous CLOSE to verify",
         }
+    elif _phase_gate_type(form, prev_claim["phase"]) != "tool check":
+        # Only tool-check gates produce gate-command close evidence.
+        # A human-decision / plane-check previous phase closed on its
+        # verdict (transition already checked that gate); demanding
+        # close evidence here deadlocked the task — no such evidence
+        # can ever be recorded for it (2026-12-23 bug).
+        prev_phase = prev_claim["phase"]
+        gate_type = _phase_gate_type(form, prev_phase) or "no gate"
+        reason = (
+            f"previous phase {prev_phase!r} closed on a {gate_type} gate; "
+            "no gate-command close evidence applies"
+        )
+        checks["gate_command"] = {"ok": True, "reason": reason}
+        checks["diff_domain"] = {"ok": True, "reason": reason}
     else:
         prev_phase = prev_claim["phase"]
         prev_evidence = _latest_close_evidence(engine, claim["task_id"], prev_phase)
@@ -882,12 +915,14 @@ def ratify(
             checks["gate_command"] = {
                 "ok": False,
                 "reason": f"no close evidence recorded for the previous phase "
-                f"{prev_phase!r} (run closecheck first)",
+                f"{prev_phase!r} (run closecheck(task_id={claim['task_id']!r}, "
+                f"phase={prev_phase!r}, evidence={{...}}) first)",
             }
             checks["diff_domain"] = {
                 "ok": False,
                 "reason": f"no close evidence recorded for the previous phase "
-                f"{prev_phase!r} (run closecheck first)",
+                f"{prev_phase!r} (run closecheck(task_id={claim['task_id']!r}, "
+                f"phase={prev_phase!r}, evidence={{...}}) first)",
             }
         else:
             verified = verify_close_evidence(
@@ -937,20 +972,28 @@ def closecheck(
     task_id: str,
     evidence: Any = None,
     agent_id: str | None = None,
+    phase: str | None = None,
 ) -> dict[str, Any]:
     """Verify submitted close evidence mechanically (plane-only) — decision #15.
 
     The agent runs the gate command in the project's worktree and submits
     the verbatim output, the diff, and the excerpts as evidence. The tool
     verifies the evidence mechanically (shape, presence, internal
-    consistency, write-domain membership against the holding claim's
-    tokens) and never runs project code. The current phase's required
-    artifacts must also exist (the CLOSE's work product). The evidence is
-    stored as a "close-evidence" artifact for the task's current phase,
-    and the verdict is returned (passed True/False with the per-check
-    results) and recorded in the audit trail. A failed check means the
-    CLOSE is not verified — the plane tells the worker what to fix; it
-    does not raise.
+    consistency, write-domain membership against the claim's tokens) and
+    never runs project code. The target phase's required artifacts must
+    also exist (the CLOSE's work product). The evidence is stored as a
+    "close-evidence" artifact for the target phase, and the verdict is
+    returned (passed True/False with the per-check results) and recorded
+    in the audit trail. A failed check means the CLOSE is not verified —
+    the plane tells the worker what to fix; it does not raise.
+
+    ``phase`` defaults to the task's current phase. An earlier phase may
+    be targeted explicitly (recovery: a tool-check phase advanced past
+    without recorded evidence — crash, skipped closecheck, import — can
+    still record it; plane-only, audited, idempotent). A later or
+    unknown phase is refused. Earlier-phase recovery does not require a
+    holding claim on the current phase; the target phase's latest claim
+    (any status) supplies the tokens when one exists.
     """
     use_actor(agent_id or "plane")
     require_role(engine, agent_id, "plane")
@@ -958,45 +1001,82 @@ def closecheck(
     _check_plane_scope(engine, agent_id, task)
     require_not_parked(task)
     form = _recorded_form(engine, task)
+    names = [entry.get("phase") for entry in form.get("phases") or []]
+    target_phase = phase if phase is not None else task["phase"]
+    if target_phase not in names:
+        raise ValueError(
+            f"phase {target_phase!r} is not in form {task['form_id']!r}'s "
+            f"phases — example: closecheck(task_id={task_id!r}, "
+            f"phase={task['phase']!r}, evidence={{...}})"
+        )
+    # A phase name may occur twice in a form; the task row stores the
+    # name, not the occurrence. Use first occurrences (as transition
+    # does): a target whose first occurrence is after the current
+    # phase's first occurrence is later and refused.
+    current_index = names.index(task["phase"]) if task["phase"] in names else -1
+    target_index = names.index(target_phase)
+    if target_index > current_index:
+        raise ValueError(
+            f"closecheck phase {target_phase!r} is later than the task's "
+            f"current phase {task['phase']!r} — close evidence is recorded "
+            "for the current or an earlier phase only, example: "
+            f"closecheck(task_id={task_id!r}, phase={task['phase']!r}, "
+            "evidence={...})"
+        )
     checks: dict[str, Any] = {}
-    artifacts = _required_artifacts_for_phase(engine, task_id, form, task["phase"])
+    artifacts = _required_artifacts_for_phase(engine, task_id, form, target_phase)
     checks["artifacts_exist"] = {
         "ok": artifacts["ok"],
         "missing": artifacts["missing"],
         "uncheckable": artifacts["uncheckable"],
     }
-    holding = engine.fetchone(
-        """SELECT claim_id, worker_id, phase, resource_tokens, status FROM claims
-           WHERE task_id = %s AND phase = %s AND status = ANY(%s)
-           ORDER BY claim_id DESC LIMIT 1""",
-        (task_id, task["phase"], list(HOLDING_CLAIM_STATUSES)),
-    )
+    if target_phase == task["phase"]:
+        claim_row = engine.fetchone(
+            """SELECT claim_id, worker_id, phase, resource_tokens, status FROM claims
+               WHERE task_id = %s AND phase = %s AND status = ANY(%s)
+               ORDER BY claim_id DESC LIMIT 1""",
+            (task_id, target_phase, list(HOLDING_CLAIM_STATUSES)),
+        )
+    else:
+        claim_row = engine.fetchone(
+            """SELECT claim_id, worker_id, phase, resource_tokens, status FROM claims
+               WHERE task_id = %s AND phase = %s
+               ORDER BY claim_id DESC LIMIT 1""",
+            (task_id, target_phase),
+        )
     tokens = (
-        parse_json(holding.get("resource_tokens"))
-        if holding is not None else None
+        parse_json(claim_row.get("resource_tokens"))
+        if claim_row is not None else None
     )
     result = verify_close_evidence(evidence, tokens)
     checks.update(result["checks"])
-    if holding is None:
+    if claim_row is None and target_phase == task["phase"]:
         checks["claim"] = {
             "ok": False,
             "reason": "no holding claim for the task's current phase — "
             "claim the phase first",
         }
+    elif claim_row is None:
+        checks["claim"] = {
+            "ok": True,
+            "reason": f"no claim recorded for earlier phase {target_phase!r}; "
+            "evidence verified without a claim domain",
+        }
     else:
-        checks["claim"] = {"ok": True, "claim_id": holding["claim_id"]}
+        checks["claim"] = {"ok": True, "claim_id": claim_row["claim_id"]}
     passed = all(check.get("ok") for check in checks.values())
     with engine.transaction():
         _store_close_evidence(
-            engine, task_id, task["phase"],
+            engine, task_id, target_phase,
             evidence if isinstance(evidence, dict) else {"raw": evidence},
         )
         touch_task(engine, task_id, agent_id or "plane")
         record_audit(
             engine, "task", task_id,
-            f"closecheck:{'pass' if passed else 'fail'}", agent_id or "plane",
+            f"closecheck:{target_phase}:{'pass' if passed else 'fail'}",
+            agent_id or "plane",
         )
-    return {"task_id": task_id, "phase": task["phase"], "passed": passed,
+    return {"task_id": task_id, "phase": target_phase, "passed": passed,
             "checks": checks}
 
 

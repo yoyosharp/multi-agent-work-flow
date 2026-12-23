@@ -178,7 +178,7 @@ TOOL_EXAMPLES = {
     "load_config": "load_config(project_id='<project>')  # read; add config_key+config_value to set",
     "spawn": "spawn(role='worker', task_id='<task>', phase='impl')",
     "ratify": "ratify(claim_id=<id from claim>)",
-    "closecheck": "closecheck(task_id='<task>', evidence={'output_tail': '<verbatim tail>'})",
+    "closecheck": "closecheck(task_id='<task>', evidence={'gate_command': {'command': '<cmd>', 'exit_code': 0, 'output': '<verbatim tail>'}, 'diff': {'files': ['<path>']}, 'excerpts': []})  # recovery for an earlier phase: add phase='<earlier phase>'",
     "transition": "transition(task_id='<task>', phase='review')  # cancel: transition(task_id='<task>', to_status='CANCEL', evidence='<human order>')",
     "request_review": "request_review(task_id='<task>', phase='review')",
     "prepare_delivery": "prepare_delivery(task_id='<task>')  # task must be DONE",
@@ -597,10 +597,11 @@ def build_server(config: Config | None = None) -> MCPServer:
         task_id: str,
         evidence: dict[str, Any] | None = None,
         agent_id: str | None = None,
+        phase: str | None = None,
     ) -> dict[str, Any]:
-        """Verify submitted close evidence mechanically (plane-only). The agent runs the gate command and submits the verbatim output, diff and excerpts; the app never runs project code."""
+        """Verify submitted close evidence mechanically (plane-only). The agent runs the gate command and submits the verbatim output, diff and excerpts; the app never runs project code. phase defaults to the current phase; an earlier phase may be targeted to record missing tool-check evidence (recovery), a later phase is refused."""
         with _engine(cfg) as engine:
-            return _closecheck(engine, task_id, evidence, agent_id)
+            return _closecheck(engine, task_id, evidence, agent_id, phase)
 
     @tool()
     def transition(
