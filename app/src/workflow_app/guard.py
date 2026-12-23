@@ -269,8 +269,52 @@ def _resolve_task_id(engine: Engine, task_id_or_slug: str) -> str | None:
     return str(row["task_id"]) if row is not None else None
 
 
-def _holding_tokens(engine: Engine, task_id: str | None, worker_id: str | None) -> list[str]:
-    """Path tokens from the worker's holding claim on the task (rule 4).
+def _normalize_claim_token(raw: object, worktree_names: set[str]) -> str | None:
+    """Normalise one claim resource token to a worktree-relative path.
+
+    Returns None when the token does not narrow the write domain: free
+    text / ``task:<id>`` (no slash), or a token naming the worktree root
+    itself. Hand-spelled worktree prefixes are stripped —
+    ``.worktree/<slug>/src`` and ``<worktree-dir>/src`` both become
+    ``src`` — because rule 4 compares against worktree-relative paths,
+    so a prefixed token could otherwise never match and would deny
+    every write in the worker's own worktree. Only this task's own
+    worktree names are stripped; ``.worktree/<other-slug>/...`` stays
+    unmatchable (another worktree is outside the domain anyway).
+    """
+    tok = str(raw).strip().replace("\\", "/")
+    if "/" not in tok:
+        return None
+    tok = tok.rstrip("/")
+    while tok.startswith("./"):
+        tok = tok[2:].rstrip("/")
+    names = {os.path.normcase(n) for n in worktree_names if n}
+    parts = tok.split("/")
+    if (
+        len(parts) >= 2
+        and os.path.normcase(parts[0]) == os.path.normcase(".worktree")
+        and os.path.normcase(parts[1]) in names
+    ):
+        parts = parts[2:]
+    elif os.path.normcase(parts[0]) in names:
+        parts = parts[1:]
+    tok = "/".join(parts).rstrip("/")
+    while tok.startswith("./"):
+        tok = tok[2:].rstrip("/")
+    if not tok or tok == ".":
+        return None
+    return tok
+
+
+def _holding_tokens(
+    engine: Engine,
+    task_id: str | None,
+    worker_id: str | None,
+    worktree: str | None = None,
+    slug: str | None = None,
+) -> list[str]:
+    """Path tokens from the worker's holding claim on the task (rule 4),
+    normalised to worktree-relative paths.
 
     Best effort: when the worker id is unknown, no tokens are returned and
     rule 4 does not apply (rule 3 only) — another worker's tokens must never
@@ -286,11 +330,14 @@ def _holding_tokens(engine: Engine, task_id: str | None, worker_id: str | None) 
            AND status = ANY(%s)""",
         (full_task_id, worker_id, ["DECLARED", "EXECUTING"]),
     )
+    names = {slug or "", _short_slug(slug) if slug else ""}
+    if worktree:
+        names.add(os.path.basename(os.path.normpath(worktree)))
     tokens: list[str] = []
     for row in rows:
-        for tok in parse_json(row.get("resource_tokens")) or []:
-            tok = str(tok).strip().rstrip("/").lstrip("./")
-            if "/" in tok:
+        for raw in parse_json(row.get("resource_tokens")) or []:
+            tok = _normalize_claim_token(raw, names)
+            if tok is not None:
                 tokens.append(tok)
     return sorted(set(tokens))
 
@@ -540,7 +587,9 @@ def guard_check(
             worktree = resolve_worktree(project_root, slug)
             if _under(apath, worktree):
                 # Rule 4: the holding claim's path tokens, best effort.
-                tokens = _holding_tokens(engine, task_id or slug, agent_id)
+                tokens = _holding_tokens(
+                    engine, task_id or slug, agent_id, worktree=worktree, slug=slug
+                )
                 if tokens:
                     rel = os.path.relpath(apath, worktree).replace("\\", "/").rstrip("/")
                     normalized_tokens = [
