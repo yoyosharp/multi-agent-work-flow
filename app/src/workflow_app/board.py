@@ -33,7 +33,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 from workflow_app.config import Config, load_config as load_env_config
 from workflow_app.audit import record_audit
-from workflow_app.db import Engine, connect, epoch_to_iso, now_epoch, parse_json_fields, use_actor
+from workflow_app.db import Engine, connect, epoch_to_iso, now_epoch, parse_json, parse_json_fields, use_actor
 from workflow_app.stale import park_task, resume_task, touch_task
 from workflow_app.human import fill_decision, pending_gates, release_decision
 from workflow_app.plane import spawn as spawn_tool
@@ -1132,7 +1132,8 @@ def _submit_slots(engine: Engine, task_id: str, form: dict[str, str]) -> None:
                 if row is None or (row.get("answer") or "") == value:
                     continue
                 engine.execute(
-                    "UPDATE qa SET answer = %s, status = 'ANSWERED' WHERE qa_id = %s",
+                    """UPDATE qa SET answer = %s, status = 'ANSWERED',
+                           filled_by = 'human' WHERE qa_id = %s""",
                     (value, qa_id),
                 )
                 engine.execute(
@@ -1158,6 +1159,7 @@ def _submit_slots(engine: Engine, task_id: str, form: dict[str, str]) -> None:
                 if (findings[idx].get("verdict") or "") == value:
                     continue
                 findings[idx]["verdict"] = value
+                findings[idx]["filled_by"] = "human"
                 engine.execute(
                     "UPDATE reviews SET findings = %s WHERE review_id = %s",
                     (json.dumps(findings), int(review_id)),
@@ -1180,23 +1182,24 @@ def _submit_slots(engine: Engine, task_id: str, form: dict[str, str]) -> None:
         # Human fill is never refused (decisiveness): record it in the
         # ledger as a human resolution. Pre-0022 DBs have no ledger.
         try:
-            from workflow_app.decisiveness import record_resolution
+            from workflow_app.decisiveness import record_resolution, slot_author
 
             for key, value in form.items():
                 if not value.strip():
                     continue
-                if key.startswith("qa_"):
-                    record_resolution(engine, task_id, "Q", key[3:],
-                                      "human slot fill", value.strip(),
-                                      "human", None, None, "adopted")
-                elif key.startswith("dn_"):
-                    record_resolution(engine, task_id, "D", key[3:],
-                                      "human slot fill", value.strip(),
-                                      "human", None, None, "adopted")
-                elif key.startswith("fn_"):
-                    record_resolution(engine, task_id, "F", key[3:],
-                                      "human slot fill", value.strip(),
-                                      "human", None, None, "adopted")
+                slot_type = {"qa_": "Q", "dn_": "D", "fn_": "F"}.get(key[:3])
+                if slot_type is None:
+                    continue
+                # Human override: fills any slot anytime, even its own
+                # authoring — stamped filled_by='human', audited below.
+                record_resolution(
+                    engine, task_id, slot_type, key[3:],
+                    "human slot fill", value.strip(), "human", None, None,
+                    "adopted",
+                    author=slot_author(engine, task_id, slot_type, key[3:]),
+                    filled_by="human")
+                record_audit(engine, "task", task_id,
+                             f"slot:{slot_type}{key[3:]}:human-fill", "human")
         except Exception:  # noqa: BLE001 — ledger is a record, not a gate
             pass
         record_audit(engine, "task", task_id, "slots:submit", "human")
@@ -1317,7 +1320,11 @@ def _task_detail_html(engine: Engine, task_id: str,
         "<h2>Spawn</h2>"
         "<form method=\"post\" action=\"/tasks/" + _escape(task_id) + "/spawn\">"
         f"<input type=\"hidden\" name=\"phase\" value=\"{_escape(task['phase'])}\">"
-        "<input type=\"submit\" value=\"Spawn a worker for this phase\"></form>"
+        "<label>Role <select name=\"role\">"
+        "<option value=\"worker\">worker</option>"
+        "<option value=\"reviewer\">reviewer (creates a review slot "
+        "if none pending)</option></select></label> "
+        "<input type=\"submit\" value=\"Spawn for this phase\"></form>"
     )
     # Artifacts grouped by slot state (TO FILL first): per phase-slot,
     # click opens rendered markdown in the pinned modal (lazy-loaded).
@@ -2252,6 +2259,22 @@ def _status_html(engine: Engine) -> str:
         f"<p>Pending notices: {pending['n']}. HELD decisions: {held['n']}. "
         f"HELD inbox entries: {held_inbox['n']}.</p>"
     )
+    spawn_alerts = engine.fetchall(
+        """SELECT notice_id, task_id, notice_type, body FROM notices
+           WHERE is_pending AND notice_type IN
+                 ('spawn_unavailable', 'spawn_dead_letter')
+           ORDER BY notice_id"""
+    )
+    if spawn_alerts:
+        items = []
+        for row in spawn_alerts:
+            body = parse_json(row.get("body")) or {}
+            message = body.get("message") or body.get("error") or row["notice_type"]
+            items.append(
+                f"<li>{_escape(row['notice_type'])}"
+                + (f" task {_escape(row['task_id'])}" if row.get("task_id") else "")
+                + f": {_escape(message)}</li>")
+        parts.append("<h2>Spawn alerts</h2><ul>" + "".join(items) + "</ul>")
     parts.append(
         "<p>Token usage is collected from harness transcripts into "
         "token_usage and shown in Summary above.</p>"
@@ -2388,8 +2411,12 @@ class BoardHandler(BaseHTTPRequestHandler):
             elif parsed.path.startswith("/tasks/") and parsed.path.endswith("/spawn"):
                 task_id = parsed.path.split("/")[2]
                 phase = form.get("phase", "")
-                spawn_tool(engine, "worker", task_id, phase,
-                           node_id=_this_node_id(self.config))
+                role = form.get("role", "worker")
+                if role not in ("worker", "reviewer"):
+                    raise ValueError(f"board spawn role must be worker or reviewer, got {role!r}")
+                spawn_tool(engine, role, task_id, phase,
+                           node_id=_this_node_id(self.config),
+                           human_spawn=True)
                 self._redirect(f"/tasks/{task_id}")
             elif parsed.path in ("/node/pause", "/node/resume"):
                 # Node pause (human action): wind this node down cleanly

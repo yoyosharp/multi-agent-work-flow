@@ -106,16 +106,17 @@ the human's call):
 
 - `.claude/skills/` — v6 workflow skills
 - `.claude/commands/` extras beyond the v7 declare set
-  (`control-plane.md`, `worker.md`, `grill.md`, `helper.md`)
+  (`control-plane.md`, `worker.md`, `grill.md`, `helper.md`, `shutdown.md`)
 - `.claude/plane.lock` and `.history/plane.lock`
 - `.claude/` settings `.bak` files
 - `docs/workflow/**` — v6 workflow docs
 - `.history/_bin/{linux,mac,windows}/` — v6 scripts
 - `.workflow/` when it is a nested v6 template clone (has its own
   `.git`); the v7 static files under `.workflow/` stay
-- `.agents/skills/` v6 set (Codex surface: `shutdown`, `worker`,
-  `helper`, `grill`, `requirements-grill`, `workflow-init`, …) —
-  remove or rewrite each to point at the v7 boot instruction
+- `.agents/skills/` extras beyond the v7 Codex declare set
+  (`control-plane`, `worker`, `grill`, `helper`, `shutdown`) — the v6 set
+  includes `plane`, `plan-review`, `requirements-grill`, `spawn-worker`,
+  `test-result-review`, `workflow-init`, …
 - watcher crontab entries / Task Scheduler poll tasks from the v6 era
 
 Flag for human edit, do not rewrite yourself: v6 pointer sections in

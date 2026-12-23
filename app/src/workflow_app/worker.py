@@ -4,8 +4,10 @@ Phase 4 ships: claim, submit_artifact, log_work, send_inbox, ask_qa,
 record_review, heartbeat, liveness, ack_decision, ack_notice. The plane stays the
 orchestrator; these tools are the worker's half of the contract.
 
-Role enforcement: claim, submit_artifact, log_work, send_inbox, ask_qa and
-record_review are worker-only (require_role). ack_decision and
+Role enforcement: claim, submit_artifact, log_work, send_inbox are
+worker-only (require_role); ask_qa is worker + reviewer; record_review
+is reviewer-only (2026-12-23 A0: slot-bound, no claim, author-conflict
+refusal — the reviewer authors Fn slots). ack_decision and
 ack_notice are the addressed role's tools: the recipient role acks its
 own inbox rows (fix round 4) and notices — plane escalations and
 migration-era diff notices included, which previously could never be
@@ -73,6 +75,7 @@ from workflow_app.audit import record_audit
 from workflow_app.db import Engine, epoch_to_iso, now_epoch, parse_json, parse_json_fields, serialise_row, use_actor
 from workflow_app.stale import PARKED_STATUS, require_not_parked, touch_task
 from workflow_app.evidence import tokens_overlap
+from workflow_app.notices import claim_change_notice
 from workflow_app.pause import node_pause_state, require_agent_not_paused
 from workflow_app.roles import ROLES, RoleError, require_role
 
@@ -180,14 +183,27 @@ def _worker_stale(engine: Engine, worker_id: str, stale_after: int) -> bool:
     return not live
 
 
-def _take_over_stale(engine: Engine, claim_id: int, worker_id: str) -> None:
+def _take_over_stale(
+    engine: Engine, claim_id: int, worker_id: str,
+    task_id: str | None = None, phase: str | None = None,
+) -> None:
     """Mark a holding claim STALE (its worker is stale by both signals) and
     audit the takeover. The plane may then spawn a replacement for the dead
-    worker; the stale claim no longer blocks a new claim."""
+    worker; the stale claim no longer blocks a new claim. Claim-change
+    signal (B5): a revoke notice to the plane and to the displaced worker
+    seat, so neither learns of the takeover only by re-reading state."""
     engine.execute(
         "UPDATE claims SET status = 'STALE' WHERE claim_id = %s", (claim_id,)
     )
     record_audit(engine, "claim", str(claim_id), "claim:stale", worker_id)
+    if task_id is not None:
+        for recipient in ("plane", "worker"):
+            claim_change_notice(
+                engine, "revoke", task_id=task_id, claim_id=claim_id,
+                worker_id=worker_id, phase=phase, status="STALE",
+                recipient_role=recipient,
+                reason="stale takeover: worker stale by both liveness signals",
+            )
 
 
 def _holding_claim(engine: Engine, task_id: str, phase: str) -> dict[str, Any] | None:
@@ -294,7 +310,7 @@ def claim(
             if _worker_stale(engine, holding["worker_id"], stale_after):
                 # Atomic takeover: the dead worker's claim goes STALE and
                 # no longer blocks.
-                _take_over_stale(engine, holding["claim_id"], holding["worker_id"])
+                _take_over_stale(engine, holding["claim_id"], holding["worker_id"], task_id, phase)
             else:
                 denied_reason = (
                     f"claim {holding['claim_id']} by {holding['worker_id']} already "
@@ -302,12 +318,12 @@ def claim(
                 )
         if denied_reason is None:
             for other in engine.fetchall(
-                """SELECT claim_id, worker_id, resource_tokens FROM claims
+                """SELECT claim_id, worker_id, phase, resource_tokens FROM claims
                    WHERE task_id = %s AND status = ANY(%s)""",
                 (task_id, list(HOLDING_CLAIM_STATUSES)),
             ):
                 if _worker_stale(engine, other["worker_id"], stale_after):
-                    _take_over_stale(engine, other["claim_id"], other["worker_id"])
+                    _take_over_stale(engine, other["claim_id"], other["worker_id"], task_id, other.get("phase"))
                     continue
                 # Path-prefix overlap (evidence.tokens_overlap): resource
                 # tokens are path prefixes, so ["src/"] and ["src/a.py"]
@@ -333,6 +349,14 @@ def claim(
             touch_task(engine, task_id, worker_id or "worker")
             record_audit(engine, "claim", str(row["claim_id"]), "claim:denied",
                          worker_id or "worker")
+            # Claim-change signal (B5): the worker has the synchronous
+            # DENIED return; the plane is the seat that must react.
+            claim_change_notice(
+                engine, "denied", task_id=task_id, claim_id=row["claim_id"],
+                worker_id=worker_id, phase=phase, status="DENIED",
+                recipient_role="plane", resource_tokens=tokens,
+                reason=denied_reason,
+            )
             return _serialise({
                 **row,
                 "resource_tokens": parse_json(row.get("resource_tokens")),
@@ -351,6 +375,33 @@ def claim(
         touch_task(engine, task_id, worker_id or "worker")
         record_audit(engine, "claim", str(row["claim_id"]), "claim:granted",
                      worker_id or "worker")
+        # Claim-change signals (B5): grant to the plane (it ratifies);
+        # token_change to the plane when this worker's write-domain
+        # tokens differ from its previous non-DENIED claim on the task.
+        claim_change_notice(
+            engine, "grant", task_id=task_id, claim_id=row["claim_id"],
+            worker_id=worker_id, phase=phase, status="DECLARED",
+            recipient_role="plane", resource_tokens=tokens,
+        )
+        previous = engine.fetchone(
+            """SELECT resource_tokens FROM claims
+               WHERE task_id = %s AND worker_id = %s AND claim_id <> %s
+                 AND status <> 'DENIED'
+               ORDER BY claim_id DESC LIMIT 1""",
+            (task_id, worker_id, row["claim_id"]),
+        )
+        previous_tokens = (
+            parse_json(previous.get("resource_tokens"))
+            if previous is not None else None
+        )
+        if previous_tokens is not None and list(previous_tokens) != tokens:
+            claim_change_notice(
+                engine, "token_change", task_id=task_id,
+                claim_id=row["claim_id"], worker_id=worker_id, phase=phase,
+                status="DECLARED", recipient_role="plane",
+                resource_tokens=tokens,
+                previous_tokens=list(previous_tokens),
+            )
         return _serialise({
             **row,
             "resource_tokens": parse_json(row.get("resource_tokens")),
@@ -537,7 +588,11 @@ def _artifact_content_size(
     for candidate in candidates:
         try:
             if os.path.isfile(candidate):
-                return os.path.getsize(candidate)
+                with open(candidate, "r", encoding="utf-8", errors="replace") as handle:
+                    return sum(
+                        len(chunk)
+                        for chunk in iter(lambda: handle.read(65536), "")
+                    )
         except OSError:
             continue
     return len(ref) if len(ref) > budget else None
@@ -797,7 +852,8 @@ def ask_qa(
     engine: Engine, task_id: str, question: str, agent_id: str | None = None,
     slot_ref: str | None = None, human_trigger: str | None = None,
 ) -> dict[str, Any]:
-    """Ask a question (worker-only). The entry starts OPEN, answer NULL.
+    """Ask a question (worker + reviewer). The entry starts OPEN, answer
+    NULL, author = the asking agent (A-slot shape: author/filled_by).
 
     Decisiveness (v7.0.5): on a form-v1 task, surfacing a Qn to the
     human is refused unless worker + plane failed attempts are on
@@ -807,7 +863,7 @@ def ask_qa(
     text itself is the slot identity.
     """
     use_actor(agent_id or "worker")
-    require_role(engine, agent_id, "worker")
+    require_role(engine, agent_id, "worker", "reviewer")
     task = _task_or_raise(engine, task_id)
     require_not_parked(task)
     if not (question or "").strip():
@@ -818,10 +874,12 @@ def ask_qa(
                      human_trigger)
     with engine.transaction():
         row = engine.fetchone(
-            """INSERT INTO qa (task_id, question, answer, status, phase, created_at)
-               VALUES (%s, %s, NULL, 'OPEN', %s, %s)
-               RETURNING qa_id, task_id, question, answer, status, phase, created_at""",
-            (task_id, question, task.get("phase"), now_epoch()),
+            """INSERT INTO qa (task_id, question, answer, status, phase,
+                               author, created_at)
+               VALUES (%s, %s, NULL, 'OPEN', %s, %s, %s)
+               RETURNING qa_id, task_id, question, answer, status, phase,
+                         author, filled_by, created_at""",
+            (task_id, question, task.get("phase"), agent_id, now_epoch()),
         )
         touch_task(engine, task_id, agent_id or "worker")
     assert row is not None
@@ -840,15 +898,23 @@ def record_review(
     findings: list[dict[str, Any]] | None = None,
     agent_id: str | None = None,
 ) -> dict[str, Any]:
-    """Record a review verdict (worker-only — the reviewer).
+    """Record a review verdict (reviewer-only, slot-bound, no claim).
 
-    The slot is reserved by request_review (plane-only); the verdict is
-    recorded once. The verdict IS the gate verdict for the review phase.
-    The plane is notified with a notice (notice_type "review_recorded").
-    The task moving on or returning to fix is transition's job.
+    The slot is reserved by request_review (plane) or a human spawn;
+    the verdict is recorded once, by a reviewer-role agent. Refusals:
+    a worker/plane recording (wrong seat — spawn/declare a reviewer);
+    a slot bound to a different reviewer agent; author conflict — the
+    recorder authored a claim on the reviewed phase (any claim status
+    except DENIED/STALE: the phase author never reviews its own work),
+    or authored the slot itself. Findings are Fn A-slots authored by
+    the reviewer: each finding is stamped author=<reviewer agent>,
+    filled_by=<its verdict filler or NULL> — the author never fills
+    its own Fn (resolve_slot / board enforce the fill side; the human
+    override always fills, audited). The plane is notified
+    (notice_type "review_recorded", naming the recorder).
     """
-    use_actor(agent_id or "worker")
-    require_role(engine, agent_id, "worker")
+    use_actor(agent_id or "reviewer")
+    require_role(engine, agent_id, "reviewer")
     if verdict not in REVIEW_VERDICTS:
         raise ValueError(
             f"verdict must be one of {', '.join(REVIEW_VERDICTS)}, got {verdict!r}"
@@ -859,7 +925,8 @@ def record_review(
     ):
         raise ValueError("findings must be a list of objects — example: findings=[{'severity': 'major', 'text': '...'}], or [] for none")
     review = engine.fetchone(
-        """SELECT review_id, task_id, phase, reviewer, verdict, findings
+        """SELECT review_id, task_id, phase, reviewer, verdict, findings,
+                  author, filled_by
            FROM reviews WHERE review_id = %s""",
         (review_id,),
     )
@@ -871,10 +938,48 @@ def record_review(
             f"review {review_id} already recorded a verdict "
             f"({review['verdict']!r}); a review is recorded once"
         )
+    bound = review.get("reviewer")
+    if bound and agent_id and bound != agent_id:
+        raise ValueError(
+            f"review slot {review_id} is bound to reviewer {bound!r}, not "
+            f"{agent_id!r} — only the bound reviewer records it; ask the "
+            "plane to request a fresh review slot if the seat changed"
+        )
+    if agent_id and review.get("author") == agent_id:
+        raise ValueError(
+            f"author conflict: {agent_id!r} authored review slot "
+            f"{review_id} and may not fill it — the correct seat is a "
+            "reviewer who did not author the slot or the phase"
+        )
+    if agent_id:
+        authored = engine.fetchone(
+            """SELECT claim_id, status FROM claims
+               WHERE task_id = %s AND phase = %s AND worker_id = %s
+                 AND status NOT IN ('DENIED', 'STALE')
+               ORDER BY claim_id LIMIT 1""",
+            (review["task_id"], review["phase"], agent_id),
+        )
+        if authored is not None:
+            raise ValueError(
+                f"author conflict: {agent_id!r} authored claim "
+                f"{authored['claim_id']} on task {review['task_id']!r} "
+                f"phase {review['phase']!r} and may not record its "
+                "review — the correct seat is a reviewer who did not "
+                "author the phase (spawn(role='reviewer', ...) a fresh "
+                "reviewer)"
+            )
+    stamped = [
+        {**finding,
+         "author": finding.get("author") or agent_id,
+         "filled_by": finding.get("filled_by")}
+        for finding in findings
+    ]
     with engine.transaction():
         engine.execute(
-            "UPDATE reviews SET verdict = %s, findings = %s WHERE review_id = %s",
-            (verdict, json.dumps(findings), review_id),
+            """UPDATE reviews SET verdict = %s, findings = %s,
+                   reviewer = COALESCE(reviewer, %s), filled_by = %s
+               WHERE review_id = %s""",
+            (verdict, json.dumps(stamped), agent_id, agent_id, review_id),
         )
         engine.execute(
             """INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
@@ -882,13 +987,15 @@ def record_review(
             (review["task_id"], json.dumps({
                 "task_id": review["task_id"], "phase": review["phase"],
                 "review_id": review_id, "verdict": verdict,
+                "recorder": agent_id,
             }), now_epoch()),
         )
-        touch_task(engine, review["task_id"], agent_id or "worker")
+        touch_task(engine, review["task_id"], agent_id or "reviewer")
         record_audit(engine, "review", str(review_id), f"record:{verdict}",
-                     agent_id or "worker")
+                     agent_id or "reviewer")
     row = engine.fetchone(
-        """SELECT review_id, task_id, phase, reviewer, verdict, findings, created_at
+        """SELECT review_id, task_id, phase, reviewer, verdict, findings,
+                  author, filled_by, created_at
            FROM reviews WHERE review_id = %s""",
         (review_id,),
     )

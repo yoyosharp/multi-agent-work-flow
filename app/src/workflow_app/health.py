@@ -35,8 +35,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from workflow_app.db import Engine, epoch_to_iso
-from workflow_app.roles import require_role
+from workflow_app.db import Engine, epoch_to_iso, now_epoch
+from workflow_app.roles import TASK_SCOPED_ROLES, caller_project_id, caller_scope, require_role
 from workflow_app.tools import _serialise
 
 Ladder = Literal["HOT", "WATCH", "IDLE"]
@@ -83,28 +83,111 @@ def health_check(engine: Engine) -> dict[str, Any]:
     }
 
 
+def _scoped(declared: str | None) -> tuple[str, str, list[Any]]:
+    """(task-table WHERE, task_id-table WHERE, params) for status/metrics.
+
+    Declared caller: tasks of its project; task_id-carrying tables joined
+    to those tasks, with task_id IS NULL rows still counted for
+    notices/inbox (they stay visible — ruling point B) via the caller
+    passing include_null. Unscoped caller: global counts, as before.
+    """
+    if declared is None:
+        return "1 = 1", "1 = 1", []
+    return (
+        "project_id = %s",
+        "task_id IN (SELECT task_id FROM tasks WHERE project_id = %s)",
+        [declared],
+    )
+
+
 def status(engine: Engine, agent_id: str | None = None) -> dict[str, Any]:
     """Live counts: tasks by status, agents by role, pending notices, HELD
-    decisions, HELD inbox entries. The operator's view (plane-only)."""
-    require_role(engine, agent_id, "plane")
+    decisions, HELD inbox entries. Plane: scoped to the declared
+    project (project_id names the scope; None = global). Worker/
+    reviewer: own declared task + NULL-task global rows (task_id
+    names the scope). Helper: exempt, global."""
+    # Plane: project scope (unchanged). Worker/reviewer: own declared
+    # task + NULL-task global rows only. Helper: exempt (global).
+    require_role(engine, agent_id, "plane", "worker", "reviewer", "helper")
+    scope = caller_scope(engine, agent_id)
+    declared = caller_project_id(engine, agent_id)
+    if scope["role"] in TASK_SCOPED_ROLES:
+        own = scope["task_id"]
+        task_where = "task_id = %s" if own else "1 = 0"
+        join_where = "task_id = %s" if own else "1 = 0"
+        params = [own] if own else []
+        null_ok = " OR task_id IS NULL"
+        # agents_by_role below reuses task_where against agents (which
+        # also carries task_id) — own-task agents only.
+    else:
+        task_where, join_where, params = _scoped(declared)
+        null_ok = " OR task_id IS NULL" if declared is not None else ""
     by_status = engine.fetchall(
-        "SELECT status, COUNT(*) AS n FROM tasks GROUP BY status ORDER BY status"
+        f"SELECT status, COUNT(*) AS n FROM tasks WHERE {task_where} "
+        "GROUP BY status ORDER BY status",
+        params,
     )
     agents = engine.fetchall(
-        "SELECT role, COUNT(*) AS n FROM agents GROUP BY role ORDER BY role"
+        f"SELECT role, COUNT(*) AS n FROM agents WHERE {task_where} "
+        "GROUP BY role ORDER BY role",
+        params,
     )
     pending = engine.fetchone(
-        "SELECT COUNT(*) AS n FROM notices WHERE is_pending"
+        f"SELECT COUNT(*) AS n FROM notices WHERE is_pending "
+        f"AND ({join_where}{null_ok})",
+        params,
     )
     held = engine.fetchone(
-        "SELECT COUNT(*) AS n FROM decisions WHERE status = 'HELD'"
+        f"SELECT COUNT(*) AS n FROM decisions WHERE status = 'HELD' "
+        f"AND ({join_where})",
+        params,
     )
     held_inbox = engine.fetchone(
-        "SELECT COUNT(*) AS n FROM inbox WHERE status = 'HELD'"
+        f"SELECT COUNT(*) AS n FROM inbox WHERE status = 'HELD' "
+        f"AND ({join_where}{null_ok})",
+        params,
+    )
+    # Per-agent heartbeat age (B7): the plane tick reads worker
+    # liveness from status, never from transcript mtime. Agent scope:
+    # worker/reviewer rows carry a task, not a project, so a declared
+    # plane sees its project agents plus agents on its project's tasks.
+    if scope["role"] in TASK_SCOPED_ROLES:
+        agent_where, agent_params = task_where, params
+    elif declared is not None:
+        agent_where = ("project_id = %s OR task_id IN "
+                       "(SELECT task_id FROM tasks WHERE project_id = %s)")
+        agent_params = [declared, declared]
+    else:
+        agent_where, agent_params = "1 = 1", []
+    now = now_epoch()
+    agent_rows = engine.fetchall(
+        f"""SELECT agent_id, role, task_id, node_id, last_heartbeat
+            FROM agents WHERE {agent_where}
+            ORDER BY role, agent_id""",
+        agent_params,
     )
     return _serialise({
+        "project_id": declared,
+        "task_id": scope["task_id"] if scope["role"] in TASK_SCOPED_ROLES else None,
         "tasks_by_status": {row["status"]: row["n"] for row in by_status},
         "agents_by_role": {row["role"]: row["n"] for row in agents},
+        "agents": [
+            {
+                "agent_id": row["agent_id"],
+                "role": row["role"],
+                "task_id": row.get("task_id"),
+                "node_id": row.get("node_id"),
+                "last_heartbeat": (
+                    epoch_to_iso(row["last_heartbeat"])
+                    if row.get("last_heartbeat") is not None else None
+                ),
+                "heartbeat_age_seconds": (
+                    now - row["last_heartbeat"]
+                    if row.get("last_heartbeat") is not None else None
+                ),
+            }
+            for row in agent_rows
+        ],
         "pending_notices": pending["n"],
         "held_decisions": held["n"],
         "held_inbox": held_inbox["n"],
@@ -122,28 +205,53 @@ def metrics(engine: Engine, agent_id: str | None = None) -> dict[str, Any]:
     attribute; the harness transcript stays ground truth for totals.
     The operator's view (plane-only)."""
     require_role(engine, agent_id, "plane")
+    declared = caller_project_id(engine, agent_id)
+    task_where, join_where, params = _scoped(declared)
     claims = engine.fetchall(
-        "SELECT status, COUNT(*) AS n FROM claims GROUP BY status ORDER BY status"
+        f"SELECT status, COUNT(*) AS n FROM claims WHERE {join_where} "
+        "GROUP BY status ORDER BY status",
+        params,
     )
     reviews = engine.fetchall(
-        "SELECT verdict, COUNT(*) AS n FROM reviews GROUP BY verdict ORDER BY verdict"
+        f"SELECT verdict, COUNT(*) AS n FROM reviews WHERE {join_where} "
+        "GROUP BY verdict ORDER BY verdict",
+        params,
     )
     decisions = engine.fetchall(
-        """SELECT gate, verdict, status, COUNT(*) AS n FROM decisions
-           GROUP BY gate, verdict, status ORDER BY gate, verdict, status"""
+        f"""SELECT gate, verdict, status, COUNT(*) AS n FROM decisions
+           WHERE {join_where}
+           GROUP BY gate, verdict, status ORDER BY gate, verdict, status""",
+        params,
     )
     tasks_by_status = engine.fetchall(
-        "SELECT status, COUNT(*) AS n FROM tasks GROUP BY status ORDER BY status"
+        f"SELECT status, COUNT(*) AS n FROM tasks WHERE {task_where} "
+        "GROUP BY status ORDER BY status",
+        params,
     )
     tasks_by_phase = engine.fetchall(
-        "SELECT phase, COUNT(*) AS n FROM tasks GROUP BY phase ORDER BY phase"
+        f"SELECT phase, COUNT(*) AS n FROM tasks WHERE {task_where} "
+        "GROUP BY phase ORDER BY phase",
+        params,
     )
-    audit = engine.fetchone("SELECT COUNT(*) AS n FROM audit_trail")
+    if declared is None:
+        audit = engine.fetchone("SELECT COUNT(*) AS n FROM audit_trail")
+    else:
+        # audit_trail has no task_id; scope via task-entity rows of the
+        # declared project (other entities are not project-attributable).
+        audit = engine.fetchone(
+            """SELECT COUNT(*) AS n FROM audit_trail
+               WHERE entity = 'task' AND entity_id IN
+                   (SELECT task_id FROM tasks WHERE project_id = %s)""",
+            (declared,),
+        )
     recorded = engine.fetchall(
-        """SELECT metric_id, task_id, phase, metric_name, metric_value, created_at
-           FROM metrics ORDER BY created_at DESC LIMIT 100"""
+        f"""SELECT metric_id, task_id, phase, metric_name, metric_value, created_at
+           FROM metrics WHERE {join_where}
+           ORDER BY created_at DESC LIMIT 100""",
+        params,
     )
     return _serialise({
+        "project_id": declared,
         "claims_by_status": {row["status"]: row["n"] for row in claims},
         "reviews_by_verdict": {row["verdict"]: row["n"] for row in reviews},
         "decisions": [

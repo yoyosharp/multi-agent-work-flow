@@ -77,9 +77,12 @@ def _fake_agent(tmp_path: Path, name: str = "claude") -> subprocess.Popen:
 
     if os.name == "nt":
         link = tmp_path / f"{name}.exe"
+        base_prefix = Path(sys.base_prefix)
         if not link.exists():
-            shutil.copy2(sys.executable, link)
-        env = dict(os.environ, PYTHONHOME=sys.base_prefix)
+            shutil.copy2(base_prefix / "python.exe", link)
+        env = dict(os.environ, PYTHONHOME=str(base_prefix))
+        env["PATH"] = str(base_prefix) + os.pathsep + env.get("PATH", "")
+        env.pop("__PYVENV_LAUNCHER__", None)
         proc = subprocess.Popen(
             [str(link), "-c", "import time; time.sleep(60)"], env=env
         )
@@ -111,7 +114,7 @@ def _pytest_collect(env_extra: dict[str, str]) -> subprocess.CompletedProcess:
     env.update(env_extra)
     return subprocess.run(
         [sys.executable, "-m", "pytest", "tests/test_phase0.py",
-         "--collect-only", "-q"],
+         "--collect-only", "-q", "-p", "no:cacheprovider"],
         cwd=str(APP_DIR), env=env, capture_output=True, text=True, timeout=120,
     )
 
@@ -375,7 +378,7 @@ def test_commands_installed_and_drift_repair_delivers(tmp_path: Path) -> None:
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n",
                              encoding="utf-8")
     result = bootstrap.drift_check("claude", str(old))
-    assert len(result["missing"]) == 5, result
+    assert len(result["missing"]) == 6, result  # + reviewer.md
     bootstrap.repair_static_files("claude", str(old))
     for name in ("control-plane", "worker", "grill", "helper", "shutdown"):
         assert (old / ".claude" / "commands" / f"{name}.md").is_file(), name
@@ -383,16 +386,44 @@ def test_commands_installed_and_drift_repair_delivers(tmp_path: Path) -> None:
     assert not result["drifted"] and not result["missing"], result
 
 
-def test_codex_install_has_no_commands(tmp_path: Path, monkeypatch) -> None:
+def test_codex_install_has_skills_and_drift_repair_delivers(
+    tmp_path: Path, monkeypatch
+) -> None:
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     project = tmp_path / "project"
     project.mkdir()
     bootstrap.install_static_resources("codex", str(project))
-    # No project-scoped command mechanism in Codex; nothing global either.
+    # Codex installs repo-scoped skills under .agents/skills, project-scoped only.
     assert not (project / ".claude").exists()
+    assert not (project / ".codex" / "commands").exists()
     assert not (home / ".codex").exists()
+    for name in ("control-plane", "worker", "grill", "helper", "shutdown"):
+        skill = project / ".agents" / "skills" / name / "SKILL.md"
+        assert skill.is_file(), name
+        text = skill.read_text(encoding="utf-8")
+        assert f"name: {name}" in text
+        assert "workflow://instructions/" in text
+    plane_cmd = (project / ".agents" / "skills" / "control-plane" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "harness `codex`" in plane_cmd and "the `codex`" in plane_cmd
+    assert "harness: claude" not in plane_cmd
+    helper_cmd = (project / ".agents" / "skills" / "helper" / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "--harness codex" in helper_cmd
+
+    # Missing Codex skills are drift, and repair restores them.
+    victim = project / ".agents" / "skills" / "worker" / "SKILL.md"
+    victim.unlink()
+    result = bootstrap.drift_check("codex", str(project))
+    assert str(victim) in result["missing"], result
+    bootstrap.repair_static_files("codex", str(project))
+    assert victim.is_file()
+    result = bootstrap.drift_check("codex", str(project))
+    assert not result["drifted"] and not result["missing"], result
 
 
 @requires_db
@@ -520,7 +551,15 @@ def test_hook_works_without_workflow_app_on_path(tmp_path: Path) -> None:
 @requires_db
 def test_board_helper_bind_unbind(engine, tmp_path: Path) -> None:
     loaded = load_config()
-    cfg = Config(board_port=BOARD_PORT, db_dsn=loaded.db_dsn, run_dir=loaded.run_dir)
+    node_id = "test-fix-board-node"
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "node_id").write_text(node_id, encoding="utf-8")
+    engine.execute(
+        "INSERT INTO nodes (node_id) VALUES (%s) ON CONFLICT (node_id) DO NOTHING",
+        (node_id,),
+    )
+    cfg = Config(board_port=BOARD_PORT, db_dsn=loaded.db_dsn, run_dir=str(run_dir))
     BoardHandler.config = cfg
     server = ThreadingHTTPServer(("127.0.0.1", BOARD_PORT), BoardHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -560,3 +599,6 @@ def test_board_helper_bind_unbind(engine, tmp_path: Path) -> None:
         proc.terminate()
         proc.wait(timeout=10)
         server.shutdown()
+        server.server_close()
+        engine.execute("DELETE FROM agents WHERE pid = %s", (proc.pid,))
+        engine.execute("DELETE FROM nodes WHERE node_id = %s", (node_id,))

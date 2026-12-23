@@ -30,7 +30,7 @@ from workflow_app.db import Engine, epoch_to_iso, now_epoch, use_actor
 # Roles that count as pausable work on the node. Helper is excluded:
 # binding is unaffected and a helper is how maintenance gets done
 # during the pause, not work to wind down.
-PAUSABLE_ROLES = ("plane", "worker", "scoper")
+PAUSABLE_ROLES = ("plane", "worker", "scoper", "reviewer")
 
 
 def _stale_after_minutes(engine: Engine) -> int:

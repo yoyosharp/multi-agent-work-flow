@@ -85,13 +85,56 @@ EXPECTED_TOOLS = [
 
 SCRATCH_DB = "workflow_selftest"
 
+# Role-template size budget (C12): warn, never refuse — like the
+# artifact budget. Chars are measured on seeds/agent_roles.json (the
+# fresh-install text; migration 0036 carries the same transforms to
+# existing DBs). Budgets sit just above the slimmed 2026-12-23 sizes
+# so growth is visible in the selftest summary before it is paid on
+# every boot + compaction reload.
+TEMPLATE_BUDGET_CHARS = {
+    "plane": 9500,
+    "worker": 6800,
+    "reviewer": 4800,
+    "helper": 1500,
+    "scoper": 2000,
+}
+
+
+def template_budget_report(app_dir: Path | None = None) -> dict[str, Any]:
+    """Per-role template chars vs budget, with warnings for overruns."""
+    app_dir = app_dir or Path(__file__).resolve().parent.parent.parent
+    data = json.loads(
+        (app_dir / "seeds" / "agent_roles.json").read_text(encoding="utf-8"))
+    roles: dict[str, Any] = {}
+    warnings: list[str] = []
+    for role in data["agent_roles"]:
+        chars = len(role["template"])
+        budget = TEMPLATE_BUDGET_CHARS.get(role["name"])
+        over = budget is not None and chars > budget
+        roles[role["name"]] = {"chars": chars, "budget": budget, "over": over}
+        if over:
+            warnings.append(
+                f"template {role['name']!r} is {chars} chars, over its "
+                f"{budget}-char budget (warn only — slim or raise the budget)")
+    return {"roles": roles, "warnings": warnings}
+
+
+def _replace_db(dsn: str, db_name: str) -> str:
+    """The DSN with its database replaced, query preserved (a socket
+    DSN carries ?host=<dir> — rsplit("/") would eat it)."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    parts = urlsplit(dsn)
+    if parts.scheme:
+        return urlunsplit(parts._replace(path="/" + db_name))
+    if "/" in dsn:
+        return dsn.rsplit("/", 1)[0] + "/" + db_name
+    return dsn + "/" + db_name
+
 
 def _scratch_dsn(config: Config) -> str:
     """The DSN with the database replaced by the scratch DB."""
-    dsn = config.db_dsn
-    if "/" in dsn:
-        return dsn.rsplit("/", 1)[0] + "/" + SCRATCH_DB
-    return dsn + "/" + SCRATCH_DB
+    return _replace_db(config.db_dsn, SCRATCH_DB)
 
 
 # Scratch DB names are module constants; they are still validated before
@@ -105,9 +148,7 @@ def _maintenance_dsn(dsn: str) -> str:
     never to the DSN's own database — so the caller's DSN may point at
     the scratch DB itself (as the tests' monkeypatched DSN does) without
     the helper trying to drop the database it is connected to."""
-    if "/" in dsn:
-        return dsn.rsplit("/", 1)[0] + "/postgres"
-    return dsn + "/postgres"
+    return _replace_db(dsn, "postgres")
 
 
 def create_scratch_db(admin_dsn: str, db_name: str) -> None:
@@ -220,7 +261,11 @@ async def _mcp_contract_async(config: Config) -> dict[str, Any]:
     and the role-instruction + assembled-instruction resources serving."""
     from mcp.client import Client
 
-    from workflow_app.mcp_server import build_server
+    from workflow_app.mcp_server import (
+        TOOL_EXAMPLES,
+        build_server,
+        validate_tool_example,
+    )
     from workflow_app.plane import create_task
     from workflow_app.roles import declare_role
 
@@ -238,7 +283,25 @@ async def _mcp_contract_async(config: Config) -> dict[str, Any]:
             schema = getattr(tool, "input_schema", None)
             if not isinstance(schema, dict) or schema.get("type") != "object":
                 failures.append(f"tool {tool.name!r} has no object input_schema")
-        for role in ("plane", "worker", "helper", "scoper"):
+                continue
+            # TOOL_EXAMPLES schema validation (C10): every example must
+            # parse and validate against the tool's real input schema.
+            example = TOOL_EXAMPLES.get(tool.name)
+            if example is None:
+                failures.append(f"tool {tool.name!r} has no TOOL_EXAMPLES entry")
+            else:
+                failures.extend(
+                    validate_tool_example(tool.name, example, schema))
+        # Unknown-parameter refusal probe (C9): a guessed parameter is
+        # refused by name, never silently ignored.
+        probe = await client.call_tool(
+            "health_check", {"selftest_unknown_param": 1})
+        probe_text = probe.content[0].text if probe.content else ""
+        if not probe.is_error or "selftest_unknown_param" not in probe_text:
+            failures.append(
+                "unknown-parameter probe: health_check accepted "
+                f"selftest_unknown_param ({probe_text!r})")
+        for role in ("plane", "worker", "helper", "scoper", "reviewer"):
             res = await client.read_resource(f"workflow://instructions/{role}")
             text = res.contents[0].text if res.contents else ""
             if not text.strip():
@@ -347,6 +410,8 @@ def run_selftest(config: Config | None = None, app_dir: Path | None = None) -> d
     app_dir = app_dir or Path(__file__).resolve().parent.parent.parent
     scratch_dsn = _scratch_dsn(config)
     summary: dict[str, Any] = {"pytest": None, "mcp_contract": None, "eval": None}
+    # Template budget: warn in the summary, never block (C12).
+    summary["template_budget"] = template_budget_report(app_dir)
     try:
         _create_scratch_db(config)
         engine = connect(scratch_dsn)

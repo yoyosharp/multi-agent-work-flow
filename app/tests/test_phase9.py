@@ -265,7 +265,7 @@ def test_imported_tasks_continue(scratch) -> None:
     plane = declare_role(engine, "plane", pid=92000, harness="test", project_id=PROJECT)["agent_id"]
     worker = declare_role(engine, "worker", pid=92001, harness="test",
                           task_id=BUGFIX)["agent_id"]
-    reviewer = declare_role(engine, "worker", pid=92002, harness="test",
+    reviewer = declare_role(engine, "reviewer", pid=92002, harness="test",
                             task_id=BUGFIX)["agent_id"]
 
     # The bugfix at impl cannot leave impl yet: the import drops the commit

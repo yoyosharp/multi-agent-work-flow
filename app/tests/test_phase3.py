@@ -292,8 +292,9 @@ def test_ratify_grants_first_phase_and_reverifies_previous_close_evidence():
         result2 = ratify(engine, claim2)
         assert result2["ratified"] is False
         assert "brief-impl.md" in result2["checks"]["artifacts_exist"]["missing"]
-        # A claim whose previous phase has no close evidence is DENIED on
-        # the gate-command / diff checks (decision #15: run closecheck first).
+        # Previous phase impl closes on a plane-check gate (section-3-1):
+        # no gate-command close evidence exists for it, and ratify must
+        # not demand any (2026-12-23 deadlock fix).
         _insert_task(engine, "test-phase3-ratify3", status="IN_REVIEW",
                      phase="section-3-1")
         for name, phase in (("brief-impl.md", "charter"), ("impl-commits", "impl")):
@@ -306,11 +307,10 @@ def test_ratify_grants_first_phase_and_reverifies_previous_close_evidence():
         claim3 = _insert_claim(engine, "test-phase3-ratify3", "section-3-1",
                                "test:99996")
         result3 = ratify(engine, claim3)
-        assert result3["ratified"] is False
-        assert result3["checks"]["gate_command"]["ok"] is False
-        assert result3["checks"]["diff_domain"]["ok"] is False
-        # Once the previous phase's close evidence is stored, the same
-        # claim shape is granted.
+        assert result3["ratified"] is True
+        assert result3["checks"]["gate_command"]["ok"] is True
+        assert result3["checks"]["diff_domain"]["ok"] is True
+        # Stored close evidence (when present) still re-verifies.
         content = "def fix():\n    return True\n"
         evidence_impl = {
             "gate_command": {"command": "make check", "exit_code": 0,

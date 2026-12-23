@@ -15,6 +15,34 @@ function Get-PropertyValue {
   return $property.Value
 }
 
+function ConvertTo-ProcessArgument {
+  param([AllowEmptyString()][string]$Value)
+  if ($Value.Length -gt 0 -and $Value -notmatch '[\s"]') { return $Value }
+  $builder = New-Object System.Text.StringBuilder
+  [void]$builder.Append('"')
+  $backslashes = 0
+  foreach ($character in $Value.ToCharArray()) {
+    if ($character -eq '\') {
+      $backslashes++
+      continue
+    }
+    if ($character -eq '"') {
+      if ($backslashes -gt 0) { [void]$builder.Append('\', $backslashes * 2) }
+      [void]$builder.Append('\"')
+      $backslashes = 0
+      continue
+    }
+    if ($backslashes -gt 0) {
+      [void]$builder.Append('\', $backslashes)
+      $backslashes = 0
+    }
+    [void]$builder.Append($character)
+  }
+  if ($backslashes -gt 0) { [void]$builder.Append('\', $backslashes * 2) }
+  [void]$builder.Append('"')
+  return $builder.ToString()
+}
+
 $raw = [Console]::In.ReadToEnd()
 $payload = $null
 if ($raw -and $raw.Trim()) {
@@ -26,26 +54,6 @@ if ($null -eq $payload) {
 }
 
 $tool = [string](Get-PropertyValue $payload 'tool_name')
-$toolInput = Get-PropertyValue $payload 'tool_input'
-if ($toolInput -is [string]) {
-  try { $toolInput = $toolInput | ConvertFrom-Json } catch { $toolInput = $null }
-}
-$filePath = [string](Get-PropertyValue $toolInput 'file_path')
-$shellCommand = [string](Get-PropertyValue $toolInput 'command')
-$cwd = [string](Get-PropertyValue $payload 'cwd')
-if (-not $cwd) { $cwd = (Get-Location).Path }
-
-$projectRoot = $cwd
-$probe = $cwd
-while ($probe) {
-  if (Test-Path -LiteralPath (Join-Path $probe '.git')) {
-    $projectRoot = $probe
-    break
-  }
-  $parent = Split-Path -Path $probe -Parent
-  if (-not $parent -or $parent -eq $probe) { break }
-  $probe = $parent
-}
 
 $appCommand = {{PS_APP_COMMAND}}
 if (-not $appCommand -or -not (Test-Path -LiteralPath $appCommand -PathType Leaf)) {
@@ -59,15 +67,38 @@ if (-not $appCommand -or -not (Test-Path -LiteralPath $appCommand -PathType Leaf
 
 $appArgs = @(
   'guard-check',
+  '--stdin',
   '--start-pid', [string]$PID,
-  '--tool', $tool,
-  '--cwd', $cwd,
-  '--project-root', $projectRoot
+  '--tool', $tool
 )
-if ($filePath) { $appArgs += @('--path', $filePath) }
-if ($shellCommand) { $appArgs += @('--command', $shellCommand) }
-& $appCommand @appArgs
-$exitCode = $LASTEXITCODE
-if ($null -eq $exitCode) { $exitCode = 2 }
+$inFile = [System.IO.Path]::GetTempFileName()
+$outFile = [System.IO.Path]::GetTempFileName()
+$errFile = [System.IO.Path]::GetTempFileName()
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+$output = ''
+$stderr = ''
+$exitCode = 2
+try {
+  [System.IO.File]::WriteAllText($inFile, $raw, $utf8NoBom)
+  $argLine = (@($appArgs | ForEach-Object { ConvertTo-ProcessArgument ([string]$_) }) -join ' ')
+  $process = Start-Process -FilePath $appCommand -ArgumentList $argLine `
+    -RedirectStandardInput $inFile -RedirectStandardOutput $outFile `
+    -RedirectStandardError $errFile -NoNewWindow -Wait -PassThru -ErrorAction Stop
+  $exitCode = $process.ExitCode
+  if (Test-Path -LiteralPath $outFile) {
+    $output = [System.IO.File]::ReadAllText($outFile, $utf8NoBom)
+  }
+  if (Test-Path -LiteralPath $errFile) {
+    $stderr = [System.IO.File]::ReadAllText($errFile, $utf8NoBom)
+  }
+} catch {
+  $stderr = [string]$_.Exception.Message
+  $exitCode = 2
+} finally {
+  Remove-Item -LiteralPath $inFile, $outFile, $errFile -Force -ErrorAction SilentlyContinue
+}
+$stderr = $stderr.Trim()
+if ($output) { [Console]::Out.WriteLine((($output | Out-String).TrimEnd())) }
+if ($stderr) { [Console]::Error.WriteLine($stderr) }
 if ($exitCode -ne 0) { exit 2 }
 exit 0

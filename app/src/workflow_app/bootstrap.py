@@ -24,7 +24,9 @@ The bootstrap is static and local, per project and per harness:
       too, and must exist before the app does);
   (b) the wake-gate hook (Claude UserPromptSubmit);
   (c) the static skill / minimal boot instruction (``.workflow/
-      boot-instruction.md`` in the project).
+      boot-instruction.md`` in the project);
+  (d) the declare-set entry points (Claude ``.claude/commands/`` and
+      Codex repo skills ``.agents/skills/<name>/SKILL.md`` in the project).
 
 The bootstrap must NOT do: no state reads, no claims, no transitions, no
 form loading — all of those need the live app.
@@ -105,12 +107,13 @@ def _project_dir(project_dir: str) -> Path:
 def installed_locations(harness: str, project_dir: str) -> dict[str, Path]:
     """Where each standalone bootstrap file is installed, per harness.
 
-    Only standalone files are listed (the hook scripts). The merged
-    configs — Claude .claude/settings.json, Codex .codex/hooks.json —
-    are not standalone files: install_static_resources merges the
-    workflow entries into them, and drift_check verifies those entries
-    are present. Everything returned here is under the project dir;
-    nothing is ever installed under the user's home.
+    Only standalone files are listed (the hook scripts and declare-set
+    commands). The merged configs — Claude .claude/settings.json, Codex
+    .codex/hooks.json — are not standalone files:
+    install_static_resources merges the workflow entries into them, and
+    drift_check verifies those entries are present. Everything returned
+    here is under the project dir; nothing is ever installed under the
+    user's home.
     """
     project = _project_dir(project_dir)
     if harness == "claude":
@@ -123,15 +126,23 @@ def installed_locations(harness: str, project_dir: str) -> dict[str, Path]:
             "hooks/wake-gate.ps1": hooks / "wake-gate.ps1",
             "commands/control-plane.md": commands / "control-plane.md",
             "commands/worker.md": commands / "worker.md",
+            "commands/reviewer.md": commands / "reviewer.md",
             "commands/grill.md": commands / "grill.md",
             "commands/helper.md": commands / "helper.md",
             "commands/shutdown.md": commands / "shutdown.md",
         }
     if harness == "codex":
         hooks = project / ".codex" / "hooks"
+        skills = project / ".agents" / "skills"
         return {
             "hooks/domain-guard-codex.sh": hooks / "domain-guard.sh",
             "hooks/domain-guard-codex.ps1": hooks / "domain-guard.ps1",
+            "codex/skills/control-plane/SKILL.md": skills / "control-plane" / "SKILL.md",
+            "codex/skills/worker/SKILL.md": skills / "worker" / "SKILL.md",
+            "codex/skills/reviewer/SKILL.md": skills / "reviewer" / "SKILL.md",
+            "codex/skills/grill/SKILL.md": skills / "grill" / "SKILL.md",
+            "codex/skills/helper/SKILL.md": skills / "helper" / "SKILL.md",
+            "codex/skills/shutdown/SKILL.md": skills / "shutdown" / "SKILL.md",
         }
     raise ValueError(f"no bootstrap layout for harness {harness!r} (known: claude, codex)")
 
@@ -177,8 +188,8 @@ def ensure_workflow_gitignore(project_dir: str) -> str:
 
 def install_static_resources(harness: str, project_dir: str, mcp_command: str | None = None) -> list[str]:
     """Install the static resources for a harness, project-scoped: the hook
-    scripts and the static skill (boot instruction) via the static
-    manifest, plus the hook settings merges (Claude
+    scripts, declare-set commands, and the static skill (boot instruction)
+    via the static manifest, plus the hook settings merges (Claude
     ``.claude/settings.json`` hooks; Codex ``.codex/hooks.json`` and the
     ``[features] hooks = true`` flag that enables the hook runtime).
     Returns the installed paths + merge notes.
@@ -685,8 +696,9 @@ def mcp_registration_entry(harness: str) -> Any | None:
 # .agents/skills, ran boot.ps1, and fought the v7 guard). Detection is a
 # warning, never a block; removal is the migrating agent's job per the
 # normalization instruction (move to .v6-attic after import verifies).
-_V7_COMMANDS = {"control-plane.md", "worker.md", "grill.md",
+_V7_COMMANDS = {"control-plane.md", "worker.md", "reviewer.md", "grill.md",
                 "helper.md", "shutdown.md"}
+_V7_CODEX_SKILLS = {"control-plane", "worker", "reviewer", "grill", "helper", "shutdown"}
 
 
 def detect_pre_v7_leftovers(project_dir: str | Path) -> list[str]:
@@ -717,8 +729,11 @@ def detect_pre_v7_leftovers(project_dir: str | Path) -> list[str]:
     if (workflow_clone / ".git").exists():
         found.append(".workflow/ (nested v6 template clone)")
     agents_skills = project / ".agents" / "skills"
-    if agents_skills.is_dir() and any(agents_skills.iterdir()):
-        found.append(".agents/skills/ (Codex v6 skills — check each points at v7)")
+    if agents_skills.is_dir():
+        extras = sorted(p.name for p in agents_skills.iterdir()
+                        if p.name not in _V7_CODEX_SKILLS)
+        if extras:
+            found.append(".agents/skills/ extras: " + ", ".join(extras))
     for pointer in ("CLAUDE.md", "AGENTS.md"):
         path = project / pointer
         if path.is_file():

@@ -31,7 +31,7 @@ You are a worker on task `$ARGUMENTS`. Boot sequence:
    on claim and on any state change; step down to WATCH every 10
    minutes after BACKOFF_AFTER 3 no-change checks; while idle-blocked
    waiting on the plane or a gate, keep stepping down to the IDLE cap
-   of 30 minutes — never sit at 3 minutes overnight. Re-register
+   of 30 minutes — never sit at 3 minutes overnight. Any state-mutating tool call re-registers the wake HOT (every 3 minutes) before your next reply, no discretion; IDLE is every 30 minutes (NOT hourly). Re-register
    (delete + `CronCreate`) on each ladder transition; verify it
    exists (`CronList`) right after claiming and after each
    re-register. Delete it when the phase ends. If your harness has

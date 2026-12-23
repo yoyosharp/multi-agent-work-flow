@@ -170,14 +170,17 @@ def test_windows_install_configures_powershell_hooks(tmp_path: Path) -> None:
 @requires_windows
 def test_windows_process_identity_and_parent_walk(tmp_path: Path) -> None:
     fake_agent = tmp_path / "claude.exe"
-    shutil.copy2(sys.executable, fake_agent)
+    base_prefix = Path(sys.base_prefix)
+    shutil.copy2(base_prefix / "python.exe", fake_agent)
     script = (
         "import subprocess, sys, time\n"
         "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
         "print(child.pid, flush=True)\n"
         "time.sleep(30)\n"
     )
-    env = dict(os.environ, PYTHONHOME=sys.base_prefix, PYTHONPATH="")
+    env = dict(os.environ, PYTHONHOME=str(base_prefix), PYTHONPATH="")
+    env["PATH"] = str(base_prefix) + os.pathsep + env.get("PATH", "")
+    env.pop("__PYVENV_LAUNCHER__", None)
     parent = subprocess.Popen(
         [str(fake_agent), "-c", script],
         stdout=subprocess.PIPE,
@@ -223,7 +226,7 @@ def test_backup_dsn_parts_keep_decoded_password() -> None:
 
 
 @requires_windows
-def test_powershell_hooks_omit_empty_args_and_keep_contracts(tmp_path: Path) -> None:
+def test_powershell_hooks_forward_payload_and_keep_contracts(tmp_path: Path) -> None:
     powershell = shutil.which("powershell.exe") or shutil.which("pwsh.exe")
     if not powershell:
         pytest.skip("PowerShell is not available")
@@ -232,13 +235,25 @@ def test_powershell_hooks_omit_empty_args_and_keep_contracts(tmp_path: Path) -> 
     record.write_text(
         "import json, sys\n"
         "from pathlib import Path\n"
-        "Path(__file__).with_name('args.json').write_text(\n"
-        "    json.dumps(sys.argv[1:]), encoding='utf-8')\n",
+        "here = Path(__file__).with_name\n"
+        "here('args.json').write_text(\n"
+        "    json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+        "here('stdin.txt').write_text(sys.stdin.read(), encoding='utf-8')\n"
+        "response = here('response.json')\n"
+        "if response.exists():\n"
+        "    cfg = json.loads(response.read_text(encoding='utf-8'))\n"
+        "    if cfg.get('stdout'):\n"
+        "        print(cfg['stdout'])\n"
+        "    if cfg.get('stderr'):\n"
+        "        print(cfg['stderr'], file=sys.stderr)\n"
+        "    raise SystemExit(cfg.get('rc', 1))\n"
+        "raise SystemExit(1)\n",
         encoding="utf-8",
     )
     fake_app = tmp_path / "workflow-app.cmd"
     fake_app.write_text(
-        f'@echo off\r\n"{sys.executable}" "%~dp0record.py" %*\r\nexit /b 1\r\n',
+        f'@echo off\r\n"{sys.executable}" "%~dp0record.py" %*\r\n'
+        'exit /b %ERRORLEVEL%\r\n',
         encoding="utf-8",
     )
 
@@ -259,18 +274,39 @@ def test_powershell_hooks_omit_empty_args_and_keep_contracts(tmp_path: Path) -> 
             encoding="utf-8", timeout=30,
         )
 
+    def set_response(**cfg) -> None:
+        (tmp_path / "response.json").write_text(
+            json.dumps(cfg), encoding="utf-8"
+        )
+
+    quoted_command = 'python -c "entity=\'guard\'; print(entity)"'
     bash_payload = json.dumps({
         "tool_name": "Bash",
-        "tool_input": {"command": "echo hi"},
+        "tool_input": {"command": quoted_command},
         "cwd": str(tmp_path),
     })
+    set_response(
+        rc=2,
+        stdout=json.dumps({
+            "allowed": False,
+            "reason": "destructive command blocked: rm -rf",
+            "rule": "rule-2",
+        }),
+        stderr="guard-check: destructive command blocked: rm -rf",
+    )
     result = run_hook("domain-guard.ps1", bash_payload)
     assert result.returncode == 2
+    assert result.stderr.strip() == "guard-check: destructive command blocked: rm -rf"
+    assert "NativeCommandError" not in result.stderr
+    assert "CategoryInfo" not in result.stderr
     args = json.loads((tmp_path / "args.json").read_text(encoding="utf-8"))
+    assert "--stdin" in args, args
     assert "--path" not in args, args
-    assert args[args.index("--command") + 1] == "echo hi"
-    assert args[args.index("--tool") + 1] == "Bash"
+    assert "--command" not in args, args
+    stdin_text = (tmp_path / "stdin.txt").read_text(encoding="utf-8")
+    assert json.loads(stdin_text) == json.loads(bash_payload)
 
+    (tmp_path / "response.json").unlink()
     read_payload = json.dumps({
         "tool_name": "Read",
         "tool_input": {"file_path": str(tmp_path / "README.md")},
@@ -279,14 +315,62 @@ def test_powershell_hooks_omit_empty_args_and_keep_contracts(tmp_path: Path) -> 
     result = run_hook("domain-guard-codex.ps1", read_payload)
     assert result.returncode == 0
     decision = json.loads(result.stdout)
-    assert decision["decision"] == "deny"
+    specific = decision["hookSpecificOutput"]
+    assert specific["hookEventName"] == "PreToolUse"
+    assert specific["permissionDecision"] == "deny"
+    assert specific["permissionDecisionReason"].startswith("guard evaluation failed")
+    assert "decision" not in decision
     args = json.loads((tmp_path / "args.json").read_text(encoding="utf-8"))
+    assert "--stdin" in args, args
     assert "--command" not in args, args
-    assert args[args.index("--path") + 1] == str(tmp_path / "README.md")
+    assert "--path" not in args, args
+    stdin_text = (tmp_path / "stdin.txt").read_text(encoding="utf-8")
+    assert json.loads(stdin_text)["tool_input"]["file_path"] == str(
+        tmp_path / "README.md"
+    )
+
+    set_response(
+        rc=0,
+        stdout=json.dumps({"allowed": True, "reason": "allowed", "rule": None}),
+    )
+    result = run_hook("domain-guard-codex.ps1", bash_payload)
+    assert result.returncode == 0
+    assert result.stdout == ""
+    args = json.loads((tmp_path / "args.json").read_text(encoding="utf-8"))
+    assert "--stdin" in args, args
+    assert "--command" not in args, args
+    stdin_text = (tmp_path / "stdin.txt").read_text(encoding="utf-8")
+    assert json.loads(stdin_text)["tool_input"]["command"] == quoted_command
+
+    set_response(
+        rc=2,
+        stdout=json.dumps({
+            "allowed": False,
+            "reason": "destructive command blocked: rm -rf",
+            "rule": "rule-2",
+        }),
+        stderr="guard-check: destructive command blocked: rm -rf",
+    )
+    result = run_hook("domain-guard-codex.ps1", bash_payload)
+    assert result.returncode == 0
+    specific = json.loads(result.stdout)["hookSpecificOutput"]
+    assert specific["permissionDecision"] == "deny"
+    assert specific["permissionDecisionReason"] == (
+        "destructive command blocked: rm -rf"
+    )
+    assert result.stderr.strip() == "guard-check: destructive command blocked: rm -rf"
+    assert "NativeCommandError" not in result.stderr
+    assert "CategoryInfo" not in result.stderr
+    args = json.loads((tmp_path / "args.json").read_text(encoding="utf-8"))
+    assert "--stdin" in args, args
+    assert "--command" not in args, args
+    stdin_text = (tmp_path / "stdin.txt").read_text(encoding="utf-8")
+    assert json.loads(stdin_text)["tool_input"]["command"] == quoted_command
 
     result = run_hook("domain-guard-codex.ps1", "not json")
     assert result.returncode == 0
-    assert json.loads(result.stdout)["decision"] == "deny"
+    invalid = json.loads(result.stdout)
+    assert invalid["hookSpecificOutput"]["permissionDecision"] == "deny"
 
     result = run_hook("wake-gate.ps1", json.dumps({
         "source": "user", "cwd": str(tmp_path),

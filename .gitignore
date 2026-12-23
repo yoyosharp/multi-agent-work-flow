@@ -1,7 +1,10 @@
-# Workflow template — the .workflow/ nested clone is never committed into
-# the project repo (ADOPT.md §0). The per-directory .gitignore files under
-# .workflow-agent/, .workflow-agents/, .workflow-codex/, .history/ and docs/workflow/ keep the
-# installed workflow files machine-local.
-/.workflow/
-
-.idea
+# v7 package. The pre-v7 nested-clone convention (/.workflow/) is
+# archived under archive/pre-v7/; kept commented so the history is
+# visible. Local build/runtime artifacts stay out of the repo.
+# /.workflow/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.venv/
+.pgdata/
+.env

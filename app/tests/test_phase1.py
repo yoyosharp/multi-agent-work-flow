@@ -91,8 +91,8 @@ def test_seeds_load() -> None:
         seeded = apply_seeds(engine, SEEDS_DIR)
         assert seeded["forms"] == 6
         assert seeded["transitions"] == 16
-        assert seeded["agent_roles"] == 4
-        assert seeded["config"] == 9
+        assert seeded["agent_roles"] == 5
+        assert seeded["config"] == 11
         assert seeded["guard_policy"] == 1
         forms = engine.fetchall("SELECT form_id, form_version FROM forms ORDER BY form_id, form_version")
         assert [(row["form_id"], row["form_version"]) for row in forms] == [
@@ -101,7 +101,7 @@ def test_seeds_load() -> None:
             ("snippet-review", 0), ("snippet-review", 1),
         ]
         roles = engine.fetchall("SELECT name FROM agent_roles ORDER BY name")
-        assert [row["name"] for row in roles] == ["helper", "plane", "scoper", "worker"]
+        assert [row["name"] for row in roles] == ["helper", "plane", "reviewer", "scoper", "worker"]
         transitions = engine.fetchall(
             "SELECT from_status, to_status FROM transitions ORDER BY transition_id"
         )
@@ -113,6 +113,8 @@ def test_seeds_load() -> None:
         )
         assert [row["config_key"] for row in config] == [
             "artifact_budget_chars",
+            "codex_binary_path",
+            "codex_queue_wake",
             "ladder.backoff_after",
             "ladder.challenge_window",
             "ladder.hot",
@@ -154,8 +156,8 @@ def test_seeds_are_idempotent() -> None:
         assert before == after == {
             "forms": 6,
             "transitions": 16,
-            "agent_roles": 4,
-            "config_global": 9,
+            "agent_roles": 5,
+            "config_global": 11,
         }
     finally:
         engine.close()
@@ -251,6 +253,21 @@ def test_migrations_roll_forward_and_back() -> None:
         assert "0027_tool_error_discipline_templates" in applied_migrations(engine)
         assert "0028_review_dispatch_template" in applied_migrations(engine)
         assert "0029_artifact_budget" in applied_migrations(engine)
+        assert "0030_read_scoping_templates" in applied_migrations(engine)
+        assert "0031_codex_queue_wake" in applied_migrations(engine)
+        assert "0032_codex_thread_id_capture" in applied_migrations(engine)
+        assert "0033_close_evidence_deadlock" in applied_migrations(engine)
+        assert "0034_reviewer_role" in applied_migrations(engine)
+        assert "0035_spawn_retry" in applied_migrations(engine)
+        assert "0036_signals_tick_slim_templates" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR,
+                           "0036_signals_tick_slim_templates")
+        rollback_migration(engine, MIGRATIONS_DIR, "0035_spawn_retry")
+        rollback_migration(engine, MIGRATIONS_DIR, "0034_reviewer_role")
+        rollback_migration(engine, MIGRATIONS_DIR, "0033_close_evidence_deadlock")
+        rollback_migration(engine, MIGRATIONS_DIR, "0032_codex_thread_id_capture")
+        rollback_migration(engine, MIGRATIONS_DIR, "0031_codex_queue_wake")
+        rollback_migration(engine, MIGRATIONS_DIR, "0030_read_scoping_templates")
         rollback_migration(engine, MIGRATIONS_DIR, "0029_artifact_budget")
         rollback_migration(engine, MIGRATIONS_DIR, "0028_review_dispatch_template")
         rollback_migration(engine, MIGRATIONS_DIR, "0027_tool_error_discipline_templates")
@@ -290,6 +307,11 @@ def test_migrations_roll_forward_and_back() -> None:
             "0027_tool_error_discipline_templates",
             "0028_review_dispatch_template",
             "0029_artifact_budget",
+            "0030_read_scoping_templates",
+            "0031_codex_queue_wake",
+            "0032_codex_thread_id_capture",
+            "0033_close_evidence_deadlock", "0034_reviewer_role",
+            "0035_spawn_retry", "0036_signals_tick_slim_templates",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)

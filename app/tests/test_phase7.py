@@ -46,7 +46,12 @@ from workflow_app.bootstrap import (
 )
 from workflow_app.config import load_config
 from workflow_app.db import connect
-from workflow_app.guard import guard_check, load_policy, resolve_role
+from workflow_app.guard import (
+    _normalize_claim_token,
+    guard_check,
+    load_policy,
+    resolve_role,
+)
 from workflow_app.plane import create_task, spawn as spawn_tool
 from workflow_app.roles import declare_role
 from workflow_app.static_manifest import app_binary_path
@@ -295,6 +300,89 @@ def test_guard_rule4_claim_tokens(tmp_path: Path) -> None:
         engine.close()
 
 
+def test_normalize_claim_token() -> None:
+    """Hand-spelled worktree prefixes normalise to worktree-relative;
+    the worktree root itself does not narrow; hidden dirs survive."""
+    names = {"2026-01-01-fix", "fix"}
+    assert _normalize_claim_token(".worktree/fix/src/", names) == "src"
+    assert _normalize_claim_token(".worktree/2026-01-01-fix/src/x.py", names) == "src/x.py"
+    assert _normalize_claim_token("fix/src/", names) == "src"
+    assert _normalize_claim_token(".worktree/fix", names) is None
+    assert _normalize_claim_token(".worktree/fix/", names) is None
+    assert _normalize_claim_token("src/auth/", names) == "src/auth"
+    assert _normalize_claim_token("./src/", names) == "src"
+    assert _normalize_claim_token(".hidden-dir/src/", names) == ".hidden-dir/src"
+    assert _normalize_claim_token(".worktree\\fix\\src\\", names) == "src"
+    assert _normalize_claim_token(".\\src\\x.py", names) == "src/x.py"
+    assert _normalize_claim_token("task:2026-01-01-fix", names) is None
+    assert _normalize_claim_token("impl", names) is None
+    # Another task's worktree prefix is never stripped into this domain.
+    assert _normalize_claim_token(".worktree/other/src/", names) == ".worktree/other/src"
+
+
+@requires_db
+def test_guard_rule4_worktree_prefixed_tokens(tmp_path: Path) -> None:
+    """A claim token spelled with the worktree prefix scopes writes
+    inside the worktree instead of denying all of them; a token naming
+    the worktree root allows the whole worktree."""
+    engine = connect(load_config().db_dsn)
+    task_id = "test-phase7-2026-01-01-fix"
+    agent_id = "test-phase7-worker"
+    root = str(tmp_path)
+    try:
+        _ensure_project(engine, repo=root)
+        create_task(engine, "bugfix", "fix a bug", PROJECT, task_id=task_id)
+        worktree = os.path.join(root, ".worktree", task_id)
+        os.makedirs(worktree, exist_ok=True)
+
+        def check(tokens: list[str], rel: str) -> dict:
+            engine.execute("DELETE FROM claims WHERE task_id = %s", (task_id,))
+            engine.execute(
+                """INSERT INTO claims (task_id, worker_id, phase, resource_tokens, status)
+                   VALUES (%s, %s, %s, %s, 'EXECUTING')""",
+                (task_id, agent_id, "impl", json.dumps(tokens)),
+            )
+            return guard_check(
+                engine, "Edit", path=os.path.join(worktree, *rel.split("/")),
+                cwd=root, project_root=root, role="worker", slug=task_id,
+                task_id=task_id, agent_id=agent_id,
+            )
+
+        # Worktree-prefixed token: inside scope allowed, outside denied.
+        v = check([f".worktree/{task_id}/src/"], "src/Foo.java")
+        assert v["allowed"], v
+        v = check([f".worktree/{task_id}/src/"], "other/Bar.java")
+        assert not v["allowed"] and v["rule"] == "rule-4", v
+        # Backslash spelling of the same prefix.
+        v = check([f".worktree\\{task_id}\\src\\"], "src/Foo.java")
+        assert v["allowed"], v
+        v = check([f".worktree\\{task_id}\\src\\"], "other/Bar.java")
+        assert not v["allowed"] and v["rule"] == "rule-4", v
+        # Worktree dir-name prefix.
+        v = check([f"{task_id}/src/"], "src/Foo.java")
+        assert v["allowed"], v
+        v = check([f"{task_id}/src/"], "other/Bar.java")
+        assert not v["allowed"] and v["rule"] == "rule-4", v
+        # Token naming the worktree root: whole worktree allowed.
+        for root_token in (f".worktree/{task_id}/", f".worktree/{task_id}"):
+            v = check([root_token], "anywhere/Deep.java")
+            assert v["allowed"], v
+        # Plain relative and ./-prefixed tokens unchanged.
+        for token in ("src/", "./src/"):
+            v = check([token], "src/Foo.java")
+            assert v["allowed"], v
+            v = check([token], "other/Bar.java")
+            assert not v["allowed"] and v["rule"] == "rule-4", v
+        # Hidden-dir token is not mangled by dot stripping.
+        v = check([".hidden-dir/src/"], ".hidden-dir/src/Foo.java")
+        assert v["allowed"], v
+        v = check([".hidden-dir/src/"], "src/Foo.java")
+        assert not v["allowed"] and v["rule"] == "rule-4", v
+    finally:
+        _cleanup_task(engine, task_id)
+        engine.close()
+
+
 @requires_db
 def test_guard_role_derivation() -> None:
     """Role derivation: agents table by pid+harness -> env vars -> cwd
@@ -357,6 +445,51 @@ def test_guard_check_cli(tmp_path: Path) -> None:
         capture_output=True, text=True, timeout=30, env=env,
     )
     assert r.returncode == 2, r.stdout + r.stderr
+
+
+@requires_db
+def test_guard_check_stdin_payload_preserves_embedded_quotes(tmp_path: Path) -> None:
+    root = str(tmp_path)
+    commands = [
+        'python -c "entity=\'guard\'; print(entity)"',
+        'Get-CimInstance Win32_Process -Filter "ProcessId=$p"',
+        'rg -n "a|b" .',
+        '"{0} {1}" -f $a, $b',
+    ]
+    for command in commands:
+        payload = json.dumps({
+            "tool_name": "Bash",
+            "tool_input": {"command": command},
+            "cwd": root,
+        })
+        r = subprocess.run(
+            [str(VENV_BIN), "guard-check", "--stdin", "--tool", "Bash",
+             "--role", "plane"],
+            input=payload, capture_output=True, text=True, timeout=30,
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert json.loads(r.stdout)["allowed"] is True
+
+    payload = json.dumps({
+        "tool_name": "Read",
+        "tool_input": {"file_path": os.path.join(os.path.expanduser("~"), ".ssh", "id_rsa")},
+        "cwd": root,
+    })
+    r = subprocess.run(
+        [str(VENV_BIN), "guard-check", "--stdin", "--tool", "Read",
+         "--role", "plane"],
+        input=payload, capture_output=True, text=True, timeout=30,
+    )
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert json.loads(r.stdout)["rule"] == "rule-1"
+
+    r = subprocess.run(
+        [str(VENV_BIN), "guard-check", "--stdin", "--tool", "Bash",
+         "--role", "plane"],
+        input="{bad", capture_output=True, text=True, timeout=30,
+    )
+    assert r.returncode == 2, r.stdout + r.stderr
+    assert "invalid hook input" in json.loads(r.stdout)["reason"]
 
 
 @requires_db
@@ -571,6 +704,11 @@ def test_bootstrap_files_exist_and_hooks_executable() -> None:
     for rel in (
         "boot-instruction.md",
         "claude/mcp.json",
+        "codex/skills/control-plane/SKILL.md",
+        "codex/skills/worker/SKILL.md",
+        "codex/skills/grill/SKILL.md",
+        "codex/skills/helper/SKILL.md",
+        "codex/skills/shutdown/SKILL.md",
         "codex/mcp-servers.toml",
         "codex/hooks.json",
         "hooks/domain-guard.sh",
@@ -625,6 +763,7 @@ def test_bootstrap_install_and_drift(tmp_path: Path, monkeypatch) -> None:
             hooks = json.loads((project / ".codex" / "hooks.json").read_text(encoding="utf-8"))
             assert hooks["hooks"]["PreToolUse"]
             assert (project / ".codex" / "hooks" / "domain-guard.sh").exists()
+            assert (project / ".agents" / "skills" / "worker" / "SKILL.md").exists()
             assert (project / ".workflow" / "boot-instruction.md").exists()
         result = drift_check(harness, str(project))
         assert not result["drifted"] and not result["missing"], result

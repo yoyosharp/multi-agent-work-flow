@@ -23,6 +23,10 @@ APP_DIR = Path(__file__).resolve().parents[1]
 PROJECT = "test-fix5-project"
 NODE = "test-fix5-node"
 
+requires_posix = pytest.mark.skipif(
+    os.name == "nt", reason="POSIX shell hook; Windows uses the PowerShell hook"
+)
+
 
 def _db_available() -> bool:
     try:
@@ -80,16 +84,14 @@ def _run_codex_hook(tmp_path, guard_rc: int):
                           capture_output=True, text=True, timeout=30)
 
 
-def test_codex_hook_allow_uses_hook_specific_output(tmp_path):
+@requires_posix
+def test_codex_hook_allow_uses_empty_output(tmp_path):
     result = _run_codex_hook(tmp_path, guard_rc=0)
     assert result.returncode == 0
-    body = json.loads(result.stdout)
-    specific = body["hookSpecificOutput"]
-    assert specific["hookEventName"] == "PreToolUse"
-    assert specific["permissionDecision"] == "allow"
-    assert "decision" not in body
+    assert result.stdout == ""
 
 
+@requires_posix
 def test_codex_hook_deny_uses_hook_specific_output(tmp_path):
     result = _run_codex_hook(tmp_path, guard_rc=2)
     assert result.returncode == 0
@@ -222,18 +224,22 @@ def test_detect_pre_v7_leftovers(tmp_path):
     (tmp_path / ".claude" / "commands").mkdir(parents=True)
     (tmp_path / ".claude" / "commands" / "control-plane.md").write_text("v7")
     (tmp_path / ".claude" / "commands" / "requirements-grill.md").write_text("v6")
+    (tmp_path / ".agents" / "skills" / "worker").mkdir(parents=True)
+    (tmp_path / ".agents" / "skills" / "worker" / "SKILL.md").write_text("v7")
+    (tmp_path / ".agents" / "skills" / "workflow-init").mkdir(parents=True)
+    (tmp_path / ".agents" / "skills" / "workflow-init" / "SKILL.md").write_text("v6")
     (tmp_path / ".claude" / "plane.lock").write_text("host:1")
     (tmp_path / ".claude" / "settings.json.bak").write_text("{}")
     (tmp_path / "docs" / "workflow").mkdir(parents=True)
     (tmp_path / ".history" / "_bin" / "windows").mkdir(parents=True)
     (tmp_path / ".workflow" / ".git").mkdir(parents=True)
-    (tmp_path / ".agents" / "skills" / "shutdown").mkdir(parents=True)
     (tmp_path / "AGENTS.md").write_text("read docs/workflow/anchors.md")
     found = detect_pre_v7_leftovers(tmp_path)
     joined = "\n".join(found)
-    for marker in (".claude/skills", "requirements-grill.md", "plane.lock",
+    for marker in (".claude/skills", ".claude/commands/ extras",
+                   ".agents/skills/ extras", "requirements-grill.md", "plane.lock",
                    "settings.json.bak", "docs/workflow", "_bin/windows",
-                   ".workflow/", ".agents/skills", "AGENTS.md"):
+                   ".workflow/", "AGENTS.md"):
         assert marker in joined, marker
     warning = leftover_warning(tmp_path)
     assert warning and ".v6-attic" in warning
@@ -242,6 +248,10 @@ def test_detect_pre_v7_leftovers(tmp_path):
 def test_detect_leftovers_clean_repo(tmp_path):
     (tmp_path / ".claude" / "commands").mkdir(parents=True)
     (tmp_path / ".claude" / "commands" / "worker.md").write_text("v7")
+    (tmp_path / ".agents" / "skills" / "worker").mkdir(parents=True)
+    (tmp_path / ".agents" / "skills" / "worker" / "SKILL.md").write_text("v7")
+    (tmp_path / ".agents" / "skills" / "shutdown").mkdir(parents=True)
+    (tmp_path / ".agents" / "skills" / "shutdown" / "SKILL.md").write_text("v7")
     assert detect_pre_v7_leftovers(tmp_path) == []
     assert leftover_warning(tmp_path) is None
 
