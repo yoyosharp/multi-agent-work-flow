@@ -29,7 +29,9 @@ Phase 2; the read side (get_notices / get_inbox) is.
 
 from __future__ import annotations
 
+import ast
 import functools
+import inspect
 import json
 import threading
 from contextlib import contextmanager
@@ -100,6 +102,7 @@ from workflow_app.worker import (
 from workflow_app.worker import (
     submit_artifact as _submit_artifact,
 )
+from workflow_app.roles import boot_state as _boot_state
 from workflow_app.roles import declare_role as _declare_role
 from workflow_app.roles import register_agent as _register_agent
 from workflow_app.health import (
@@ -171,33 +174,124 @@ TOOL_EXAMPLES = {
     "get_inbox": "get_inbox(recipient_role='worker', agent_id='<your agent_id>', since='<boot ISO time>')",
     "list_forms": "list_forms()",
     "get_form": "get_form(form_id='feature')",
-    "declare_role": "declare_role(role='worker', task_id='<task>', pid=<pid>, harness='claude', cwd='<repo path>')",
-    "register_agent": "register_agent(pid=<pid>, harness='claude', role='worker', task_id='<task>')",
+    "declare_role": "declare_role(role='worker', task_id='<task>', pid=12345, harness='claude', cwd='<repo path>')",
+    "register_agent": "register_agent(pid=12345, harness='claude', role='worker', task_id='<task>')",
     "create_task": "create_task(form_id='feature', goal='<full charter text>', project_id='<project>')",
     "update_task": "update_task(task_id='<task>', goal='<revised charter text>')",
     "load_config": "load_config(project_id='<project>')  # read; add config_key+config_value to set",
     "spawn": "spawn(role='worker', task_id='<task>', phase='impl')",
-    "ratify": "ratify(claim_id=<id from claim>)",
-    "closecheck": "closecheck(task_id='<task>', evidence={'output_tail': '<verbatim tail>'})",
+    "ratify": "ratify(claim_id=42)",
+    "closecheck": "closecheck(task_id='<task>', evidence={'gate_command': {'command': '<cmd>', 'exit_code': 0, 'output': '<verbatim tail>'}, 'diff': {'files': ['<path>']}, 'excerpts': []})  # recovery for an earlier phase: add phase='<earlier phase>'",
     "transition": "transition(task_id='<task>', phase='review')  # cancel: transition(task_id='<task>', to_status='CANCEL', evidence='<human order>')",
     "request_review": "request_review(task_id='<task>', phase='review')",
     "prepare_delivery": "prepare_delivery(task_id='<task>')  # task must be DONE",
     "fill_decision": "fill_decision(task_id='<task>', gate='charter', verdict='APPROVE', release=True)",
-    "release_decision": "release_decision(decision_id=<id from fill_decision>)",
+    "release_decision": "release_decision(decision_id=7)",
     "claim": "claim(task_id='<task>', phase='<current phase>', reason='<evidence>', agent_id='<your agent_id>')",
     "submit_artifact": "submit_artifact(task_id='<task>', name='plan.md', content_ref='.history/<task>/plan.md', agent_id='<your agent_id>')",
     "log_work": "log_work(task_id='<task>', entry='<what changed>', agent_id='<your agent_id>')",
     "send_inbox": "send_inbox(task_id='<task>', recipient_role='plane', message_type='status', body={'text': '...'}, agent_id='<your agent_id>')",
     "ask_qa": "ask_qa(task_id='<task>', question='<question>', agent_id='<your agent_id>', slot_ref='Q1')",
     "resolve_slot": "resolve_slot(task_id='<task>', slot_type='Q', slot_ref='Q1', outcome='failed', summary='<what you tried>', agent_id='<your agent_id>')",
-    "record_review": "record_review(review_id=<id>, verdict='PASS', findings=[], agent_id='<your agent_id>')",
+    "record_review": "record_review(review_id=9, verdict='PASS', findings=[], agent_id='<your agent_id>')",
     "heartbeat": "heartbeat(agent_id='<your agent_id>')",
     "node_pause": "node_pause()  # read status; node_pause(paused=True) winds the node down",
     "liveness": "liveness(task_id='<task>')",
-    "ack_decision": "ack_decision(inbox_id=<id>, agent_id='<your agent_id>')",
-    "ack_notice": "ack_notice(notice_id=<id>, agent_id='<your agent_id>')  # bulk: ack_notice(notice_type='diff', agent_id=...)",
+    "ack_decision": "ack_decision(inbox_id=3, agent_id='<your agent_id>')",
+    "ack_notice": "ack_notice(notice_id=5, agent_id='<your agent_id>')  # bulk: ack_notice(notice_type='diff', agent_id='<your agent_id>')",
 }
 
+
+
+def _schema_accepts(schema: dict[str, Any], value: Any) -> bool:
+    """Minimal JSON-schema check for TOOL_EXAMPLES values (C10).
+
+    Covers the shapes the tool schemas actually use: anyOf, type
+    (string/integer/number/boolean/object/array/null), items. Unknown
+    schema shapes accept — the check exists to catch example drift
+    (renamed param, wrong literal type), not to be a full validator.
+    """
+    if not isinstance(schema, dict) or not schema:
+        return True
+    if "anyOf" in schema:
+        return any(_schema_accepts(option, value) for option in schema["anyOf"])
+    if "oneOf" in schema:
+        return any(_schema_accepts(option, value) for option in schema["oneOf"])
+    kind = schema.get("type")
+    if kind is None:
+        return True
+    if kind == "null":
+        return value is None
+    if kind == "string":
+        return isinstance(value, str)
+    if kind == "boolean":
+        return isinstance(value, bool)
+    if kind == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if kind == "array":
+        return isinstance(value, list) and all(
+            _schema_accepts(schema.get("items") or {}, item) for item in value
+        )
+    if kind == "object":
+        return isinstance(value, dict)
+    return True
+
+
+def validate_tool_example(
+    name: str, example: str, input_schema: dict[str, Any]
+) -> list[str]:
+    """Parse one TOOL_EXAMPLES entry and validate it against the tool's
+    real input schema (C10): the call must name the tool, pass only
+    known parameters (keyword form), include every required parameter,
+    and every literal value must fit its parameter schema. Returns
+    failure strings; empty = valid. A trailing ``# comment`` may carry
+    a second form and is not parsed.
+    """
+    failures: list[str] = []
+    code = example.split("  #", 1)[0].strip()
+    try:
+        call = ast.parse(code, mode="eval").body
+    except SyntaxError as exc:
+        return [f"example for {name!r} does not parse: {exc}"]
+    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+        return [f"example for {name!r} is not a plain call: {example!r}"]
+    if call.func.id != name:
+        failures.append(
+            f"example for {name!r} calls {call.func.id!r} instead")
+    if call.args:
+        failures.append(f"example for {name!r} uses positional arguments")
+    properties = input_schema.get("properties") or {}
+    required = set(input_schema.get("required") or [])
+    passed: set[str] = set()
+    for keyword in call.keywords:
+        if keyword.arg is None:
+            failures.append(f"example for {name!r} uses **kwargs")
+            continue
+        passed.add(keyword.arg)
+        if keyword.arg not in properties:
+            failures.append(
+                f"example for {name!r} passes unknown parameter "
+                f"{keyword.arg!r} (known: {sorted(properties)})")
+            continue
+        try:
+            value = ast.literal_eval(keyword.value)
+        except (ValueError, SyntaxError):
+            failures.append(
+                f"example for {name!r} parameter {keyword.arg!r} is not "
+                "a literal — use a concrete placeholder value")
+            continue
+        if not _schema_accepts(properties[keyword.arg], value):
+            failures.append(
+                f"example for {name!r} parameter {keyword.arg!r} value "
+                f"{value!r} does not fit schema {properties[keyword.arg]}")
+    missing = required - passed
+    if missing:
+        failures.append(
+            f"example for {name!r} omits required parameter(s) "
+            f"{sorted(missing)}")
+    return failures
 
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -345,9 +439,42 @@ def build_server(config: Config | None = None) -> MCPServer:
     """Build the MCP server (tools + resources) for the given config."""
     cfg = config or load_env_config()
 
+    # Unknown-parameter refusal (C9): the MCP SDK's argument model
+    # silently drops unexpected kwargs, so a guessed parameter looked
+    # like a successful call (the closecheck phase= class). Middleware
+    # sees the raw params before validation; a call naming a parameter
+    # the tool does not take is refused by name, with the correct-use
+    # example, and the tool body never runs.
+    tool_params: dict[str, set[str]] = {}
+
+    async def _refuse_unknown_params(ctx: Any, call_next: Any) -> Any:
+        if ctx.method == "tools/call" and ctx.params:
+            name = ctx.params.get("name")
+            arguments = ctx.params.get("arguments") or {}
+            known = tool_params.get(name) if isinstance(name, str) else None
+            if known is not None and isinstance(arguments, dict):
+                unknown = sorted(set(arguments) - known)
+                if unknown:
+                    from mcp_types import CallToolResult, TextContent
+
+                    example = TOOL_EXAMPLES.get(str(name), "")
+                    text = (
+                        f"unknown parameter(s) {unknown} for tool {name!r} "
+                        f"— known parameters: {sorted(known)}; the call "
+                        "was refused, nothing ran"
+                    )
+                    if example:
+                        text += f" | correct use — example: {example}"
+                    return CallToolResult(
+                        content=[TextContent(type="text", text=text)],
+                        is_error=True,
+                    )
+        return await call_next(ctx)
+
     server = MCPServer(
         name="workflow-app",
         version=__version__,
+        middleware=[_refuse_unknown_params],
         instructions=(
             "The v7 workflow application. The plane orchestrates; the app "
             "provides the tools. Connect, load your role instructions from "
@@ -360,6 +487,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         """@server.tool() with error surfacing (see _surface_errors)."""
 
         def register(fn: F) -> F:
+            tool_params[fn.__name__] = set(inspect.signature(fn).parameters)
             example = TOOL_EXAMPLES.get(fn.__name__)
             if example and "Example:" not in (fn.__doc__ or ""):
                 fn.__doc__ = f"{(fn.__doc__ or '').strip()} Example: {example}."
@@ -427,7 +555,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Live counts: tasks by status, agents by role, pending notices,
-        HELD decisions, HELD inbox entries. The operator's view (plane-only), scoped to your declared project."""
+        HELD decisions, HELD inbox entries. Plane: scoped to your declared project. Worker/reviewer: your own declared task plus global (task-less) rows only. Helper: exempt."""
         with _engine(cfg) as engine:
             return _status(engine, agent_id)
 
@@ -455,7 +583,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         notice_id: int | None = None,
         agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Pending-only notices, cursor-paginated. Reading does not consume them — ack what you acted on with ack_notice so it leaves the pending set (pending notices pass the wake-gate). List bodies are previews (body_preview/body_truncated/body_bytes); pass notice_id for one row's full body. Pass your agent_id: notices are scoped to your declared project (project-less rows stay visible)."""
+        """Pending-only notices, cursor-paginated. Reading does not consume them — ack what you acted on with ack_notice so it leaves the pending set (pending notices pass the wake-gate). List bodies are previews (body_preview/body_truncated/body_bytes); pass notice_id for one row's full body. Pass your agent_id: plane reads are scoped to the declared project; worker/reviewer reads to your own declared task plus global (task-less) rows; helper is exempt."""
         with _engine(cfg) as engine:
             return _get_notices(engine, recipient_role, after_id, since, limit, notice_id, agent_id)
 
@@ -469,7 +597,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         inbox_id: int | None = None,
         agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Inbox rows, cursor-paginated, PENDING by default (HELD + RELEASED, not yet acked). CONSUMED history is opt-in: status="CONSUMED" or status="ALL" — never walk it on catch-up; scope catch-up with since=<boot time> and recipient_role=<your role>. List bodies are previews (body_preview/body_truncated/body_bytes); pass inbox_id for one row's full body. Ack what you acted on with ack_decision so it leaves the pending set. Pass your agent_id: inbox rows are scoped to your declared project (project-less rows stay visible)."""
+        """Inbox rows, cursor-paginated, PENDING by default (HELD + RELEASED, not yet acked). CONSUMED history is opt-in: status="CONSUMED" or status="ALL" — never walk it on catch-up; scope catch-up with since=<boot time> and recipient_role=<your role>. List bodies are previews (body_preview/body_truncated/body_bytes); pass inbox_id for one row's full body. Ack what you acted on with ack_decision so it leaves the pending set. Pass your agent_id: plane reads are scoped to the declared project; worker/reviewer reads to your own declared task plus global (task-less) rows; helper is exempt."""
         with _engine(cfg) as engine:
             return _get_inbox(engine, recipient_role, after_id, since, limit, status, inbox_id, agent_id)
 
@@ -503,7 +631,8 @@ def build_server(config: Config | None = None) -> MCPServer:
             if node_id is None:
                 node_id = _local_node_id(engine, cfg.run_dir)
             row = _declare_role(engine, role, task_id, pid, harness, node_id, cmdline, project_id, cwd, session_id)
-        return _serialise_agent(row)
+            boot = _boot_state(engine, row)
+        return {**_serialise_agent(row), "boot": boot}
 
     @tool()
     def register_agent(
@@ -578,10 +707,12 @@ def build_server(config: Config | None = None) -> MCPServer:
         task_id: str,
         phase: str,
         agent_id: str | None = None,
+        review_id: int | None = None,
     ) -> dict[str, Any]:
-        """Spawn a worker for a task phase (plane-only). Rules half; the harness adapter (Phase 7) spawns the process."""
+        """Spawn an agent for a task phase (plane-only). Worker spawn keeps no-fix-worker. Reviewer spawn is slot-bound (no claim): it skips no-fix-worker/holding checks, binds the pending review slot from request_review (or review_id), and the duplicate check is keyed by review_id."""
         with _engine(cfg) as engine:
-            return _spawn(engine, role, task_id, phase, agent_id)
+            return _spawn(engine, role, task_id, phase, agent_id,
+                          review_id=review_id)
 
     @tool()
     def ratify(
@@ -597,10 +728,11 @@ def build_server(config: Config | None = None) -> MCPServer:
         task_id: str,
         evidence: dict[str, Any] | None = None,
         agent_id: str | None = None,
+        phase: str | None = None,
     ) -> dict[str, Any]:
-        """Verify submitted close evidence mechanically (plane-only). The agent runs the gate command and submits the verbatim output, diff and excerpts; the app never runs project code."""
+        """Verify submitted close evidence mechanically (plane-only). The agent runs the gate command and submits the verbatim output, diff and excerpts; the app never runs project code. phase defaults to the current phase; an earlier phase may be targeted to record missing tool-check evidence (recovery), a later phase is refused."""
         with _engine(cfg) as engine:
-            return _closecheck(engine, task_id, evidence, agent_id)
+            return _closecheck(engine, task_id, evidence, agent_id, phase)
 
     @tool()
     def transition(
@@ -621,7 +753,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         reviewer: str | list[str] | dict[str, Any] | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Reserve a review slot and notify the reviewer (plane-only)."""
+        """Reserve a review slot and notify the reviewer (plane-only). The notice goes to recipient_role='reviewer' and carries review_id; then spawn(role='reviewer', ...) binds the slot."""
         with _engine(cfg) as engine:
             return _request_review(engine, task_id, phase, _text(reviewer), agent_id)
 
@@ -723,7 +855,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         slot_ref: str | None = None,
         human_trigger: str | None = None,
     ) -> dict[str, Any]:
-        """Ask a question (worker-only). The entry starts OPEN, answer NULL. Decisiveness (form v1): surfacing a Qn is refused unless worker + plane failed attempts are on record for slot_ref (resolve_slot) or human_trigger='human-only-info'."""
+        """Ask a question (worker + reviewer). The entry starts OPEN, answer NULL. Decisiveness (form v1): surfacing a Qn is refused unless worker + plane failed attempts are on record for slot_ref (resolve_slot) or human_trigger='human-only-info'."""
         with _engine(cfg) as engine:
             return _ask_qa(engine, task_id, question, agent_id,
                            slot_ref=slot_ref, human_trigger=human_trigger)
@@ -741,7 +873,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         human_trigger: str | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Decisiveness slot record (worker + plane). outcome='failed' records your attempt; 'resolved' self-resolves with evidence + confidence (low/medium/high) into the ledger; 'escalate' surfaces to the human, refused unless worker + plane failed attempts are on record or a declared human trigger applies. Human fill is never refused."""
+        """Decisiveness slot record (worker + plane; reviewer authors/escalates Fn only). outcome='failed' records your attempt; 'resolved' self-resolves with evidence + confidence (low/medium/high) into the ledger — refused when you authored the slot (author never fills its own); 'escalate' surfaces to the human, refused unless worker + plane failed attempts are on record or a declared human trigger applies. Human fill is never refused."""
         with _engine(cfg) as engine:
             return _resolve_slot(engine, task_id, slot_type, slot_ref,
                                  outcome, summary, resolution, evidence,
@@ -754,7 +886,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         findings: list[dict[str, Any]] | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Record a review verdict (worker-only — the reviewer). The verdict is the gate verdict for the review phase."""
+        """Record a review verdict (reviewer-only, slot-bound, no claim). Refused for the phase author (author conflict) and for a slot bound to another reviewer. Findings author Fn slots. The verdict is the gate verdict for the review phase."""
         with _engine(cfg) as engine:
             return _record_review(engine, review_id, verdict, findings, agent_id)
 

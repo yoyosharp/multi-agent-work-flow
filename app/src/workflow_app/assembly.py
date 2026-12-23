@@ -50,7 +50,6 @@ ROLE_TOOLS: dict[str, list[str]] = {
         "log_work",
         "send_inbox",
         "ask_qa",
-        "record_review",
         "heartbeat(held) — node_paused rides the response; held=true reports wind-down done",
         "liveness",
         "ack_decision(decision)",
@@ -63,6 +62,14 @@ ROLE_TOOLS: dict[str, list[str]] = {
         "update",
         "migrate",
         "guard_check(action, role)",
+    ],
+    "reviewer": [
+        "record_review(review_id, verdict, findings) — reviewer-only; findings author Fn slots",
+        "ask_qa",
+        "resolve_slot(task, F, ref, outcome) — author/escalate Fn slots; never fill your own",
+        "heartbeat(held) — node_paused rides the response; held=true reports wind-down done",
+        "ack_decision(decision)",
+        "ack_notice(notice addressed to the reviewer; bulk by notice_type/before)",
     ],
     "scoper": [
         "— no workflow tools; the scoper reads state and talks to the user —",

@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from workflow_app.bootstrap import BOOT_INSTRUCTION
-from workflow_app.db import Engine, parse_json, use_actor
+from workflow_app.db import Engine, now_epoch, parse_json, use_actor
 from workflow_app.roles import (
     agent_from_cmdline,
     pid_alive,
@@ -277,9 +277,35 @@ def get_adapter(harness: str) -> Adapter:
 
 
 def build_worker_prompt(
-    role: str, task_id: str, phase: str, form_id: str, form_version: int
+    role: str, task_id: str, phase: str, form_id: str, form_version: int,
+    review_id: int | None = None,
 ) -> str:
-    """The spawn prompt: the minimal boot instruction + the assignment."""
+    """The spawn prompt: the minimal boot instruction + the assignment.
+
+    Role branch: a reviewer is slot-bound and never claims — its prompt
+    names the review slot and the verdict shape, with no claim
+    instruction (claim is worker-only; telling a reviewer to claim was
+    the wrong-tool-use class baked into the boot prompt).
+    """
+    if role == "reviewer":
+        slot = f" review_id {review_id}" if review_id is not None else ""
+        return (
+            BOOT_INSTRUCTION
+            + f"\n\nYour assignment: role reviewer, task {task_id} (form "
+            f"{form_id}, version {form_version}), phase {phase},{slot}. "
+            "Call declare_role with role 'reviewer' and that task_id. "
+            "Do NOT claim — claim is worker-only and a reviewer holds no "
+            "claim; you are bound to the review slot. Read the task and "
+            "the phase artifacts, verify the anchors within the brief's "
+            "budget, then record the verdict with record_review"
+            + (f"(review_id={review_id}, verdict='PASS'|'FAIL', findings=[...])"
+               if review_id is not None else
+               "(review_id from the review_requested notice, "
+               "verdict='PASS'|'FAIL', findings=[...])")
+            + ". Findings author Fn slots (author = you; you never fill "
+            "them). Mark items not reached NOT-VERIFIED. You are "
+            "read-only: writes only under 0.scratch/."
+        )
     return (
         BOOT_INSTRUCTION
         + f"\n\nYour assignment: role {role}, task {task_id} (form {form_id}, "
@@ -287,6 +313,100 @@ def build_worker_prompt(
         f"role and task_id, claim the task's phase {phase!r} with the claim "
         "tool, then do the work for that phase through the MCP tools."
     )
+
+
+# --- spawn fail-fast: boot-time adapter exec check ---------------------------
+
+SPAWN_MAX_ATTEMPTS = 5
+SPAWN_BACKOFF_BASE_SECONDS = 30
+SPAWN_BACKOFF_CAP_SECONDS = 900
+
+
+def spawn_backoff_seconds(attempts: int) -> int:
+    """Retry delay after `attempts` failed spawns (30s doubling, cap 15m)."""
+    return min(SPAWN_BACKOFF_CAP_SECONDS,
+               SPAWN_BACKOFF_BASE_SECONDS * (2 ** max(0, attempts - 1)))
+
+
+def adapter_exec_path(engine: Engine, harness: str) -> str | None:
+    """The harness binary this node would spawn with, or None if missing.
+
+    Codex honours config codex_binary_path (empty = PATH lookup, the
+    queue-wake rule); Claude honours claude_binary_path when set.
+    """
+    configured = None
+    try:
+        row = engine.fetchone(
+            """SELECT config_value FROM config WHERE scope = 'global'
+               AND project_id IS NULL AND config_key = %s""",
+            (f"{harness}_binary_path",),
+        )
+        if row is not None:
+            value = parse_json(row.get("config_value"))
+            configured = str(value).strip() if value else None
+    except Exception:  # noqa: BLE001 — pre-config DB: PATH lookup only
+        configured = None
+    name = configured or harness
+    found = shutil.which(name)
+    if found:
+        return found
+    # A configured absolute path that exists but is not on PATH.
+    if configured and os.path.isfile(configured) and os.access(configured, os.X_OK):
+        return configured
+    return None
+
+
+def check_spawn_exec(
+    engine: Engine, harness: str, node_id: str | None = None,
+    *, notify: bool = True,
+) -> dict[str, Any]:
+    """Boot-time adapter exec check for this node (fail-fast).
+
+    Missing exec = a board-visible spawn_unavailable notice to the
+    plane ("spawn unavailable, manual boot is the path"), deduped per
+    harness+node while pending. Returns {available, harness, exec,
+    message, notice_id}.
+    """
+    from workflow_app.audit import record_audit
+
+    exec_path = adapter_exec_path(engine, harness)
+    if exec_path:
+        return {"available": True, "harness": harness, "exec": exec_path,
+                "message": f"spawn exec available: {exec_path}",
+                "notice_id": None}
+    message = (
+        f"spawn unavailable on node {node_id or '(unknown)'}: no "
+        f"{harness!r} executable found (config {harness}_binary_path / "
+        "PATH) — manual boot is the path; spawn notices dead-letter "
+        "with zero retry until the exec exists"
+    )
+    notice_id = None
+    if notify:
+        use_actor("system")
+        for row in engine.fetchall(
+            """SELECT notice_id, body FROM notices
+               WHERE notice_type = 'spawn_unavailable' AND is_pending"""
+        ):
+            body = parse_json(row.get("body")) or {}
+            if isinstance(body, dict) and body.get("harness") == harness \
+                    and body.get("node_id") == node_id:
+                notice_id = row["notice_id"]
+                break
+        if notice_id is None:
+            with engine.transaction():
+                row = engine.fetchone(
+                    """INSERT INTO notices (task_id, recipient_role,
+                                            notice_type, body, created_at)
+                       VALUES (NULL, 'plane', 'spawn_unavailable', %s, %s)
+                       RETURNING notice_id""",
+                    (json.dumps({"harness": harness, "node_id": node_id,
+                                 "message": message}), now_epoch()),
+                )
+                notice_id = row["notice_id"] if row else None
+                record_audit(engine, "node", node_id or harness,
+                             "spawn:unavailable", "system")
+    return {"available": False, "harness": harness, "exec": None,
+            "message": message, "notice_id": notice_id}
 
 
 def resolve_spawn_cwd(engine: Engine, task_id: str, node_id: str | None = None) -> str:
@@ -325,11 +445,22 @@ def resolve_spawn_cwd(engine: Engine, task_id: str, node_id: str | None = None) 
 
 
 def consume_spawn_notices(
-    engine: Engine, harness: str, log_dir: str, node_id: str | None = None
+    engine: Engine, harness: str, log_dir: str, node_id: str | None = None,
+    adapter: Adapter | None = None, now: int | None = None,
 ) -> list[dict[str, Any]]:
-    """One pass over the pending spawn notices: spawn each via the harness
-    adapter, mark it consumed, record the pid. A failed spawn leaves the
-    notice pending with the error recorded, so the next pass retries it.
+    """One pass over the pending spawn notices for this node.
+
+    Fail-fast / no zombies (2026-12-23, 1,492 retries in a day):
+    - Missing harness exec (boot check): eligible spawn notices
+      dead-letter immediately, zero retry, and a board-visible
+      spawn_unavailable notice says manual boot is the path.
+    - Target phase closed (task moved past the phase, terminal, or the
+      review slot already recorded): the spawn is cancelled, never
+      attempted.
+    - Failed spawn: attempts++ with exponential backoff
+      (spawn_next_retry_at; passes before it skip the notice), and
+      dead-letter after SPAWN_MAX_ATTEMPTS (5) with a board-visible
+      spawn_dead_letter notice to the plane.
 
     Node filter (design §2.5, item 5): a notice whose body carries
     target_node_id is consumed only by that node — other nodes leave it
@@ -339,20 +470,25 @@ def consume_spawn_notices(
     node identity — e.g. a manual CLI run) the filter is off and every
     pending notice is attempted, as before.
 
-    The notice body is stored as TEXT JSON (design §3.1): it is read,
-    merged in Python, and written back whole, in the same transaction.
-
-    Returns the list of spawn results (one per notice attempted).
+    `adapter`/`now` are injection points for tests; production passes
+    neither. Returns one result per notice acted on (skipped-backoff
+    notices report spawned=False, skipped='backoff').
     """
     from workflow_app.audit import record_audit
 
     use_actor("system")
+    now = now_epoch() if now is None else now
     notices = engine.fetchall(
-        """SELECT notice_id, task_id, body FROM notices
+        """SELECT notice_id, task_id, body, spawn_attempts,
+                  spawn_next_retry_at
+           FROM notices
            WHERE notice_type = 'spawn' AND is_pending ORDER BY notice_id"""
     )
     results: list[dict[str, Any]] = []
-    adapter = get_adapter(harness)
+    exec_check = None
+    if adapter is None:
+        exec_check = check_spawn_exec(engine, harness, node_id)
+        adapter = get_adapter(harness)
     for notice in notices:
         body = parse_json(notice.get("body")) or {}
         if not isinstance(body, dict):
@@ -381,9 +517,102 @@ def consume_spawn_notices(
         role = str(body.get("role") or "worker")
         form_id = str(body.get("form_id") or "")
         form_version = int(body.get("form_version") or 0)
+        review_id = body.get("review_id")
+
+        def _finish(state: str, error: str, attempts: int) -> None:
+            """Dead-letter / cancel: leave pending, board-visible."""
+            body.update({"attempts": attempts, "last_error": error,
+                         state: True})
+            with engine.transaction():
+                engine.execute(
+                    """UPDATE notices SET is_pending = false, body = %s,
+                           spawn_attempts = %s, spawn_next_retry_at = NULL,
+                           spawn_dead_letter = %s, spawn_cancelled = %s
+                       WHERE notice_id = %s""",
+                    (json.dumps(body), attempts,
+                     state == "dead_letter", state == "cancelled",
+                     notice["notice_id"]),
+                )
+                if state == "dead_letter":
+                    engine.execute(
+                        """INSERT INTO notices (task_id, recipient_role,
+                                                notice_type, body, created_at)
+                           VALUES (%s, 'plane', 'spawn_dead_letter', %s, %s)""",
+                        (task_id or None, json.dumps({
+                            "task_id": task_id, "phase": phase, "role": role,
+                            "review_id": review_id, "attempts": attempts,
+                            "error": error,
+                            "message": (
+                                f"spawn dead-lettered after {attempts} "
+                                f"attempt(s) for task {task_id} phase "
+                                f"{phase}: {error} — manual boot is the path"),
+                        }), now),
+                    )
+                record_audit(engine, "task", task_id,
+                             f"spawn:{role}:{phase}:{state}", "app")
+            results.append(
+                {"notice_id": notice["notice_id"], "task_id": task_id,
+                 "phase": phase, "spawned": False, "error": error,
+                 state: True, "attempts": attempts}
+            )
+
+        attempts = int(notice.get("spawn_attempts") or body.get("attempts") or 0)
+        # Cancel when the target phase has closed.
+        task_row = engine.fetchone(
+            """SELECT phase, status, form_id, form_version FROM tasks
+               WHERE task_id = %s""", (task_id,)
+        ) if task_id else None
+        closed = None
+        if task_row is not None:
+            if task_row["status"] in ("DONE", "DELIVERED", "CANCEL"):
+                closed = f"task is {task_row['status']} (terminal)"
+            elif phase and task_row["phase"] != phase:
+                # Closed = the task moved PAST the target phase in the
+                # form's phase order. Spawning ahead of the pointer
+                # (target phase still to come) is legitimate.
+                form_row = engine.fetchone(
+                    """SELECT phases FROM forms
+                       WHERE form_id = %s AND form_version = %s""",
+                    (task_row["form_id"], task_row["form_version"]),
+                )
+                names = [
+                    entry.get("phase")
+                    for entry in (parse_json(form_row.get("phases")) or [])
+                    if isinstance(entry, dict)
+                ] if form_row else []
+                if phase in names and task_row["phase"] in names and \
+                        names.index(task_row["phase"]) > names.index(phase):
+                    closed = (
+                        f"task moved to phase {task_row['phase']!r}; target "
+                        f"phase {phase!r} is closed")
+        if closed is None and review_id is not None:
+            slot = engine.fetchone(
+                "SELECT verdict FROM reviews WHERE review_id = %s",
+                (review_id,),
+            )
+            if slot is not None and slot.get("verdict") is not None:
+                closed = f"review slot {review_id} already recorded"
+        if closed is not None:
+            _finish("cancelled", f"spawn cancelled: {closed}", attempts)
+            continue
+        # Missing exec: zero retry.
+        if exec_check is not None and not exec_check["available"]:
+            _finish("dead_letter", exec_check["message"], attempts)
+            continue
+        # Backoff: not yet due.
+        next_retry = notice.get("spawn_next_retry_at")
+        if next_retry is not None and int(next_retry) > now:
+            results.append(
+                {"notice_id": notice["notice_id"], "task_id": task_id,
+                 "phase": phase, "spawned": False, "skipped": "backoff",
+                 "attempts": attempts, "next_retry_at": int(next_retry)}
+            )
+            continue
         try:
             cwd = resolve_spawn_cwd(engine, task_id, node_id)
-            prompt = build_worker_prompt(role, task_id, phase, form_id, form_version)
+            prompt = build_worker_prompt(
+                role, task_id, phase, form_id, form_version,
+                review_id=int(review_id) if review_id is not None else None)
             result = adapter.spawn(role, task_id, phase, prompt, cwd, log_dir)
             body.update({
                 "pid": result.pid,
@@ -393,7 +622,9 @@ def consume_spawn_notices(
             })
             with engine.transaction():
                 engine.execute(
-                    "UPDATE notices SET is_pending = false, body = %s WHERE notice_id = %s",
+                    """UPDATE notices SET is_pending = false, body = %s,
+                           spawn_next_retry_at = NULL
+                       WHERE notice_id = %s""",
                     (json.dumps(body), notice["notice_id"]),
                 )
                 record_audit(engine, "task", task_id, f"spawn:{role}:{phase}:pid-{result.pid}", "app")
@@ -403,18 +634,27 @@ def consume_spawn_notices(
                  "log_path": result.log_path}
             )
         except Exception as exc:  # noqa: BLE001 — a failed spawn must not kill the loop
-            attempts = int((body.get("attempts") or 0)) + 1
-            body.update({"attempts": attempts, "last_error": str(exc)})
+            attempts += 1
+            if attempts >= SPAWN_MAX_ATTEMPTS:
+                _finish("dead_letter", str(exc), attempts)
+                continue
+            retry_at = now + spawn_backoff_seconds(attempts)
+            body.update({"attempts": attempts, "last_error": str(exc),
+                         "next_retry_at": retry_at})
             with engine.transaction():
                 engine.execute(
-                    "UPDATE notices SET body = %s WHERE notice_id = %s",
-                    (json.dumps(body), notice["notice_id"]),
+                    """UPDATE notices SET body = %s, spawn_attempts = %s,
+                           spawn_next_retry_at = %s
+                       WHERE notice_id = %s""",
+                    (json.dumps(body), attempts, retry_at,
+                     notice["notice_id"]),
                 )
+                record_audit(engine, "task", task_id,
+                             f"spawn:{role}:{phase}:retry-{attempts}", "app")
             results.append(
                 {"notice_id": notice["notice_id"], "task_id": task_id, "phase": phase,
-                 "spawned": False, "error": str(exc)}
+                 "spawned": False, "error": str(exc), "attempts": attempts,
+                 "next_retry_at": retry_at}
             )
     return results
-
-
 

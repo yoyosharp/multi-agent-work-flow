@@ -903,8 +903,11 @@ def cmd_spawn(args: argparse.Namespace) -> int:
     config = load_config()
     engine = connect(config.db_dsn)
     try:
+        # CLI spawn is the human path: a reviewer spawn creates the
+        # review slot itself when none is pending.
         result = spawn_tool(engine, args.role, args.task_id, args.phase,
-                            agent_id=None, node_id=_read_node_id(config))
+                            agent_id=None, node_id=_read_node_id(config),
+                            human_spawn=True)
         spawned = consume_spawn_notices(
             engine, config.harness, str(Path(config.run_dir) / "spawns"),
             _read_node_id(config),
@@ -1154,8 +1157,8 @@ def build_parser() -> argparse.ArgumentParser:
     wc_p.add_argument("--task-id", default=None, help="task id (overrides derivation)")
     wc_p.add_argument("--cwd", default=None, help="session cwd")
     wc_p.add_argument("--project-root", default=None, help="project root")
-    sp_p = sub.add_parser("spawn", help="spawn a worker for a task phase (the CLI form of the spawn tool)")
-    sp_p.add_argument("--role", default="worker", help="role to spawn (default: worker)")
+    sp_p = sub.add_parser("spawn", help="spawn a worker/reviewer for a task phase (human path; reviewer spawn creates a review slot if none pending)")
+    sp_p.add_argument("--role", default="worker", choices=["worker", "reviewer"], help="role to spawn (default: worker)")
     sp_p.add_argument("--task-id", required=True, help="task id")
     sp_p.add_argument("--phase", required=True, help="phase to work")
     dc_p = sub.add_parser("drift-check", help="compare the installed static files in a project dir against the shipped manifest")

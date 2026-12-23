@@ -25,19 +25,18 @@ APP_DIR = Path(__file__).resolve().parents[1]
 PROJECT = "test-artifact-budget"
 NODE = "test-artifact-budget-node"
 
+# Slimmed mechanical clauses (2026-12-23, fix-plan C12; migration 0036).
 CLAUSES = (
-    "Artifact budget: every artifact is read",
-    "write on point, not by bullet count",
-    "Point first",
-    "first line is the verdict or decision",
-    "Evidence by pointer, not dump",
-    "verbatim gate tail only where B1 requires",
-    "Cut any bullet that changes no decision and proves no claim",
-    "size budget per artifact",
-    "self-checks against it before submit_artifact",
-    "artifact_budget_chars",
-    "warning is not a refusal",
-    "marked NOT-VERIFIED, never padded around",
+    "Artifact budget: point first",
+    "first line = verdict/decision",
+    "evidence by pointer",
+    "verbatim gate tail only where B1 requires it",
+    "cut any bullet that changes no decision and proves no claim",
+    "names the size budget",
+    "submit_artifact warns over artifact_budget_chars",
+    "warn, not refusal",
+    "trim and resubmit",
+    "NOT-VERIFIED, never padded",
 )
 
 
@@ -65,12 +64,17 @@ def test_artifact_budget_no_hard_size_constants_in_template():
 def test_artifact_budget_in_migration_0029():
     up = (APP_DIR / "migrations" / "0029_artifact_budget.up.sql").read_text()
     down = (APP_DIR / "migrations" / "0029_artifact_budget.down.sql").read_text()
-    for clause in CLAUSES:
-        assert clause.replace("'", "''") in up, clause
-        assert clause.replace("'", "''") in down, clause
     assert "NOT LIKE '%Artifact budget: every artifact is read%" in up
     assert "'artifact_budget_chars', 'global'" in up
     assert "DELETE FROM config" in down
+    # Slimmed clauses ride migration 0036 (up installs, down searches).
+    up36 = (APP_DIR / "migrations"
+            / "0036_signals_tick_slim_templates.up.sql").read_text()
+    down36 = (APP_DIR / "migrations"
+              / "0036_signals_tick_slim_templates.down.sql").read_text()
+    for clause in CLAUSES:
+        assert clause in up36, clause
+        assert clause in down36, clause
 
 
 def _db_available() -> bool:

@@ -89,12 +89,16 @@ def heartbeat_loop(
                             result.get("notice_id"), result.get("task_id"),
                             result.get("phase"), result.get("pid"),
                         )
+                    elif result.get("skipped") == "backoff":
+                        pass  # backoff window: silent, not a failure
                     else:
                         log.warning(
-                            "spawn notice %s failed: task %s phase %s: %s"
-                            " (left pending, retried next cycle)",
+                            "spawn notice %s failed: task %s phase %s: %s (%s)",
                             result.get("notice_id"), result.get("task_id"),
                             result.get("phase"), result.get("error"),
+                            "dead-lettered" if result.get("dead_letter")
+                            else "cancelled" if result.get("cancelled")
+                            else f"retry {result.get('attempts')} with backoff",
                         )
                 # (4) ON_STALE marking: park idle non-final tasks
                 # (conditional, idempotent across nodes).
@@ -154,6 +158,24 @@ class Daemon:
             "daemon boot: pid %s, migrations applied: %s",
             os.getpid(), ", ".join(applied) if applied else "none pending",
         )
+        # Boot-time adapter exec check (fail-fast): a missing harness
+        # exec is a board-visible spawn_unavailable notice at boot,
+        # not 1,492 zombie spawn retries.
+        try:
+            from workflow_app.adapters import check_spawn_exec
+
+            node_id_file = Path(self.config.run_dir) / "node_id"
+            node_id = (
+                node_id_file.read_text(encoding="utf-8").strip()
+                if node_id_file.is_file() else None
+            )
+            check = check_spawn_exec(self.engine, self.config.harness, node_id)
+            if check["available"]:
+                self.logger.info("spawn exec check: %s", check["message"])
+            else:
+                self.logger.warning("spawn exec check: %s", check["message"])
+        except Exception:  # noqa: BLE001 — boot must not die on the check
+            self.logger.exception("spawn exec check failed (boot continues)")
         return applied
 
     def run(self) -> None:

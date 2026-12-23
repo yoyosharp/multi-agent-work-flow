@@ -16,21 +16,22 @@ from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parents[1]
 
+# Slimmed mechanical clauses (2026-12-23, fix-plan C12; migration 0036).
 CLAUSES = (
-    "Review dispatch: when you dispatch a review subagent",
-    "Budget line — a numeric tool-call budget and a numeric time budget",
-    "No budget line = do not dispatch",
-    "Self-checkout clause",
-    "marked NOT-VERIFIED with a confidence label",
+    "Review dispatch: the brief MUST contain, in order",
+    "numeric tool-call + time budgets",
+    "no budget line = do not dispatch",
+    "Self-checkout",
+    "NOT-VERIFIED with confidence",
     "Two passes",
-    "harvested at any moment",
+    "Never end a turn on a progress note",
     "Claim-scoped depth",
-    "never a new search",
-    "Extension protocol",
-    "never extends its own budget silently",
-    "do not burn wake ticks re-reading unchanged state",
-    "smaller tasks cover less check surface",
-    "signal to split the task, not raise the budget",
+    "no adjacent-code audit",
+    "Extension:",
+    "never extends silently",
+    "do not re-read unchanged state on ticks",
+    "split so each review fits a light budget",
+    "a large budget derivation means split, not raise",
 )
 
 
@@ -49,7 +50,12 @@ def test_review_dispatch_skeleton_in_plane_seed_only():
 
 def test_review_dispatch_no_hard_budget_values():
     plane = _templates()["plane"]
+    # Bound the block at the next template section (reviewer role /
+    # ladder ascent carry their own minute values, not review budgets).
     block = plane[plane.index("Review dispatch:"):]
+    for marker in ("\n\nReviewer role:", "\n\nLadder ascent"):
+        if marker in block:
+            block = block[:block.index(marker)]
     # No numeric budget/time constants or tiers in the template;
     # list numbering and Pass 1/2 are shape, not values.
     assert not re.search(r"\d+\s*(tool calls|minutes|min\b)", block)
@@ -61,8 +67,12 @@ def test_review_dispatch_skeleton_in_migration_0028():
           / "0028_review_dispatch_template.up.sql").read_text()
     down = (APP_DIR / "migrations"
             / "0028_review_dispatch_template.down.sql").read_text()
-    for clause in CLAUSES:
-        # SQL escapes the apostrophe in "task's"; normalise before check.
-        assert clause.replace("'", "''") in up, clause
-        assert clause.replace("'", "''") in down, clause
     assert "NOT LIKE '%Review dispatch:" in up  # idempotent append
+    # Slimmed clauses ride migration 0036 (up installs, down searches).
+    up36 = (APP_DIR / "migrations"
+            / "0036_signals_tick_slim_templates.up.sql").read_text()
+    down36 = (APP_DIR / "migrations"
+              / "0036_signals_tick_slim_templates.down.sql").read_text()
+    for clause in CLAUSES:
+        assert clause in up36, clause
+        assert clause in down36, clause

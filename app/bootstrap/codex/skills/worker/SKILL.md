@@ -39,7 +39,7 @@ You are a worker on task `$ARGUMENTS`. Boot sequence:
    on claim and on any state change; step down to WATCH every 10
    minutes after BACKOFF_AFTER 3 no-change checks; while idle-blocked
    waiting on the plane or a gate, keep stepping down to the IDLE cap
-   of 30 minutes — never sit at 3 minutes overnight. Re-register the
+   of 30 minutes — never sit at 3 minutes overnight. Any state-mutating tool call re-registers the wake HOT (every 3 minutes) before your next reply, no discretion; IDLE is every 30 minutes (NOT hourly). Re-register the
    wake on each ladder transition; verify it exists right after
    claiming and after each re-register. Delete it when the phase ends.
    If this Codex session has no scheduler, tell the human — do not

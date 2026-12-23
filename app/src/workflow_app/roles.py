@@ -48,14 +48,15 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from workflow_app.config import STALE_AFTER
+from workflow_app import __version__
+from workflow_app.config import HOT, STALE_AFTER
 from workflow_app.db import Engine, now_epoch, use_actor
 
-ROLES = ("plane", "worker", "helper", "scoper")
+ROLES = ("plane", "worker", "helper", "scoper", "reviewer")
 
 # The roles an agent may declare for itself. Helper is not among them:
 # only the human grants it, by binding the session pid (bind_helper).
-AGENT_DECLARABLE_ROLES = ("plane", "worker", "scoper")
+AGENT_DECLARABLE_ROLES = ("plane", "worker", "scoper", "reviewer")
 
 HELPER_REFUSAL = (
     "helper is human-declarable only: an agent cannot declare or register "
@@ -1157,6 +1158,98 @@ def register_agent(
                          session_id=session_id)
 
 
+
+def boot_state(engine: Engine, row: dict[str, Any]) -> dict[str, Any]:
+    """The declare_role boot state block (2026-12-23, fix-plan C11).
+
+    One authoritative read at boot: app version, migration ceiling,
+    node, project, pending counts for this seat, and the ladder rung
+    to register. Agents must not infer version/migration/pending state
+    from the events feed or template text (the confabulated-version
+    class). Pending counts are scoped like the read tools: plane =
+    declared project (+ global rows), worker/reviewer = declared task
+    (+ global rows), helper/scoper = recipient role only.
+    """
+    role = str(row.get("role") or "plane")
+    task_id = row.get("task_id")
+    project_id = row.get("project_id")
+    if role in TASK_SCOPED_ROLES:
+        scope_sql = "(task_id = %s OR task_id IS NULL)"
+        scope_params: list[Any] = [task_id]
+        decision_sql = "task_id = %s"
+        decision_params: list[Any] = [task_id]
+    elif role == "plane" and project_id:
+        scope_sql = ("(task_id IN (SELECT task_id FROM tasks "
+                     "WHERE project_id = %s) OR task_id IS NULL)")
+        scope_params = [project_id]
+        decision_sql = ("task_id IN (SELECT task_id FROM tasks "
+                        "WHERE project_id = %s)")
+        decision_params = [project_id]
+    else:
+        scope_sql = "1 = 1"
+        scope_params = []
+        decision_sql = "1 = 1"
+        decision_params = []
+
+    def _count(sql: str, params: list[Any]) -> int:
+        found = engine.fetchone(sql, params)
+        return int(found["n"]) if found is not None else 0
+
+    pending_notices = _count(
+        f"SELECT COUNT(*) AS n FROM notices WHERE is_pending "
+        f"AND recipient_role = %s AND {scope_sql}",
+        [role, *scope_params],
+    )
+    pending_inbox = _count(
+        f"SELECT COUNT(*) AS n FROM inbox "
+        f"WHERE status IN ('HELD', 'RELEASED') "
+        f"AND recipient_role = %s AND {scope_sql}",
+        [role, *scope_params],
+    )
+    held_decisions = _count(
+        f"SELECT COUNT(*) AS n FROM decisions WHERE status = 'HELD' "
+        f"AND {decision_sql}",
+        decision_params,
+    )
+    ceiling: str | None = None
+    try:
+        migrations = engine.fetchall(
+            "SELECT migration FROM schema_migrations ORDER BY migration"
+        )
+        if migrations:
+            ceiling = str(migrations[-1]["migration"])
+    except Exception:  # noqa: BLE001 — pre-migration DB: ceiling unknown
+        ceiling = None
+    db_version = None
+    try:
+        meta = engine.fetchone(
+            "SELECT meta_value FROM app_meta WHERE meta_key = 'app_version'"
+        )
+        db_version = meta["meta_value"] if meta is not None else None
+    except Exception:  # noqa: BLE001 — app_meta may not exist yet
+        db_version = None
+    hot_minutes = _ladder_value(engine, "hot", HOT)
+    return {
+        "version": __version__,
+        "db_version": db_version,
+        "migration_ceiling": ceiling,
+        "node_id": row.get("node_id"),
+        "project_id": project_id,
+        "task_id": task_id,
+        "role": role,
+        "pending": {
+            "notices": pending_notices,
+            "inbox": pending_inbox,
+            "held_decisions": held_decisions,
+        },
+        # Boot is a state change: ascent is mechanical, register HOT.
+        "ladder": {
+            "rung": "HOT",
+            "minutes": hot_minutes,
+            "cron": f"*/{hot_minutes} * * * *",
+        },
+    }
+
 def require_role(engine: Engine, agent_id: str | None, *roles: str) -> str:
     """Return the caller's role, or raise if it is not one of the required roles.
 
@@ -1194,3 +1287,36 @@ def caller_project_id(engine: Engine, agent_id: str | None) -> str | None:
         return None
     project_id = row.get("project_id")
     return str(project_id) if project_id else None
+
+
+# Roles whose reads are task-scoped (own declared task + NULL-task
+# global rows only). Plane keeps project scope; helper is exempt.
+TASK_SCOPED_ROLES = ("worker", "reviewer")
+
+
+def caller_scope(engine: Engine, agent_id: str | None) -> dict[str, Any]:
+    """The caller's read scope: {role, task_id, project_id}.
+
+    Unregistered / no agent_id counts as plane with no declared project
+    (bootstrap, unchanged). Helper: role helper, project None (exempt —
+    reads are not narrowed). Worker/reviewer: task_id is the declared
+    task (None when undeclared — then only NULL-task global rows are
+    visible to task-scoped reads, never another task's).
+    """
+    if agent_id is None:
+        return {"role": "plane", "task_id": None, "project_id": None}
+    row = engine.fetchone(
+        "SELECT role, task_id, project_id FROM agents WHERE agent_id = %s",
+        (agent_id,),
+    )
+    if row is None:
+        return {"role": "plane", "task_id": None, "project_id": None}
+    role = str(row.get("role") or "plane")
+    return {
+        "role": role,
+        "task_id": str(row["task_id"]) if row.get("task_id") else None,
+        "project_id": (
+            None if role == "helper"
+            else (str(row["project_id"]) if row.get("project_id") else None)
+        ),
+    }
