@@ -1,0 +1,858 @@
+"""MCP server — the app as an MCP server (design §2.1).
+
+The app serves its tools and its role instructions over MCP (harness-neutral:
+Claude Code and Codex both speak it). Two transports, one server:
+- stdio: `workflow-app mcp` — the harness spawns it per agent session.
+- streamable-http: the daemon serves it on 127.0.0.1 (config.mcp_port) —
+  the always-on app the agents connect to.
+
+State lives in the DB, so the server itself is stateless: every tool call
+opens a fresh engine connection, runs, and closes it. The tool logic lives in
+workflow_app.tools / workflow_app.roles / workflow_app.assembly (plain
+functions over the Engine port, testable without MCP); this module only wires
+them to MCP tools and resources.
+
+Resources (design §2.4, decision #13):
+- workflow://instructions/{role} — the static role template (agent_roles).
+- workflow://assembled/{role} — the assembled instruction without a task
+  (the plane case: template + transition table + config).
+- workflow://assembled/{role}/{task_id} — the assembled instruction for a
+  task (template + the task's form at its recorded version + transition
+  table + config + task state).
+
+Relay vocabulary (Layer 5 Q2, decided at build time): the relay vocabulary
+survives as the notice_type / message_type vocabulary — the change feed is
+the transport, the relay types are the message kinds (Q&A answer, review
+verdict, gate decision, ...). The change feed itself (push) is not built in
+Phase 2; the read side (get_notices / get_inbox) is.
+"""
+
+from __future__ import annotations
+
+import functools
+import json
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Callable, Iterator, TypeVar
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ResourceError, ToolError
+
+from workflow_app import __version__
+from workflow_app.assembly import compose_assembled_instruction
+from workflow_app.config import Config, load_config as load_env_config
+from workflow_app.db import Engine, connect
+from workflow_app.plane import (
+    closecheck as _closecheck,
+)
+from workflow_app.plane import (
+    create_task as _create_task,
+)
+from workflow_app.plane import (
+    load_config_tool as _load_config_tool,
+)
+from workflow_app.plane import (
+    prepare_delivery as _prepare_delivery,
+)
+from workflow_app.plane import (
+    ratify as _ratify,
+)
+from workflow_app.plane import (
+    request_review as _request_review,
+)
+from workflow_app.plane import (
+    spawn as _spawn,
+)
+from workflow_app.plane import (
+    transition as _transition,
+)
+from workflow_app.plane import (
+    update_task as _update_task,
+)
+from workflow_app.worker import (
+    ack_decision as _ack_decision,
+)
+from workflow_app.worker import (
+    ack_notice as _ack_notice,
+)
+from workflow_app.worker import (
+    ask_qa as _ask_qa,
+)
+from workflow_app.worker import (
+    claim as _claim,
+)
+from workflow_app.worker import (
+    heartbeat as _heartbeat,
+)
+from workflow_app.worker import (
+    liveness as _liveness,
+)
+from workflow_app.worker import (
+    log_work as _log_work,
+)
+from workflow_app.worker import (
+    record_review as _record_review,
+)
+from workflow_app.worker import (
+    send_inbox as _send_inbox,
+)
+from workflow_app.worker import (
+    submit_artifact as _submit_artifact,
+)
+from workflow_app.roles import declare_role as _declare_role
+from workflow_app.roles import register_agent as _register_agent
+from workflow_app.health import (
+    health_check as _health_check,
+)
+from workflow_app.health import (
+    metrics as _metrics,
+)
+from workflow_app.health import (
+    status as _status,
+)
+from workflow_app.decisiveness import resolve_slot as _resolve_slot
+from workflow_app.pause import agent_node_id as _agent_node_id
+from workflow_app.pause import pause_status as _pause_status
+from workflow_app.pause import set_node_paused as _set_node_paused
+from workflow_app.human import (
+    fill_decision as _fill_decision,
+)
+from workflow_app.human import (
+    release_decision as _release_decision,
+)
+from workflow_app.tools import (
+    get_form as _get_form,
+)
+from workflow_app.tools import (
+    get_inbox as _get_inbox,
+)
+from workflow_app.tools import (
+    get_notices as _get_notices,
+)
+from workflow_app.tools import (
+    get_task as _get_task,
+)
+from workflow_app.tools import (
+    list_forms as _list_forms,
+)
+from workflow_app.tools import (
+    list_tasks as _list_tasks,
+)
+
+
+def _text(value: str | list[str] | dict[str, Any] | None) -> str | None:
+    """Normalise a free-text param the MCP SDK may have pre-parsed.
+
+    The server's pre_parse_json coerces a JSON-looking string into a
+    list/dict for any field whose annotation is not exactly `str`, so a
+    JSON-looking value arrives as a list/dict — normalise it back to the
+    JSON string the tool takes (the submit_artifact content_ref fix,
+    Phase 4). Applies to every Optional[str] free-text param (transition
+    evidence, claim reason, update_task goal, request_review reviewer,
+    fill_decision decided_by / expires_at).
+    """
+    if value is None or isinstance(value, str):
+        return value
+    return json.dumps(value)
+
+
+# One compact example call per tool. Appended to every tool description
+# (prevents the wrong call) and to every tool error that does not already
+# carry one (fixes it in one retry) — agents must not need to
+# reverse-engineer the contract from app source after a refusal.
+TOOL_EXAMPLES = {
+    "list_tasks": "list_tasks(agent_id='<your agent_id>', status='IN_PROGRESS', limit=20)",
+    "health_check": "health_check()",
+    "status": "status(agent_id='<your agent_id>')",
+    "metrics": "metrics(agent_id='<your agent_id>')",
+    "get_task": "get_task(task_id='2026-12-21-example-task', agent_id='<your agent_id>')",
+    "get_notices": "get_notices(recipient_role='plane', agent_id='<your agent_id>', limit=20)",
+    "get_inbox": "get_inbox(recipient_role='worker', agent_id='<your agent_id>', since='<boot ISO time>')",
+    "list_forms": "list_forms()",
+    "get_form": "get_form(form_id='feature')",
+    "declare_role": "declare_role(role='worker', task_id='<task>', pid=<pid>, harness='claude', cwd='<repo path>')",
+    "register_agent": "register_agent(pid=<pid>, harness='claude', role='worker', task_id='<task>')",
+    "create_task": "create_task(form_id='feature', goal='<full charter text>', project_id='<project>')",
+    "update_task": "update_task(task_id='<task>', goal='<revised charter text>')",
+    "load_config": "load_config(project_id='<project>')  # read; add config_key+config_value to set",
+    "spawn": "spawn(role='worker', task_id='<task>', phase='impl')",
+    "ratify": "ratify(claim_id=<id from claim>)",
+    "closecheck": "closecheck(task_id='<task>', evidence={'output_tail': '<verbatim tail>'})",
+    "transition": "transition(task_id='<task>', phase='review')  # cancel: transition(task_id='<task>', to_status='CANCEL', evidence='<human order>')",
+    "request_review": "request_review(task_id='<task>', phase='review')",
+    "prepare_delivery": "prepare_delivery(task_id='<task>')  # task must be DONE",
+    "fill_decision": "fill_decision(task_id='<task>', gate='charter', verdict='APPROVE', release=True)",
+    "release_decision": "release_decision(decision_id=<id from fill_decision>)",
+    "claim": "claim(task_id='<task>', phase='<current phase>', reason='<evidence>', agent_id='<your agent_id>')",
+    "submit_artifact": "submit_artifact(task_id='<task>', name='plan.md', content_ref='.history/<task>/plan.md', agent_id='<your agent_id>')",
+    "log_work": "log_work(task_id='<task>', entry='<what changed>', agent_id='<your agent_id>')",
+    "send_inbox": "send_inbox(task_id='<task>', recipient_role='plane', message_type='status', body={'text': '...'}, agent_id='<your agent_id>')",
+    "ask_qa": "ask_qa(task_id='<task>', question='<question>', agent_id='<your agent_id>', slot_ref='Q1')",
+    "resolve_slot": "resolve_slot(task_id='<task>', slot_type='Q', slot_ref='Q1', outcome='failed', summary='<what you tried>', agent_id='<your agent_id>')",
+    "record_review": "record_review(review_id=<id>, verdict='PASS', findings=[], agent_id='<your agent_id>')",
+    "heartbeat": "heartbeat(agent_id='<your agent_id>')",
+    "node_pause": "node_pause()  # read status; node_pause(paused=True) winds the node down",
+    "liveness": "liveness(task_id='<task>')",
+    "ack_decision": "ack_decision(inbox_id=<id>, agent_id='<your agent_id>')",
+    "ack_notice": "ack_notice(notice_id=<id>, agent_id='<your agent_id>')  # bulk: ack_notice(notice_type='diff', agent_id=...)",
+}
+
+
+F = TypeVar("F", bound=Callable[..., Any])
+
+
+def _surface_errors(
+    fn: F, error_type: type[Exception] = ToolError
+) -> F:
+    """Convert a tool/resource failure into an error carrying the message.
+
+    The MCP SDK surfaces only ToolError text (tools) / ResourceError
+    text (resources) to the caller; any other exception arrives as a
+    bare "Error executing tool X" with the reason swallowed (first-day
+    finding, 2026-12-17: RoleError / ValueError text existed
+    server-side and agents burned forensic calls re-deriving it).
+    Every tool and resource is wrapped so the refusal reason the app
+    computed is the reason the caller reads.
+    """
+
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except (ToolError, ResourceError):
+            raise
+        except Exception as exc:  # noqa: BLE001 — message must reach caller
+            message = str(exc).strip()
+            if not message:
+                message = type(exc).__name__
+            example = TOOL_EXAMPLES.get(fn.__name__)
+            if example and "example:" not in message.lower():
+                message = f"{message} | correct use — example: {example}"
+            raise error_type(message) from exc
+
+    return wrapper  # type: ignore[return-value]
+
+
+@contextmanager
+def _engine(config: Config) -> Iterator[Engine]:
+    # The MCP version gate (design §2.5, item 6): when closed, the server
+    # refuses to serve — every tool and resource call fails, which is also
+    # a failed health check (a failed MCP call counts as one). The board
+    # is unaffected (it does not go through this gate).
+    _require_version_gate()
+    engine = connect(config.db_dsn)
+    try:
+        yield engine
+    finally:
+        engine.close()
+
+
+# -- MCP version gate (design §2.5, item 6) --------------------------------
+#
+# No auto-update, no boot refusal, no notification: the MCP server refuses
+# to serve when its version is lower than the version recorded in the DB
+# (app_meta.app_version, recorded by `update`). The check runs at MCP
+# startup and on every app heartbeat cycle. The gate defaults to OPEN
+# (serving) until a check closes it, so a server that never checks still
+# serves — the same as today's behavior. The board still works, so the
+# operator sees the mismatch there (General info tab).
+
+_VERSION_GATE_LOCK = threading.Lock()
+_VERSION_GATE_OPEN = True
+_VERSION_GATE_REASON: str | None = None
+
+
+def _parse_version(value: str) -> tuple[int, ...]:
+    parts: list[int] = []
+    for piece in str(value).strip().split("."):
+        try:
+            parts.append(int(piece))
+        except ValueError:
+            parts.append(0)
+    return tuple(parts) if parts else (0,)
+
+
+def check_mcp_version(engine: Engine) -> dict[str, Any]:
+    """Compare this server's version with app_meta.app_version.
+
+    Closes the gate when the server is behind the DB; opens it otherwise
+    (equal or ahead serves). A missing app_version row or an unreadable
+    DB leaves the gate as it is — the check never kills the server.
+    Returns the check result.
+    """
+    global _VERSION_GATE_OPEN, _VERSION_GATE_REASON
+    try:
+        row = engine.fetchone(
+            "SELECT meta_value FROM app_meta WHERE meta_key = 'app_version'"
+        )
+    except Exception:  # noqa: BLE001 — the DB is unreachable; leave the gate
+        return {"checked": False, "server_version": __version__,
+                "db_version": None, "gate_open": _VERSION_GATE_OPEN}
+    db_version = row["meta_value"] if row is not None else None
+    if db_version is None:
+        return {"checked": False, "server_version": __version__,
+                "db_version": None, "gate_open": _VERSION_GATE_OPEN}
+    behind = _parse_version(__version__) < _parse_version(db_version)
+    with _VERSION_GATE_LOCK:
+        if behind:
+            _VERSION_GATE_OPEN = False
+            _VERSION_GATE_REASON = (
+                f"this MCP server is version {__version__}, behind the "
+                f"version recorded in the DB ({db_version}) — update the app"
+            )
+        else:
+            _VERSION_GATE_OPEN = True
+            _VERSION_GATE_REASON = None
+    return {"checked": True, "server_version": __version__,
+            "db_version": db_version, "gate_open": not behind}
+
+
+def _require_version_gate() -> None:
+    """Raise when the version gate is closed (the server refuses to serve)."""
+    with _VERSION_GATE_LOCK:
+        open_ = _VERSION_GATE_OPEN
+        reason = _VERSION_GATE_REASON
+    if not open_:
+        raise RuntimeError(
+            "MCP server refuses to serve: " + (reason or "version behind the DB")
+        )
+
+
+def version_gate_state() -> dict[str, Any]:
+    """The gate's current state (for tests and the board's General info tab)."""
+    with _VERSION_GATE_LOCK:
+        return {"gate_open": _VERSION_GATE_OPEN, "reason": _VERSION_GATE_REASON,
+                "server_version": __version__}
+
+
+def _local_node_id(engine: Engine, run_dir: str) -> str | None:
+    """The node this MCP server runs on (install's node_id file), so an
+    agent that cannot know its node_id still registers on the right node
+    for queue wake and plane uniqueness. Only when that node exists in
+    the connected DB (a scratch DB has no such node — stay unscoped)."""
+    try:
+        value = (Path(run_dir) / "node_id").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not value:
+        return None
+    row = engine.fetchone("SELECT 1 AS ok FROM nodes WHERE node_id = %s", (value,))
+    return value if row is not None else None
+
+
+def build_server(config: Config | None = None) -> MCPServer:
+    """Build the MCP server (tools + resources) for the given config."""
+    cfg = config or load_env_config()
+
+    server = MCPServer(
+        name="workflow-app",
+        version=__version__,
+        instructions=(
+            "The v7 workflow application. The plane orchestrates; the app "
+            "provides the tools. Connect, load your role instructions from "
+            "workflow://instructions/<role>, call declare_role, then work "
+            "through the tools."
+        ),
+    )
+
+    def tool() -> Callable[[F], F]:
+        """@server.tool() with error surfacing (see _surface_errors)."""
+
+        def register(fn: F) -> F:
+            example = TOOL_EXAMPLES.get(fn.__name__)
+            if example and "Example:" not in (fn.__doc__ or ""):
+                fn.__doc__ = f"{(fn.__doc__ or '').strip()} Example: {example}."
+            return server.tool()(_surface_errors(fn))
+
+        return register
+
+    def resource(uri: str) -> Callable[[F], F]:
+        """@server.resource(uri) with error surfacing."""
+
+        def register(fn: F) -> F:
+            return server.resource(uri)(_surface_errors(fn, ResourceError))
+
+        return register
+
+    # -- Resources ---------------------------------------------------------
+    @resource("workflow://instructions/{role}")
+    def role_instructions(role: str) -> str:
+        """The static role instruction template for a role."""
+        with _engine(cfg) as engine:
+            row = engine.fetchone(
+                "SELECT template FROM agent_roles WHERE name = %s", (role,)
+            )
+        if row is None:
+            raise ValueError(f"no such role: {role!r}")
+        return row["template"]
+
+    @resource("workflow://assembled/{role}")
+    def assembled_no_task(role: str) -> str:
+        """The assembled instruction for a role (no task — the plane case)."""
+        with _engine(cfg) as engine:
+            return compose_assembled_instruction(engine, role)
+
+    @resource("workflow://assembled/{role}/{task_id}")
+    def assembled_for_task(role: str, task_id: str) -> str:
+        """The assembled instruction for a role on a task."""
+        with _engine(cfg) as engine:
+            return compose_assembled_instruction(engine, role, task_id)
+
+    # -- Read tools ---------------------------------------------------------
+    @tool()
+    def list_tasks(
+        status: str | None = None,
+        form_id: str | None = None,
+        project_id: str | None = None,
+        after_id: str | None = None,
+        since: str | None = None,
+        limit: int | None = None,
+        agent_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """List tasks, filtered by status / form / project, cursor-paginated. Pass your agent_id: reads are scoped to your declared project, and an explicit other project_id is refused as a cross-project read."""
+        with _engine(cfg) as engine:
+            return _list_tasks(engine, status, form_id, project_id, after_id, since, limit, agent_id)
+
+    @tool()
+    def health_check() -> dict[str, Any]:
+        """Server health: app + DB alive, last sync, queue depth. Any
+        agent/node may call it — no role requirement (it is the allowance
+        the plane-side watcher uses when the app may be down)."""
+        with _engine(cfg) as engine:
+            return _health_check(engine)
+
+    @tool()
+    def status(
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Live counts: tasks by status, agents by role, pending notices,
+        HELD decisions, HELD inbox entries. The operator's view (plane-only), scoped to your declared project."""
+        with _engine(cfg) as engine:
+            return _status(engine, agent_id)
+
+    @tool()
+    def metrics(
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Token / phase / gate metrics computed from the DB (claims, reviews,
+        decisions, tasks, the audit trail). The operator's view (plane-only), scoped to your declared project."""
+        with _engine(cfg) as engine:
+            return _metrics(engine, agent_id)
+
+    @tool()
+    def get_task(task_id: str, agent_id: str | None = None) -> dict[str, Any]:
+        """One task's full story: task, form and version, phase, claim, gate verdicts. Pass your agent_id: another project's task is refused as a cross-project read."""
+        with _engine(cfg) as engine:
+            return _get_task(engine, task_id, agent_id)
+
+    @tool()
+    def get_notices(
+        recipient_role: str | None = None,
+        after_id: int | None = None,
+        since: str | None = None,
+        limit: int | None = None,
+        notice_id: int | None = None,
+        agent_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Pending-only notices, cursor-paginated. Reading does not consume them — ack what you acted on with ack_notice so it leaves the pending set (pending notices pass the wake-gate). List bodies are previews (body_preview/body_truncated/body_bytes); pass notice_id for one row's full body. Pass your agent_id: notices are scoped to your declared project (project-less rows stay visible)."""
+        with _engine(cfg) as engine:
+            return _get_notices(engine, recipient_role, after_id, since, limit, notice_id, agent_id)
+
+    @tool()
+    def get_inbox(
+        recipient_role: str | None = None,
+        after_id: int | None = None,
+        since: str | None = None,
+        limit: int | None = None,
+        status: str | None = None,
+        inbox_id: int | None = None,
+        agent_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Inbox rows, cursor-paginated, PENDING by default (HELD + RELEASED, not yet acked). CONSUMED history is opt-in: status="CONSUMED" or status="ALL" — never walk it on catch-up; scope catch-up with since=<boot time> and recipient_role=<your role>. List bodies are previews (body_preview/body_truncated/body_bytes); pass inbox_id for one row's full body. Ack what you acted on with ack_decision so it leaves the pending set. Pass your agent_id: inbox rows are scoped to your declared project (project-less rows stay visible)."""
+        with _engine(cfg) as engine:
+            return _get_inbox(engine, recipient_role, after_id, since, limit, status, inbox_id, agent_id)
+
+    @tool()
+    def list_forms() -> list[dict[str, Any]]:
+        """One summary row per (form_id, form_version): id, versions, phase/gate names."""
+        with _engine(cfg) as engine:
+            return _list_forms(engine)
+
+    @tool()
+    def get_form(form_id: str, form_version: int | None = None) -> dict[str, Any]:
+        """The full form row. form_version None = the registry's latest version."""
+        with _engine(cfg) as engine:
+            return _get_form(engine, form_id, form_version)
+
+    # -- Role identity ------------------------------------------------------
+    @tool()
+    def declare_role(
+        role: str,
+        task_id: str | None = None,
+        pid: int | None = None,
+        harness: str | None = None,
+        node_id: str | None = None,
+        cmdline: str | None = None,
+        project_id: str | None = None,
+        cwd: str | None = None,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Declare this session's role. Re-declaring a DIFFERENT role is blocked. A plane declares with project_id to claim the project it manages (or cwd, resolved to the project via the registered repo locations); a worker declares with task_id — the task it will claim. Codex sessions pass session_id (thread UUID) so the daemon can queue wake messages into the session. Helper cannot be declared: it is human-declarable only (the human binds the session pid from the board or CLI)."""
+        with _engine(cfg) as engine:
+            if node_id is None:
+                node_id = _local_node_id(engine, cfg.run_dir)
+            row = _declare_role(engine, role, task_id, pid, harness, node_id, cmdline, project_id, cwd, session_id)
+        return _serialise_agent(row)
+
+    @tool()
+    def register_agent(
+        agent_id: str | None = None,
+        pid: int | None = None,
+        harness: str | None = None,
+        role: str | None = None,
+        task_id: str | None = None,
+        node_id: str | None = None,
+        cmdline: str | None = None,
+        project_id: str | None = None,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Register a running agent (spawn, rejoin, or after app restart). Idempotent. Codex sessions pass session_id (thread UUID) for daemon queue wake."""
+        with _engine(cfg) as engine:
+            if node_id is None:
+                node_id = _local_node_id(engine, cfg.run_dir)
+            row = _register_agent(engine, agent_id, pid, harness, role, task_id, node_id, cmdline, project_id, session_id)
+        return _serialise_agent(row)
+
+    # -- Plane tools (Phase 3) ----------------------------------------------
+    @tool()
+    def create_task(
+        form_id: str,
+        goal: str | list[str] | dict[str, Any],
+        project_id: str,
+        task_id: str | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a task under a form (plane-only). Status PLANNED, phase = the form's first phase.
+
+        The charter rides in goal: pass the full charter text (goal,
+        scope plus exclusions, falsifiable criteria, gates, definition
+        of done) as goal — a plain string, or a list of charter lines
+        (stored as JSON text). submit_artifact is worker-only; the
+        chartering worker authors brief-impl.md from this goal.
+        """
+        with _engine(cfg) as engine:
+            return _create_task(engine, form_id, _text(goal) or "", project_id, task_id, agent_id)
+
+    @tool()
+    def update_task(
+        task_id: str,
+        goal: str | list[str] | dict[str, Any] | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Plane-only update of a task row (goal only; status/phase go through transition).
+
+        The charter rides in goal: replace the full charter text here
+        (plain string, or a list of charter lines stored as JSON
+        text). submit_artifact is worker-only; the chartering worker
+        authors brief-impl.md from this goal — the plane never submits
+        artifacts or writes .history/.
+        """
+        with _engine(cfg) as engine:
+            return _update_task(engine, task_id, _text(goal), agent_id)
+
+    @tool()
+    def load_config(
+        project_id: str | None = None,
+        config_key: str | None = None,
+        config_value: Any = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Load / apply configuration without restarting the app (plane-only)."""
+        with _engine(cfg) as engine:
+            return _load_config_tool(engine, project_id, config_key, config_value, agent_id)
+
+    @tool()
+    def spawn(
+        role: str,
+        task_id: str,
+        phase: str,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Spawn a worker for a task phase (plane-only). Rules half; the harness adapter (Phase 7) spawns the process."""
+        with _engine(cfg) as engine:
+            return _spawn(engine, role, task_id, phase, agent_id)
+
+    @tool()
+    def ratify(
+        claim_id: int,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Mechanical ratification of a claim (plane-only). Fail-closed; the previous phase's stored close-evidence is re-verified mechanically."""
+        with _engine(cfg) as engine:
+            return _ratify(engine, claim_id, agent_id)
+
+    @tool()
+    def closecheck(
+        task_id: str,
+        evidence: dict[str, Any] | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Verify submitted close evidence mechanically (plane-only). The agent runs the gate command and submits the verbatim output, diff and excerpts; the app never runs project code."""
+        with _engine(cfg) as engine:
+            return _closecheck(engine, task_id, evidence, agent_id)
+
+    @tool()
+    def transition(
+        task_id: str,
+        phase: str | None = None,
+        evidence: str | list[str] | dict[str, Any] | None = None,
+        to_status: str | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Move a task to its next phase (plane-only). The status is set to the target phase's declared status (decision #14); to_status alone cancels the task."""
+        with _engine(cfg) as engine:
+            return _transition(engine, task_id, phase, _text(evidence), to_status, agent_id)
+
+    @tool()
+    def request_review(
+        task_id: str,
+        phase: str,
+        reviewer: str | list[str] | dict[str, Any] | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Reserve a review slot and notify the reviewer (plane-only)."""
+        with _engine(cfg) as engine:
+            return _request_review(engine, task_id, phase, _text(reviewer), agent_id)
+
+    @tool()
+    def prepare_delivery(
+        task_id: str,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Compute the cherry-pick list and run the §3.3 pre-flight (plane-only)."""
+        with _engine(cfg) as engine:
+            return _prepare_delivery(engine, task_id, agent_id)
+
+    # -- Human / UI tools (Phase 5) -----------------------------------------
+    @tool()
+    def fill_decision(
+        task_id: str,
+        gate: str,
+        verdict: str,
+        decided_by: str | list[str] | dict[str, Any] | None = None,
+        expires_at: str | list[str] | dict[str, Any] | None = None,
+        release: bool = False,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Fill a human gate decision (plane-only on the MCP side; the board calls it as an unregistered caller). The decision starts HELD; with release=True it is filled AND released in one step (the board's Submit)."""
+        with _engine(cfg) as engine:
+            return _fill_decision(engine, task_id, gate, verdict,
+                                  decided_by=_text(decided_by),
+                                  expires_at=_text(expires_at),
+                                  release=release, agent_id=agent_id)
+
+    @tool()
+    def release_decision(
+        decision_id: int,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Release a HELD decision (plane-only on the MCP side). Expiry + re-check before execution; the decision and its linked inbox entry both become RELEASED."""
+        with _engine(cfg) as engine:
+            return _release_decision(engine, decision_id, agent_id)
+
+    # -- Worker tools (Phase 4) ---------------------------------------------
+    @tool()
+    def claim(
+        task_id: str,
+        phase: str,
+        resource_tokens: list[str] | None = None,
+        reason: str | list[str] | dict[str, Any] | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Claim one phase of one task (worker-only). The DECLARE: granted atomically (DECLARED) or DENIED with a reason. Contract: agent_id (from declare_role) is mandatory — omitting it derives the caller as plane and the claim is refused; phase must equal the task's current phase pointer (the plane transitions the task to the phase first); reason is required (the evidence); resource_tokens are your write-domain path tokens (e.g. ["src/feature/"]) — pass at least one, or omit them and the app defaults to a task token (guard rule 3, your worktree, is then the domain)."""
+        with _engine(cfg) as engine:
+            return _claim(engine, task_id, phase, resource_tokens, _text(reason), agent_id)
+
+    @tool()
+    def submit_artifact(
+        task_id: str,
+        name: str,
+        phase: str | None = None,
+        content_ref: str | list[str] | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Submit a document artifact for a phase (worker-only). The worker must hold a claim for the task + phase. Commit-list artifacts (impl-commits, fix-commits, TEST_-commits) take the SHAs as a list or as a JSON array string. An artifact over the configured size budget (artifact_budget_chars) still records; the result carries a warning naming size vs budget — trim and resubmit, or keep only when evidence load requires it."""
+        # The MCP SDK pre-parses a JSON-looking string into a list for any
+        # field whose annotation is not exactly `str` (pre_parse_json), so
+        # a commit list sent as '["abc123"]' arrives as ['abc123'] — accept
+        # the list and normalise it back to the JSON array string the
+        # worker tool takes.
+        if isinstance(content_ref, list):
+            content_ref = json.dumps(content_ref)
+        with _engine(cfg) as engine:
+            return _submit_artifact(engine, task_id, name, phase, content_ref, agent_id)
+
+    @tool()
+    def log_work(
+        task_id: str,
+        entry: str,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Append a worklog entry (worker-only). The entry is the second liveness signal."""
+        with _engine(cfg) as engine:
+            return _log_work(engine, task_id, entry, agent_id)
+
+    @tool()
+    def send_inbox(
+        task_id: str,
+        recipient_role: str,
+        message_type: str,
+        body: dict[str, Any] | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Send an inbox message (worker-only). The entry starts HELD."""
+        with _engine(cfg) as engine:
+            return _send_inbox(engine, task_id, recipient_role, message_type, body, agent_id)
+
+    @tool()
+    def ask_qa(
+        task_id: str,
+        question: str,
+        agent_id: str | None = None,
+        slot_ref: str | None = None,
+        human_trigger: str | None = None,
+    ) -> dict[str, Any]:
+        """Ask a question (worker-only). The entry starts OPEN, answer NULL. Decisiveness (form v1): surfacing a Qn is refused unless worker + plane failed attempts are on record for slot_ref (resolve_slot) or human_trigger='human-only-info'."""
+        with _engine(cfg) as engine:
+            return _ask_qa(engine, task_id, question, agent_id,
+                           slot_ref=slot_ref, human_trigger=human_trigger)
+
+    @tool()
+    def resolve_slot(
+        task_id: str,
+        slot_type: str,
+        slot_ref: str,
+        outcome: str,
+        summary: str,
+        resolution: str | None = None,
+        evidence: str | None = None,
+        confidence: str | None = None,
+        human_trigger: str | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Decisiveness slot record (worker + plane). outcome='failed' records your attempt; 'resolved' self-resolves with evidence + confidence (low/medium/high) into the ledger; 'escalate' surfaces to the human, refused unless worker + plane failed attempts are on record or a declared human trigger applies. Human fill is never refused."""
+        with _engine(cfg) as engine:
+            return _resolve_slot(engine, task_id, slot_type, slot_ref,
+                                 outcome, summary, resolution, evidence,
+                                 confidence, human_trigger, agent_id)
+
+    @tool()
+    def record_review(
+        review_id: int,
+        verdict: str,
+        findings: list[dict[str, Any]] | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Record a review verdict (worker-only — the reviewer). The verdict is the gate verdict for the review phase."""
+        with _engine(cfg) as engine:
+            return _record_review(engine, review_id, verdict, findings, agent_id)
+
+    @tool()
+    def heartbeat(
+        agent_id: str | None = None,
+        held: bool | None = None,
+    ) -> dict[str, Any]:
+        """Record a heartbeat (any registered agent). The response carries node_paused: when your node is paused, finish the current step, write handoff state, report held=true, and drop to the IDLE ladder cap."""
+        with _engine(cfg) as engine:
+            return _heartbeat(engine, agent_id, held=held)
+
+    @tool()
+    def node_pause(
+        paused: bool | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Node pause (plane-only): paused=true winds every agent on your node down cleanly (prepare for update / machine shutdown — claim/transition/spawn are refused while paused, finishing-step writes stay open); paused=false resumes; omit paused to read the per-agent working/held/stale status. The flag is in the DB and survives a daemon restart."""
+        with _engine(cfg) as engine:
+            from workflow_app.roles import require_role
+
+            require_role(engine, agent_id, "plane")
+            node_id = _agent_node_id(engine, agent_id)
+            if not node_id:
+                raise ValueError(
+                    "node_pause needs a declared plane with a node — "
+                    "declare_role first (or use the board / "
+                    "`workflow-app pause` CLI)")
+            if paused is None:
+                return _pause_status(engine, node_id)
+            return _set_node_paused(engine, node_id, paused,
+                                    agent_id or "plane")
+
+    @tool()
+    def liveness(
+        agent_id: str | None = None,
+        task_id: str | None = None,
+        caller_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Check an agent's liveness (plane + worker). Two signals: heartbeat age and worklog time."""
+        with _engine(cfg) as engine:
+            return _liveness(engine, agent_id, task_id, caller_id)
+
+    @tool()
+    def ack_decision(
+        inbox_id: int,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Acknowledge an inbox entry addressed to your role — it becomes CONSUMED and leaves the pending set. Pass your declared agent_id (omitting it derives you as the plane). Plain messages ack directly from HELD; gate-decision entries only after RELEASED (human release first), and acking one also consumes the decision. Acking another role's entry is refused. Ack what you acted on."""
+        with _engine(cfg) as engine:
+            return _ack_decision(engine, inbox_id, agent_id)
+
+    @tool()
+    def ack_notice(
+        notice_id: int | None = None,
+        notice_type: str | None = None,
+        before: str | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Acknowledge notice(s) addressed to your role — they leave the pending set, so wakes with nothing pending are blocked by the wake-gate again. Single: notice_id. Bulk: notice_type and/or before (ISO timestamp), e.g. ack_notice(notice_type='diff') clears a migration-era backlog in one call; bulk needs at least one filter. Pass your declared agent_id (omitting it derives you as the plane). Spawn notices are refused/excluded: work orders the adapter consumes. Ack what you acted on, same discipline as ack_decision."""
+        with _engine(cfg) as engine:
+            return _ack_notice(engine, notice_id, notice_type, before, agent_id)
+
+    return server
+
+
+def _serialise_agent(row: dict[str, Any]) -> dict[str, Any]:
+    from workflow_app.tools import _serialise
+
+    return _serialise(row)
+
+
+def serve_stdio(config: Config | None = None) -> None:
+    """Run the MCP server over stdio (the harness spawns it per session)."""
+    cfg = config or load_env_config()
+    _check_version_at_startup(cfg)
+    build_server(cfg).run(transport="stdio")
+
+
+def serve_http(config: Config | None = None) -> None:
+    """Run the MCP server over streamable HTTP on 127.0.0.1 (the daemon's shape)."""
+    cfg = config or load_env_config()
+    _check_version_at_startup(cfg)
+    build_server(cfg).run(transport="streamable-http", host=cfg.board_host, port=cfg.mcp_port)
+
+
+def _check_version_at_startup(config: Config) -> None:
+    """The MCP version check at startup (design §2.5, item 6).
+
+    Best-effort: a DB that is unreachable at startup leaves the gate
+    open — there is no boot refusal, and the heartbeat loop re-checks
+    every cycle once the DB is reachable.
+    """
+    try:
+        engine = connect(config.db_dsn)
+        try:
+            check_mcp_version(engine)
+        finally:
+            engine.close()
+    except Exception:  # noqa: BLE001 — no boot refusal on a DB outage
+        pass

@@ -1,0 +1,1308 @@
+"""Plane tools — the plane decides, the tool executes (design §4).
+
+Phase 3 ships: create_task, update_task, load_config, spawn (rules half),
+ratify (mechanical half), request_review, prepare_delivery. Decision #14
+(status derived from phase) finishes transition; decision #15 (the app
+never executes project commands) finishes closecheck and ratify's
+gate-command / diff checks.
+
+Decision #14 — status derived from phase (user, 2026-12-09): the status
+is derived from the phase by a per-form mapping, declared in the form row
+(each phase entry carries a "status"). transition validates the phase move
+against the form's phases[] order, sets the phase, and sets the status to
+that phase's declared status. The transition table stays the validation
+layer: the status sequence implied by the phase moves must be a legal path
+through the table. The table's gate names are aligned to the form
+registry's ("charter" -> "charter-gate", "impl-close" -> "section-3-1").
+When the phase moves, the previous phase's holding claims are RELEASED —
+the worker's tokens are released and the task is ready for its next phase
+(use case 2's "release a claim"; there is no separate release tool in the
+decided tool list, so the release rides on the phase move).
+
+Decision #15 — the app never executes project commands (user, 2026-12-09):
+the agent runs the gate command in the project's worktree and submits the
+verbatim output, the diff, and the excerpts as evidence; the app verifies
+the evidence mechanically (workflow_app.evidence) and never runs project
+code. closecheck verifies the submitted evidence and stores it as a
+"close-evidence" artifact; ratify re-verifies the previous phase's stored
+close-evidence for its gate-command / diff checks. The truth of the
+evidence is attested by the agent and judged by the plane / reviewer.
+
+Role enforcement: every tool here is plane-only (require_role). The caller
+passes its agent_id (from declare_role); an unregistered caller counts as
+the plane (unclaimed = plane), as in roles.require_role.
+
+Claim status vocabulary (design §3.1, token lifecycle):
+DECLARED = the worker's DECLARE was accepted, awaiting the plane's ratify;
+EXECUTING = ratified / granted; DENIED = ratify refused (with reason);
+RELEASED / STALE / CHALLENGED / REVOKED = the post-EXECUTING states.
+claim() (Phase 4) creates the DECLARED row; ratify() moves it to EXECUTING
+or DENIED. The word GRANTED in the design is claim()'s answer to the
+DECLARE (the claim is accepted), not the token grant — the grant is ratify().
+
+Spawn split (Layer 2 Q1: the app owns the shared rules, the adapter owns
+the mechanics): Phase 3 implements the rules half — validation, the
+no-fix-worker rule, the duplicate-spawn block — and records the spawn as a
+notice (notice_type "spawn") for the worker role, which the harness adapter
+(Phase 7) consumes to spawn the process. The session itself is recorded
+when the spawned agent registers (register_agent, Phase 2).
+
+Artifact convention (implementation choice inside the decided contract):
+the artifacts table's content_ref holds a JSON array of commit SHAs for the
+"impl-commits" and "TEST_-commits" artifacts (submitted by the worker via
+submit_artifact, Phase 4). prepare_delivery computes the cherry-pick list
+from those rows — the list comes from DB state, as the design requires.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import date
+from typing import Any
+
+from workflow_app import __version__
+from workflow_app.assembly import _effective_config
+from workflow_app.audit import record_audit
+from workflow_app.db import Engine, now_epoch, parse_json, parse_json_fields, use_actor
+from workflow_app.stale import require_not_parked, touch_task
+from workflow_app.evidence import verify_close_evidence
+from workflow_app.human import defer_covered
+from workflow_app.pause import require_agent_not_paused, require_not_paused
+from workflow_app.roles import ROLES, RoleError, require_role
+
+# Row-kind artifacts (form artifacts[] kind "row") and the table that holds
+# each one. These are the only three row-kind names in the three seed forms.
+ROW_ARTIFACT_TABLES = {
+    "qa.md": "qa",
+    "review.md": "reviews",
+    "manual-testing.md": "decisions",
+}
+
+# Statuses in which a claim counts as holding the task (for the
+# no-fix-worker rule and the duplicate-spawn block).
+HOLDING_CLAIM_STATUSES = ("DECLARED", "EXECUTING")
+
+def _slugify(text: str) -> str:
+    """Lowercase, non-alphanumerics to '-', collapsed, at most 40 chars."""
+    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return slug[:40].rstrip("-") or "task"
+
+
+def _generate_task_id(engine: Engine, goal: str) -> str:
+    """Date-prefixed slug from the goal, with a numeric suffix on conflict."""
+    base = f"{date.today().isoformat()}-{_slugify(goal)}"
+    candidate = base
+    suffix = 2
+    while engine.fetchone("SELECT 1 AS ok FROM tasks WHERE task_id = %s", (candidate,)):
+        candidate = f"{base}-{suffix}"
+        suffix += 1
+        if suffix > 100:
+            raise ValueError(f"cannot generate a free task id for goal {goal!r}")
+    return candidate
+
+
+def _latest_form(engine: Engine, form_id: str) -> dict[str, Any]:
+    """The registry's latest version of a form, or raise."""
+    row = engine.fetchone(
+        """SELECT form_id, form_version, schema_version, phases, gates, artifacts,
+                  charter_requirements, done_criteria, carve_outs
+           FROM forms WHERE form_id = %s ORDER BY form_version DESC LIMIT 1""",
+        (form_id,),
+    )
+    if row is None:
+        raise ValueError(f"no such form: {form_id!r} — form_id is one of list_forms() (feature/bugfix/snippet-review), e.g. create_task(form_id='feature', goal='<charter>', project_id='<project>')")
+    # The form's JSON columns are stored as TEXT (design §3.1): parse them
+    # back into lists / objects at the fetch site.
+    return parse_json_fields(
+        row, "phases", "gates", "artifacts", "charter_requirements",
+        "done_criteria", "carve_outs",
+    )
+
+
+def _phase_entry(form: dict[str, Any], phase: str) -> dict[str, Any] | None:
+    for entry in form.get("phases") or []:
+        if entry.get("phase") == phase:
+            return entry
+    return None
+
+
+def _ladder_value(engine: Engine, key: str, default: int) -> int:
+    """A ladder constant from the global config, falling back to the default."""
+    row = engine.fetchone(
+        "SELECT config_value FROM config WHERE scope = 'global' AND config_key = %s",
+        (f"ladder.{key}",),
+    )
+    if row is None:
+        return default
+    try:
+        return int(row["config_value"])
+    except (TypeError, ValueError):
+        return default
+
+
+def _task_or_raise(engine: Engine, task_id: str) -> dict[str, Any]:
+    task = engine.fetchone(
+        """SELECT task_id, project_id, form_id, form_version, status, phase, goal
+           FROM tasks WHERE task_id = %s""",
+        (task_id,),
+    )
+    if task is None:
+        raise ValueError(f"no such task: {task_id!r}")
+    return task
+
+
+def _check_plane_scope(engine: Engine, agent_id: str | None, task: dict[str, Any]) -> None:
+    """Enforce plane project scoping + the node lock (design §2.5, item 4).
+
+    A declared plane manages only tasks in the project it claimed, and
+    only claimed tasks locked to its own node. An unregistered caller
+    (agent_id None, or no agents row) is NOT scoped — it is the board /
+    human operator, and its actions are explicit human actions, one per
+    Submit. A registered non-plane caller never reaches here (require_role
+    already refused it). A plane that has not claimed a project (project_id
+    NULL) manages nothing until it declares with project_id.
+    """
+    if agent_id is None:
+        return
+    row = engine.fetchone(
+        "SELECT role, project_id, node_id FROM agents WHERE agent_id = %s",
+        (agent_id,),
+    )
+    if row is None or row["role"] != "plane":
+        return
+    claimed = row.get("project_id")
+    if claimed is None:
+        raise RoleError(
+            "this plane has not claimed a project — declare_role with "
+            "project_id first"
+        )
+    if task["project_id"] != claimed:
+        raise RoleError(
+            f"task {task['task_id']!r} belongs to project {task['project_id']!r}, "
+            f"not the plane's claimed project {claimed!r}"
+        )
+    # Node lock: a claimed task is locked to the node it was claimed on
+    # (the holding claim's worker's node). The check applies only when
+    # both nodes are known; an unclaimed task has no lock.
+    plane_node = row.get("node_id")
+    if plane_node is None:
+        return
+    holding = engine.fetchone(
+        """SELECT worker_id FROM claims WHERE task_id = %s AND phase = %s
+           AND status = ANY(%s) ORDER BY claim_id DESC LIMIT 1""",
+        (task["task_id"], task["phase"], list(HOLDING_CLAIM_STATUSES)),
+    )
+    if holding is None:
+        return
+    worker = engine.fetchone(
+        "SELECT node_id FROM agents WHERE agent_id = %s", (holding["worker_id"],)
+    )
+    worker_node = worker.get("node_id") if worker is not None else None
+    if worker_node is not None and worker_node != plane_node:
+        raise RoleError(
+            f"task {task['task_id']!r} is claimed on node {worker_node!r}, not "
+            f"this plane's node {plane_node!r} — a plane does not manage a "
+            "task whose worker is on another node"
+        )
+
+
+def _check_plane_scope_project(
+    engine: Engine, agent_id: str | None, project_id: str
+) -> None:
+    """The create_task half of _check_plane_scope: the plane creates tasks
+    only in the project it claimed."""
+    if agent_id is None:
+        return
+    row = engine.fetchone(
+        "SELECT role, project_id FROM agents WHERE agent_id = %s", (agent_id,)
+    )
+    if row is None or row["role"] != "plane":
+        return
+    claimed = row.get("project_id")
+    if claimed is None:
+        raise RoleError(
+            "this plane has not claimed a project — declare_role with "
+            "project_id first"
+        )
+    if project_id != claimed:
+        raise RoleError(
+            f"cannot create a task in project {project_id!r} — the plane's "
+            f"claimed project is {claimed!r}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# create_task / update_task
+# ---------------------------------------------------------------------------
+
+
+def create_task(
+    engine: Engine,
+    form_id: str,
+    goal: str,
+    project_id: str,
+    task_id: str | None = None,
+    agent_id: str | None = None,
+) -> dict[str, Any]:
+    """Create a task under a form (plane-only).
+
+    Status PLANNED, phase = the form's first phase, form_version = the
+    registry's latest at creation (no version currently — versioning starts
+    on the first change via migration). The task id is a date-prefixed slug
+    from the goal unless the caller supplies one.
+    """
+    use_actor(agent_id or "plane")
+    require_role(engine, agent_id, "plane")
+    if not goal or not goal.strip():
+        raise ValueError("create_task needs a non-empty goal — the charter rides in goal; example: create_task(form_id='feature', goal='<goal, scope, criteria, gates, DoD>', project_id='<project>')")
+    form = _latest_form(engine, form_id)
+    project = engine.fetchone("SELECT 1 AS ok FROM projects WHERE project_id = %s", (project_id,))
+    if project is None:
+        raise ValueError(f"no such project: {project_id!r} (add the project first — board Projects tab or `workflow-app init`)")
+    _check_plane_scope_project(engine, agent_id, project_id)
+    first_phase = (form.get("phases") or [{}])[0].get("phase")
+    if not first_phase:
+        raise ValueError(f"form {form_id!r} has no phases")
+    slug = task_id or _generate_task_id(engine, goal)
+    if engine.fetchone("SELECT 1 AS ok FROM tasks WHERE task_id = %s", (slug,)):
+        raise ValueError(f"task already exists: {slug!r} — pick a new task_id or omit it to auto-generate, e.g. create_task(form_id='feature', goal='<charter>', project_id='<project>')")
+    with engine.transaction():
+        now = now_epoch()
+        engine.execute(
+            """INSERT INTO tasks (task_id, project_id, form_id, form_version, status, phase, goal,
+                                  created_at, updated_at, last_action_at)
+               VALUES (%s, %s, %s, %s, 'PLANNED', %s, %s, %s, %s, %s)""",
+            (slug, project_id, form_id, form["form_version"], first_phase, goal, now, now, now),
+        )
+        record_audit(engine, "task", slug, "create", agent_id or "plane")
+    return _task_or_raise(engine, slug)
+
+
+def update_task(
+    engine: Engine,
+    task_id: str,
+    goal: str | None = None,
+    agent_id: str | None = None,
+) -> dict[str, Any]:
+    """Plane-only update of a task row.
+
+    Only the goal is updatable here: status and phase go through transition,
+    the form is immutable (a granted task keeps its recorded form/version).
+    """
+    use_actor(agent_id or "plane")
+    require_role(engine, agent_id, "plane")
+    if goal is None:
+        raise ValueError("update_task needs something to update (goal) — example: update_task(task_id='<task>', goal='<revised charter>'); status/phase go through transition")
+    task = _task_or_raise(engine, task_id)
+    _check_plane_scope(engine, agent_id, task)
+    require_not_parked(task)
+    with engine.transaction():
+        engine.execute(
+            "UPDATE tasks SET goal = %s, updated_at = %s WHERE task_id = %s",
+            (goal, now_epoch(), task_id),
+        )
+        touch_task(engine, task_id, agent_id or "plane")
+        record_audit(engine, "task", task_id, "update", agent_id or "plane")
+    return _task_or_raise(engine, task_id)
+
+
+# ---------------------------------------------------------------------------
+# load_config
+# ---------------------------------------------------------------------------
+
+
+def load_config_tool(
+    engine: Engine,
+    project_id: str | None = None,
+    config_key: str | None = None,
+    config_value: Any = None,
+    agent_id: str | None = None,
+) -> dict[str, Any]:
+    """Load / apply configuration without restarting the app (plane-only).
+
+    No key: return the effective config for the project (global rows, then
+    project-level overrides — same key, project wins). A key without a value
+    returns that key's effective value. A key with a value upserts the row
+    (scope 'project' when a project_id is given, else 'global') and records
+    the change in the audit trail. The form registry is NOT served here.
+    """
+    use_actor(agent_id or "plane")
+    require_role(engine, agent_id, "plane")
+    if config_key is not None and config_value is not None:
+        if project_id is not None:
+            project = engine.fetchone(
+                "SELECT 1 AS ok FROM projects WHERE project_id = %s", (project_id,)
+            )
+            if project is None:
+                raise ValueError(f"no such project: {project_id!r}")
+        scope = "project" if project_id is not None else "global"
+        with engine.transaction():
+            existing = engine.fetchone(
+                """SELECT config_id FROM config
+                   WHERE scope = %s AND COALESCE(project_id, '') = COALESCE(%s, '')
+                   AND config_key = %s""",
+                (scope, project_id, config_key),
+            )
+            if existing is None:
+                engine.execute(
+                    """INSERT INTO config (config_key, scope, project_id, config_value, updated_at)
+                       VALUES (%s, %s, %s, %s, %s)""",
+                    (config_key, scope, project_id, json.dumps(config_value), now_epoch()),
+                )
+            else:
+                engine.execute(
+                    """UPDATE config SET config_value = %s, updated_at = %s
+                       WHERE config_id = %s""",
+                    (json.dumps(config_value), now_epoch(), existing["config_id"]),
+                )
+            record_audit(
+                engine, "config", f"{scope}/{project_id or ''}/{config_key}",
+                "update", agent_id or "plane",
+            )
+    effective = _effective_config(engine, project_id)
+    if config_key is not None:
+        for row in effective:
+            if row["config_key"] == config_key:
+                return {"config_key": config_key, "value": row["config_value"],
+                        "scope": row["scope"], "project_id": row.get("project_id")}
+        raise ValueError(f"no such config key: {config_key!r} — load_config(project_id='<project>') lists the effective keys")
+    return {"project_id": project_id, "config": effective,
+            "app_version": __version__}
+
+
+# ---------------------------------------------------------------------------
+# spawn (rules half; the harness adapter lands in Phase 7)
+# ---------------------------------------------------------------------------
+
+
+def _worker_is_live(engine: Engine, worker_id: str | None, stale_after: int) -> bool:
+    """A worker agent is live if its heartbeat is within stale_after minutes."""
+    if not worker_id:
+        return False
+    agent = engine.fetchone(
+        "SELECT last_heartbeat FROM agents WHERE agent_id = %s", (worker_id,)
+    )
+    if agent is None or agent.get("last_heartbeat") is None:
+        return False
+    # Epoch seconds (design §3.1): the age is plain integer arithmetic.
+    age_minutes = (now_epoch() - agent["last_heartbeat"]) / 60
+    return age_minutes <= stale_after
+
+
+def _live_worker_owns(engine: Engine, task_id: str) -> str | None:
+    """The agent id of a live worker owning the task, or None.
+
+    Live = a holding claim (DECLARED / EXECUTING) whose worker agent's
+    heartbeat is within stale_after, or a worker agent registered for the
+    task with a live heartbeat. A stale claim / stale agent does not own it —
+    the plane may spawn a replacement for a worker that died.
+    """
+    stale_after = _ladder_value(engine, "stale_after", 30)
+    claims = engine.fetchall(
+        """SELECT worker_id FROM claims WHERE task_id = %s AND status = ANY(%s)""",
+        (task_id, list(HOLDING_CLAIM_STATUSES)),
+    )
+    for claim in claims:
+        if _worker_is_live(engine, claim["worker_id"], stale_after):
+            return str(claim["worker_id"])
+    worker = engine.fetchone(
+        """SELECT agent_id FROM agents
+           WHERE task_id = %s AND role = 'worker' ORDER BY last_heartbeat DESC LIMIT 1""",
+        (task_id,),
+    )
+    if worker is not None and _worker_is_live(engine, worker["agent_id"], stale_after):
+        return str(worker["agent_id"])
+    return None
+
+
+def _pending_spawn_exists(engine: Engine, task_id: str, phase: str) -> bool:
+    """A spawn notice for this task + phase is still pending.
+
+    The notice body is stored as TEXT JSON (design §3.1): fetch the
+    pending spawn notices for the task and filter by phase in Python.
+    """
+    for row in engine.fetchall(
+        """SELECT body FROM notices
+           WHERE task_id = %s AND notice_type = 'spawn' AND is_pending""",
+        (task_id,),
+    ):
+        body = parse_json(row.get("body")) or {}
+        if isinstance(body, dict) and body.get("phase") == phase:
+            return True
+    return False
+
+
+def spawn(
+    engine: Engine,
+    role: str,
+    task_id: str,
+    phase: str,
+    agent_id: str | None = None,
+    node_id: str | None = None,
+) -> dict[str, Any]:
+    """Spawn a worker for a task phase (plane-only).
+
+    The app owns the shared rules; the harness adapter (Phase 7) owns the
+    mechanics. This half validates the spawn, enforces no-fix-worker and
+    the duplicate-spawn block, and records the spawn as a notice
+    (notice_type "spawn") for the role — the adapter consumes it to spawn
+    the process. The session itself is recorded when the spawned agent
+    registers (register_agent).
+    """
+    use_actor(agent_id or "plane")
+    require_role(engine, agent_id, "plane")
+    # Node pause: no new work starts on a paused node. The board/CLI
+    # callers pass node_id (they have no agent row); the plane's own
+    # node comes from its registration.
+    if node_id is not None:
+        require_not_paused(engine, node_id, "spawn")
+    else:
+        require_agent_not_paused(engine, agent_id, "spawn")
+    if role not in ROLES:
+        raise RoleError(f"unknown role: {role!r} (expected one of {', '.join(ROLES)})")
+    task = _task_or_raise(engine, task_id)
+    _check_plane_scope(engine, agent_id, task)
+    require_not_parked(task)
+    form = _latest_form(engine, task["form_id"])
+    if _phase_entry(form, phase) is None:
+        raise ValueError(
+            f"phase {phase!r} is not in form {task['form_id']!r}'s phases"
+        )
+    owner = _live_worker_owns(engine, task_id)
+    if owner is not None:
+        raise RoleError(
+            f"no-fix-worker: live worker {owner} already owns task {task_id!r}; "
+            "the plane never spawns a fix/replacement worker while a live "
+            "worker owns the task"
+        )
+    holding = engine.fetchone(
+        """SELECT claim_id, worker_id FROM claims WHERE task_id = %s AND phase = %s
+           AND status = ANY(%s)""",
+        (task_id, phase, list(HOLDING_CLAIM_STATUSES)),
+    )
+    if holding is not None and _worker_is_live(
+        engine, holding["worker_id"], _ladder_value(engine, "stale_after", 30)
+    ):
+        raise RoleError(
+            f"duplicate spawn blocked: claim {holding['claim_id']} already holds "
+            f"task {task_id!r} phase {phase!r}"
+        )
+    if _pending_spawn_exists(engine, task_id, phase):
+        raise RoleError(
+            f"duplicate spawn blocked: a spawn notice for task {task_id!r} "
+            f"phase {phase!r} is still pending"
+        )
+    # The spawn notice names the node it is for (design §2.5, item 5):
+    # the plane's node, so only that node's adapter consumes it. An
+    # unregistered caller (the board) has no node — the notice carries
+    # none, and the adapter falls back to "projects whose repo it has".
+    target_node_id = node_id
+    if target_node_id is None and agent_id is not None:
+        plane_row = engine.fetchone(
+            "SELECT node_id FROM agents WHERE agent_id = %s", (agent_id,)
+        )
+        if plane_row is not None:
+            target_node_id = plane_row.get("node_id")
+    body = {
+        "role": role,
+        "task_id": task_id,
+        "phase": phase,
+        "form_id": task["form_id"],
+        "form_version": task["form_version"],
+        "target_node_id": target_node_id,
+    }
+    with engine.transaction():
+        engine.execute(
+            """INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
+               VALUES (%s, %s, 'spawn', %s, %s)""",
+            (task_id, role, json.dumps(body), now_epoch()),
+        )
+        touch_task(engine, task_id, agent_id or "plane")
+        record_audit(engine, "task", task_id, f"spawn:{role}:{phase}", agent_id or "plane")
+    return {
+        "spawned": True,
+        "role": role,
+        "task_id": task_id,
+        "phase": phase,
+        "form_id": task["form_id"],
+        "form_version": task["form_version"],
+        "adapter": "pending (Phase 7: the harness adapter consumes the spawn notice)",
+    }
+
+
+# ---------------------------------------------------------------------------
+# ratify (mechanical half) and closecheck (decision #15)
+# ---------------------------------------------------------------------------
+
+
+def _required_artifacts_for_phase(
+    engine: Engine, task_id: str, form: dict[str, Any], phase: str
+) -> dict[str, Any]:
+    """Check the required artifacts of ONE phase exist.
+
+    kind "row" artifacts are checked against their table (qa / reviews /
+    decisions); kind "document" artifacts against the artifacts table
+    (filled by submit_artifact, Phase 4). Only required artifacts are
+    checked. Returns {"ok": bool, "missing": [...], "uncheckable": [...]}.
+    """
+    by_name = {art.get("name"): art for art in form.get("artifacts") or []}
+    phase_entry = _phase_entry(form, phase)
+    if phase_entry is None:
+        return {"ok": False, "missing": [f"unknown phase {phase!r}"], "uncheckable": []}
+    missing: list[str] = []
+    uncheckable: list[str] = []
+    for name in phase_entry.get("artifacts") or []:
+        art = by_name.get(name)
+        if art is None or not art.get("required"):
+            continue
+        if art.get("kind") == "row":
+            table = ROW_ARTIFACT_TABLES.get(name)
+            if table is None:
+                uncheckable.append(name)
+                continue
+            if table == "decisions":
+                # A HELD decision does not satisfy the artifact — the human
+                # must release it explicitly (the release machine, Phase 5).
+                row = engine.fetchone(
+                    """SELECT 1 AS ok FROM decisions WHERE task_id = %s
+                       AND (gate = 'manual-test-question' OR verdict = ANY(%s))
+                       AND status IN ('RELEASED', 'CONSUMED')""",
+                    (task_id, ["PASS", "WAIVE"]),
+                )
+            else:
+                row = engine.fetchone(
+                    f"SELECT 1 AS ok FROM {table} WHERE task_id = %s", (task_id,)
+                )
+            if row is None:
+                missing.append(name)
+        else:
+            row = engine.fetchone(
+                "SELECT 1 AS ok FROM artifacts WHERE task_id = %s AND name = %s",
+                (task_id, name),
+            )
+            if row is None:
+                missing.append(name)
+    return {"ok": not missing and not uncheckable, "missing": missing,
+            "uncheckable": uncheckable}
+
+
+def _required_artifacts_exist(
+    engine: Engine, task_id: str, form: dict[str, Any], phase: str
+) -> dict[str, Any]:
+    """Check the required prerequisite artifacts for claiming a phase exist.
+
+    At grant time the claimed phase's own artifacts do not exist yet — they
+    are the work the grant authorises. What must exist is the work that
+    justifies entering the phase: the required artifacts of the phases
+    *before* the claimed phase in the form's order (e.g. claiming impl
+    requires the charter's brief-impl.md to be recorded). Returns
+    {"ok": bool, "missing": [...], "uncheckable": [...]}.
+    """
+    phases = form.get("phases") or []
+    names = [entry.get("phase") for entry in phases]
+    if phase not in names:
+        return {"ok": False, "missing": [f"unknown phase {phase!r}"], "uncheckable": []}
+    missing: list[str] = []
+    uncheckable: list[str] = []
+    for entry in phases[: names.index(phase)]:
+        result = _required_artifacts_for_phase(engine, task_id, form, entry.get("phase"))
+        missing.extend(result["missing"])
+        uncheckable.extend(result["uncheckable"])
+    return {"ok": not missing and not uncheckable, "missing": missing,
+            "uncheckable": uncheckable}
+
+
+# ---------------------------------------------------------------------------
+# ratify (mechanical half) and closecheck (decision #15)
+# ---------------------------------------------------------------------------
+
+# The name under which submitted close evidence is stored as an artifact.
+CLOSE_EVIDENCE_ARTIFACT = "close-evidence"
+
+# A human-decision gate is satisfied by a decisions row whose verdict is
+# not a refusal. The gates' own verdicts (proceed, APPROVE, CAMPAIGN /
+# WAIVE, PASS, FIX / DROP / DEFER, self-fix / separate-task / ...) all
+# resolve the gate; only REJECT / FAIL refuse it.
+NEGATIVE_DECISION_VERDICTS = ("REJECT", "FAIL")
+
+
+def _recorded_form(engine: Engine, task: dict[str, Any]) -> dict[str, Any]:
+    """The task's recorded form version — never the registry's latest.
+
+    A granted task keeps its recorded form/version; the tools validate
+    against it.
+    """
+    row = engine.fetchone(
+        """SELECT form_id, form_version, schema_version, phases, gates, artifacts,
+                  charter_requirements, done_criteria, carve_outs
+           FROM forms WHERE form_id = %s AND form_version = %s""",
+        (task["form_id"], task["form_version"]),
+    )
+    if row is None:
+        raise ValueError(
+            f"no such form: {task['form_id']!r} (version {task['form_version']})"
+        )
+    return parse_json_fields(
+        row, "phases", "gates", "artifacts", "charter_requirements",
+        "done_criteria", "carve_outs",
+    )
+
+
+def _status_change_legal(
+    engine: Engine, task: dict[str, Any], from_status: str, to_status: str
+) -> bool:
+    """A status change is legal if it is no change or a transition-table row.
+
+    The table's rows for the task's recorded form version, or the global
+    rows (form_id NULL).
+    """
+    if from_status == to_status:
+        return True
+    row = engine.fetchone(
+        """SELECT 1 AS ok FROM transitions
+           WHERE from_status = %s AND to_status = %s
+           AND (form_id IS NULL OR (form_id = %s AND form_version = %s))""",
+        (from_status, to_status, task["form_id"], task["form_version"]),
+    )
+    return row is not None
+
+
+def _store_close_evidence(
+    engine: Engine, task_id: str, phase: str, evidence: Any
+) -> dict[str, Any]:
+    """Store submitted close evidence as an artifact row.
+
+    The evidence is the CLOSE's record (auditable via the artifacts table);
+    its presence is not a verdict — the verdict is the returned "passed"
+    and the audit entry.
+    """
+    row = engine.fetchone(
+        """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref, created_at)
+           VALUES (%s, %s, %s, 'document', false, %s, %s)
+           RETURNING artifact_id, task_id, name, phase, kind, required,
+                     content_ref, created_at""",
+        (task_id, CLOSE_EVIDENCE_ARTIFACT, phase, json.dumps(evidence), now_epoch()),
+    )
+    assert row is not None
+    return row
+
+
+def _latest_close_evidence(
+    engine: Engine, task_id: str, phase: str
+) -> dict[str, Any] | None:
+    """The latest stored close evidence for a phase, parsed, or None."""
+    row = engine.fetchone(
+        """SELECT content_ref FROM artifacts
+           WHERE task_id = %s AND name = %s AND phase = %s
+           ORDER BY artifact_id DESC LIMIT 1""",
+        (task_id, CLOSE_EVIDENCE_ARTIFACT, phase),
+    )
+    if row is None or not row.get("content_ref"):
+        return None
+    try:
+        value = json.loads(row["content_ref"])
+    except (TypeError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _latest_released_claim(engine: Engine, task_id: str) -> dict[str, Any] | None:
+    """The most recent RELEASED claim for the task (the previous phase's work).
+
+    transition releases the previous phase's holding claims when the phase
+    moves, so the latest RELEASED claim is the claim that did the previous
+    phase's work — the claim whose close-evidence ratify re-verifies.
+    """
+    return engine.fetchone(
+        """SELECT claim_id, worker_id, phase, resource_tokens, status FROM claims
+           WHERE task_id = %s AND status = 'RELEASED'
+           ORDER BY claim_id DESC LIMIT 1""",
+        (task_id,),
+    )
+
+
+def _release_holding_claims(engine: Engine, task_id: str, phase: str) -> int:
+    """Release the holding claims (DECLARED / EXECUTING) for a phase.
+
+    The worker's tokens are released when the phase moves; the task is
+    ready for its next phase. Returns the number released.
+    """
+    return engine.execute(
+        """UPDATE claims SET status = 'RELEASED'
+           WHERE task_id = %s AND phase = %s AND status = ANY(%s)""",
+        (task_id, phase, list(HOLDING_CLAIM_STATUSES)),
+    )
+
+
+def _phase_gate_check(
+    engine: Engine, task_id: str, form: dict[str, Any], phase: str
+) -> dict[str, Any]:
+    """Check the leaving phase's gate is satisfied.
+
+    - "human decision" gate: a decisions row for the gate with a verdict
+      that is not a refusal (REJECT / FAIL).
+    - "plane check" gate with PASS/FAIL verdicts (section-3-1,
+      test-result-review): a reviews row for the phase (or the gate name)
+      with verdict PASS.
+    - "tool check" gate (unit-test-close): a close-evidence artifact for
+      the phase (the gate command ran and was verified by closecheck).
+    - "plane check" fix-routing ("routed") and anything else: no record
+      exists for the routing yet, so the artifacts check is the gate —
+      noted as a gap, not a pass.
+    Returns {"ok": bool, "reason": str}.
+    """
+    entry = _phase_entry(form, phase)
+    gate_name = entry.get("gate") if entry is not None else None
+    if gate_name is None:
+        return {"ok": True, "reason": "phase has no gate"}
+    gate = next(
+        (item for item in form.get("gates") or [] if item.get("gate") == gate_name),
+        None,
+    )
+    if gate is None:
+        return {"ok": False, "reason": f"phase {phase!r} names unknown gate {gate_name!r}"}
+    gate_type = gate.get("type")
+    verdicts = gate.get("verdicts") or []
+    if gate_type == "human decision":
+        # Only a RELEASED / CONSUMED decision satisfies the gate — a HELD
+        # decision is filled but not yet released by the human (Phase 5:
+        # the plane reads the release state, it never interprets release).
+        row = engine.fetchone(
+            """SELECT 1 AS ok FROM decisions WHERE task_id = %s AND gate = %s
+               AND verdict NOT IN ('REJECT', 'FAIL')
+               AND status IN ('RELEASED', 'CONSUMED')""",
+            (task_id, gate_name),
+        )
+        if row is not None:
+            return {"ok": True}
+        return {
+            "ok": False,
+            "reason": f"no RELEASED decision recorded for human gate {gate_name!r}",
+        }
+    if gate_type == "plane check" and "PASS" in verdicts and "FAIL" in verdicts:
+        row = engine.fetchone(
+            """SELECT 1 AS ok FROM reviews WHERE task_id = %s
+               AND (phase = %s OR phase = %s) AND verdict = 'PASS'""",
+            (task_id, phase, gate_name),
+        )
+        if row is not None:
+            return {"ok": True}
+        return {
+            "ok": False,
+            "reason": f"no PASS review recorded for gate {gate_name!r}",
+        }
+    if gate_type == "tool check":
+        if _latest_close_evidence(engine, task_id, phase) is not None:
+            return {"ok": True}
+        return {
+            "ok": False,
+            "reason": f"no close evidence recorded for tool gate {gate_name!r}",
+        }
+    return {"ok": True, "reason": f"gate {gate_name!r} has no recorded verdict to check"}
+
+
+def ratify(
+    engine: Engine, claim_id: int, agent_id: str | None = None
+) -> dict[str, Any]:
+    """Mechanical ratification of a claim (plane-only).
+
+    Runs the checks — the claim exists and is in a ratifiable state, the
+    phase's required artifacts exist, the evidence shape passes, and the
+    previous phase's stored close-evidence re-verifies mechanically (gate
+    command exited 0 with verbatim output; the diff touches only the
+    previous claim's domain). Fail-closed: a claim is granted (EXECUTING)
+    only when every check passes; otherwise it is DENIED with the reason.
+    Substantive ratification stays with a fresh reviewer agent; the plane
+    records that verdict through record_review (Phase 4).
+    """
+    use_actor(agent_id or "plane")
+    require_role(engine, agent_id, "plane")
+    claim = engine.fetchone(
+        """SELECT claim_id, task_id, worker_id, phase, resource_tokens, status, reason
+           FROM claims WHERE claim_id = %s""",
+        (claim_id,),
+    )
+    if claim is None:
+        raise ValueError(f"no such claim: {claim_id} — claim_id is the integer id returned by claim, e.g. ratify(claim_id=42)")
+    task = _task_or_raise(engine, claim["task_id"])
+    _check_plane_scope(engine, agent_id, task)
+    require_not_parked(task)
+    checks: dict[str, Any] = {}
+    if claim["status"] not in ("DECLARED", "CHALLENGED"):
+        checks["claim_state"] = {
+            "ok": False,
+            "reason": f"claim is {claim['status']!r}, not DECLARED/CHALLENGED",
+        }
+    else:
+        checks["claim_state"] = {"ok": True}
+    if claim["phase"] != task["phase"]:
+        checks["phase_matches_task"] = {
+            "ok": False,
+            "reason": f"claim is for phase {claim['phase']!r} but the task "
+            f"is at phase {task['phase']!r} (the plane moves the task to the "
+            "phase first, via transition)",
+        }
+    else:
+        checks["phase_matches_task"] = {"ok": True}
+    form = _latest_form(engine, task["form_id"])
+    artifacts = _required_artifacts_exist(engine, claim["task_id"], form, claim["phase"])
+    checks["artifacts_exist"] = {
+        "ok": artifacts["ok"],
+        "missing": artifacts["missing"],
+        "uncheckable": artifacts["uncheckable"],
+    }
+    reason = (claim.get("reason") or "").strip()
+    tokens = parse_json(claim.get("resource_tokens")) or []
+    checks["evidence_shape"] = {
+        "ok": bool(reason) and bool(tokens),
+        "reason_present": bool(reason),
+        "tokens_present": bool(tokens),
+    }
+    # Gate-command / diff checks (decision #15): the previous phase's
+    # stored close-evidence, re-verified mechanically against the previous
+    # claim's tokens (the domain that work was done under). The previous
+    # phase is the most recent RELEASED claim — transition releases the
+    # previous phase's holding claims when the phase moves. The first phase
+    # has no previous phase, so the checks pass vacuously.
+    prev_claim = _latest_released_claim(engine, claim["task_id"])
+    if prev_claim is None:
+        checks["gate_command"] = {
+            "ok": True,
+            "reason": "first phase: no previous CLOSE to verify",
+        }
+        checks["diff_domain"] = {
+            "ok": True,
+            "reason": "first phase: no previous CLOSE to verify",
+        }
+    else:
+        prev_phase = prev_claim["phase"]
+        prev_evidence = _latest_close_evidence(engine, claim["task_id"], prev_phase)
+        if prev_evidence is None:
+            checks["gate_command"] = {
+                "ok": False,
+                "reason": f"no close evidence recorded for the previous phase "
+                f"{prev_phase!r} (run closecheck first)",
+            }
+            checks["diff_domain"] = {
+                "ok": False,
+                "reason": f"no close evidence recorded for the previous phase "
+                f"{prev_phase!r} (run closecheck first)",
+            }
+        else:
+            verified = verify_close_evidence(
+                prev_evidence, parse_json(prev_claim.get("resource_tokens")) or []
+            )
+            checks["gate_command"] = verified["checks"].get(
+                "gate_command", {"ok": False, "reason": "no gate_command check"}
+            )
+            checks["diff_domain"] = verified["checks"].get(
+                "diff_domain", {"ok": False, "reason": "no diff_domain check"}
+            )
+            excerpt_check = verified["checks"].get("excerpt_consistency", {})
+            if not excerpt_check.get("ok"):
+                checks["diff_domain"] = {
+                    "ok": False,
+                    "reason": excerpt_check.get("reason", "excerpt check failed"),
+                }
+    failed = [name for name, check in checks.items() if not check.get("ok")]
+    if failed:
+        reason_text = "; ".join(
+            f"{name}: {checks[name].get('reason') or checks[name].get('blocked') or 'failed'}"
+            for name in failed
+        )
+        with engine.transaction():
+            engine.execute(
+                "UPDATE claims SET status = 'DENIED', reason = %s WHERE claim_id = %s",
+                (reason_text, claim_id),
+            )
+            touch_task(engine, claim["task_id"], agent_id or "plane")
+            record_audit(engine, "claim", str(claim_id), "ratify:denied",
+                         agent_id or "plane")
+        return {"claim_id": claim_id, "ratified": False, "reason": reason_text,
+                "checks": checks}
+    with engine.transaction():
+        engine.execute(
+            "UPDATE claims SET status = 'EXECUTING' WHERE claim_id = %s", (claim_id,)
+        )
+        touch_task(engine, claim["task_id"], agent_id or "plane")
+        record_audit(engine, "claim", str(claim_id), "ratify:granted",
+                     agent_id or "plane")
+    return {"claim_id": claim_id, "ratified": True,
+            "status": "EXECUTING", "checks": checks}
+
+
+def closecheck(
+    engine: Engine,
+    task_id: str,
+    evidence: Any = None,
+    agent_id: str | None = None,
+) -> dict[str, Any]:
+    """Verify submitted close evidence mechanically (plane-only) — decision #15.
+
+    The agent runs the gate command in the project's worktree and submits
+    the verbatim output, the diff, and the excerpts as evidence. The tool
+    verifies the evidence mechanically (shape, presence, internal
+    consistency, write-domain membership against the holding claim's
+    tokens) and never runs project code. The current phase's required
+    artifacts must also exist (the CLOSE's work product). The evidence is
+    stored as a "close-evidence" artifact for the task's current phase,
+    and the verdict is returned (passed True/False with the per-check
+    results) and recorded in the audit trail. A failed check means the
+    CLOSE is not verified — the plane tells the worker what to fix; it
+    does not raise.
+    """
+    use_actor(agent_id or "plane")
+    require_role(engine, agent_id, "plane")
+    task = _task_or_raise(engine, task_id)
+    _check_plane_scope(engine, agent_id, task)
+    require_not_parked(task)
+    form = _recorded_form(engine, task)
+    checks: dict[str, Any] = {}
+    artifacts = _required_artifacts_for_phase(engine, task_id, form, task["phase"])
+    checks["artifacts_exist"] = {
+        "ok": artifacts["ok"],
+        "missing": artifacts["missing"],
+        "uncheckable": artifacts["uncheckable"],
+    }
+    holding = engine.fetchone(
+        """SELECT claim_id, worker_id, phase, resource_tokens, status FROM claims
+           WHERE task_id = %s AND phase = %s AND status = ANY(%s)
+           ORDER BY claim_id DESC LIMIT 1""",
+        (task_id, task["phase"], list(HOLDING_CLAIM_STATUSES)),
+    )
+    tokens = (
+        parse_json(holding.get("resource_tokens"))
+        if holding is not None else None
+    )
+    result = verify_close_evidence(evidence, tokens)
+    checks.update(result["checks"])
+    if holding is None:
+        checks["claim"] = {
+            "ok": False,
+            "reason": "no holding claim for the task's current phase — "
+            "claim the phase first",
+        }
+    else:
+        checks["claim"] = {"ok": True, "claim_id": holding["claim_id"]}
+    passed = all(check.get("ok") for check in checks.values())
+    with engine.transaction():
+        _store_close_evidence(
+            engine, task_id, task["phase"],
+            evidence if isinstance(evidence, dict) else {"raw": evidence},
+        )
+        touch_task(engine, task_id, agent_id or "plane")
+        record_audit(
+            engine, "task", task_id,
+            f"closecheck:{'pass' if passed else 'fail'}", agent_id or "plane",
+        )
+    return {"task_id": task_id, "phase": task["phase"], "passed": passed,
+            "checks": checks}
+
+
+def transition(
+    engine: Engine,
+    task_id: str,
+    phase: str | None = None,
+    evidence: str | None = None,
+    to_status: str | None = None,
+    agent_id: str | None = None,
+) -> dict[str, Any]:
+    """Move a task to its next phase (plane-only) — decision #14.
+
+    A phase move: the target must be a later phase in the form's phases[]
+    order (the plane justifies a skip via a carve-out; the tool checks the
+    order), or the reopen case (current status DONE, target phase's status
+    IN_PROGRESS, evidence = the CR). The status is set to the target
+    phase's declared status; the status change must be a legal transition
+    table row (or no change). The leaving phase's required artifacts must
+    exist and its gate must be satisfied. The previous phase's holding
+    claims are RELEASED. The phase + status write is atomic.
+    A status-only move (phase None, to_status given) is allowed only for
+    CANCEL (human-ordered, evidence = the order / reason required); the
+    phase is unchanged and the task becomes terminal. No transition is
+    allowed from a terminal status (CANCEL / DELIVERED).
+    """
+    use_actor(agent_id or "plane")
+    require_role(engine, agent_id, "plane")
+    # Node pause: no phase moves on a paused node (finishing-step
+    # writes stay open; the move itself is new work).
+    require_agent_not_paused(engine, agent_id, "transition")
+    task = _task_or_raise(engine, task_id)
+    _check_plane_scope(engine, agent_id, task)
+    require_not_parked(task)
+    if task["status"] in ("CANCEL", "DELIVERED"):
+        raise ValueError(
+            f"task {task_id!r} is {task['status']!r} (terminal); no transition"
+        )
+    form = _recorded_form(engine, task)
+    phases = form.get("phases") or []
+    names = [entry.get("phase") for entry in phases]
+    if phase is None and to_status is None:
+        raise ValueError("transition needs a target phase or a to_status — example: transition(task_id='<task>', phase='review'); cancel: transition(task_id='<task>', to_status='CANCEL', evidence='<human order>')")
+    if phase is None:
+        # Status-only move: only CANCEL.
+        if to_status != "CANCEL":
+            raise ValueError(
+                f"a status-only move is allowed only for CANCEL, not {to_status!r}"
+            )
+        if not (evidence or "").strip():
+            raise ValueError(
+                "cancelling a task needs evidence (the human's order / reason) — example: transition(task_id='<task>', to_status='CANCEL', evidence='<human order>')"
+            )
+        if not _status_change_legal(engine, task, task["status"], "CANCEL"):
+            raise ValueError(
+                f"no transition-table row {task['status']!r} -> 'CANCEL'"
+            )
+        with engine.transaction():
+            moved = engine.execute(
+                "UPDATE tasks SET status = 'CANCEL', updated_at = %s "
+                "WHERE task_id = %s AND status IS NOT DISTINCT FROM %s",
+                (now_epoch(), task_id, task["status"]),
+            )
+            if moved == 0:
+                raise ValueError(
+                    f"task {task_id!r} moved since this call read it "
+                    f"(expected status {task['status']!r}) — re-read and retry"
+                )
+            _release_holding_claims(engine, task_id, task["phase"])
+            touch_task(engine, task_id, agent_id or "plane")
+            record_audit(engine, "task", task_id, "transition:cancel",
+                         agent_id or "plane")
+        return _task_or_raise(engine, task_id)
+    target_entry = _phase_entry(form, phase)
+    if target_entry is None:
+        raise ValueError(
+            f"phase {phase!r} is not in form {task['form_id']!r}'s phases"
+        )
+    if to_status is not None and target_entry.get("status") != to_status:
+        raise ValueError(
+            f"phase {phase!r} declares status {target_entry.get('status')!r}, "
+            f"not {to_status!r}"
+        )
+    target_status = target_entry.get("status")
+    if target_status is None:
+        raise ValueError(
+            f"phase {phase!r} has no declared status "
+            f"(form {task['form_id']!r} predates decision #14)"
+        )
+    current_index = names.index(task["phase"]) if task["phase"] in names else -1
+    # A phase may occur twice in a form (test-result-review occurs after
+    # unit-test and again after manual-test, in the feature form). The
+    # target is the NEXT occurrence after the current phase; only if there
+    # is none does it fall back to the first occurrence (which is then a
+    # backward move, refused unless it is the reopen edge). Without this,
+    # the second occurrence is unreachable — names.index always resolves
+    # the first one. (Phase 8 fix, found by the scenario suite: the
+    # feature full-run scenario could not reach the second
+    # test-result-review.) The task row stores the phase name, not the
+    # occurrence, so a re-move to the same name from the second occurrence
+    # is indistinguishable from the advance to it — the gate + artifact
+    # checks still run on the leaving phase, so nothing is skipped.
+    later = [i for i, name in enumerate(names) if name == phase and i > current_index]
+    target_index = later[0] if later else names.index(phase)
+    if target_index > current_index:
+        pass  # forward move (a skip is allowed; the plane justifies it)
+    elif target_index < current_index:
+        # Backward move: only the reopen edge (DONE -> IN_PROGRESS, CR recorded).
+        if not (task["status"] == "DONE" and target_status == "IN_PROGRESS"):
+            raise ValueError(
+                f"cannot move backward from phase {task['phase']!r} to "
+                f"{phase!r} (only the reopen edge DONE -> IN_PROGRESS moves "
+                "backward)"
+            )
+        if not (evidence or "").strip():
+            raise ValueError("reopening a DONE task needs evidence (the CR) — example: transition(task_id='<task>', phase='impl', evidence='<CR reference>')")
+    else:
+        raise ValueError(f"task {task_id!r} is already at phase {phase!r}")
+    if not _status_change_legal(engine, task, task["status"], target_status):
+        raise ValueError(
+            f"status change {task['status']!r} -> {target_status!r} is not a "
+            "legal transition-table path"
+        )
+    artifacts = _required_artifacts_for_phase(engine, task_id, form, task["phase"])
+    if not artifacts["ok"]:
+        raise ValueError(
+            f"cannot leave phase {task['phase']!r}: missing required artifacts: "
+            + ", ".join(artifacts["missing"])
+            + (
+                f"; uncheckable: {', '.join(artifacts['uncheckable'])}"
+                if artifacts["uncheckable"] else ""
+            )
+        )
+    gate = _phase_gate_check(engine, task_id, form, task["phase"])
+    if not gate["ok"]:
+        raise ValueError(f"cannot leave phase {task['phase']!r}: {gate['reason']}")
+    with engine.transaction():
+        moved = engine.execute(
+            "UPDATE tasks SET phase = %s, status = %s, updated_at = %s "
+            "WHERE task_id = %s AND phase IS NOT DISTINCT FROM %s "
+            "AND status IS NOT DISTINCT FROM %s",
+            (phase, target_status, now_epoch(), task_id,
+             task["phase"], task["status"]),
+        )
+        if moved == 0:
+            raise ValueError(
+                f"task {task_id!r} moved since this call read it "
+                f"(expected phase {task['phase']!r}, status "
+                f"{task['status']!r}) — re-read and retry"
+            )
+        _release_holding_claims(engine, task_id, task["phase"])
+        touch_task(engine, task_id, agent_id or "plane")
+        record_audit(engine, "task", task_id,
+                     f"transition:{task['phase']}->{phase}", agent_id or "plane")
+    return _task_or_raise(engine, task_id)
+
+
+# ---------------------------------------------------------------------------
+# request_review
+# ---------------------------------------------------------------------------
+
+
+def request_review(
+    engine: Engine,
+    task_id: str,
+    phase: str,
+    reviewer: str | None = None,
+    agent_id: str | None = None,
+) -> dict[str, Any]:
+    """Reserve a review slot and notify the reviewer (plane-only).
+
+    Workers never dispatch plan-review, §3.1, or test-result-review — the
+    plane-only role check enforces that. The slot is a reviews row with a
+    NULL verdict; the reviewer records the verdict through record_review
+    (Phase 4). Spawning the reviewer process is the harness adapter's job
+    (Phase 7); this half reserves the slot and routes the notice.
+    """
+    use_actor(agent_id or "plane")
+    require_role(engine, agent_id, "plane")
+    task = _task_or_raise(engine, task_id)
+    _check_plane_scope(engine, agent_id, task)
+    require_not_parked(task)
+    form = _latest_form(engine, task["form_id"])
+    if _phase_entry(form, phase) is None:
+        raise ValueError(
+            f"phase {phase!r} is not in form {task['form_id']!r}'s phases"
+        )
+    with engine.transaction():
+        engine.execute(
+            """INSERT INTO reviews (task_id, phase, reviewer, verdict, findings, created_at)
+               VALUES (%s, %s, %s, NULL, '[]', %s)""",
+            (task_id, phase, reviewer, now_epoch()),
+        )
+        slot = engine.fetchone(
+            """SELECT review_id FROM reviews WHERE task_id = %s AND phase = %s
+               AND verdict IS NULL ORDER BY review_id DESC LIMIT 1""",
+            (task_id, phase),
+        )
+        engine.execute(
+            """INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
+               VALUES (%s, 'worker', 'review_requested', %s, %s)""",
+            (task_id, json.dumps({"task_id": task_id, "phase": phase,
+                                  "review_id": slot["review_id"]}), now_epoch()),
+        )
+        touch_task(engine, task_id, agent_id or "plane")
+        record_audit(engine, "task", task_id, f"request_review:{phase}",
+                     agent_id or "plane")
+    return {"review_id": slot["review_id"], "task_id": task_id, "phase": phase,
+            "reviewer": reviewer, "verdict": None}
+
+
+# ---------------------------------------------------------------------------
+# prepare_delivery
+# ---------------------------------------------------------------------------
+
+
+def _commit_list(engine: Engine, task_id: str, name: str) -> list[str]:
+    """The commit SHAs recorded under an artifact name (JSON array in content_ref)."""
+    row = engine.fetchone(
+        "SELECT content_ref FROM artifacts WHERE task_id = %s AND name = %s "
+        "ORDER BY artifact_id DESC LIMIT 1",
+        (task_id, name),
+    )
+    if row is None or not row.get("content_ref"):
+        return []
+    try:
+        value = json.loads(row["content_ref"])
+    except (TypeError, ValueError):
+        return []
+    return value if isinstance(value, list) else []
+
+
+def prepare_delivery(
+    engine: Engine, task_id: str, agent_id: str | None = None
+) -> dict[str, Any]:
+    """Compute the cherry-pick list and run the §3.3 pre-flight (plane-only).
+
+    The task must be DONE. Pre-flight: (1) a human-review PASS decision is
+    present; (2) deferred review items are individually waived/covered —
+    in Phase 3 there is no waiver mechanism yet (it lands with fill_decision,
+    Phase 5), so any DEFER finding fails the pre-flight and is listed;
+    (3) the impl commits are recorded (via submit_artifact, Phase 4) — the
+    list is the impl SHAs minus the TEST_ SHAs, from DB state. The human's
+    one decision (fill_decision, Phase 5) binds to the exact list returned
+    here; the list is recorded in the audit trail.
+    """
+    use_actor(agent_id or "plane")
+    require_role(engine, agent_id, "plane")
+    task = _task_or_raise(engine, task_id)
+    _check_plane_scope(engine, agent_id, task)
+    if task["status"] != "DONE":
+        raise ValueError(
+            f"task {task_id!r} is {task['status']!r}, not DONE; "
+            "delivery is prepared from DONE"
+        )
+    verdict = engine.fetchone(
+        """SELECT 1 AS ok FROM decisions WHERE task_id = %s
+           AND gate = 'human-review' AND verdict = 'PASS'
+           AND status IN ('RELEASED', 'CONSUMED')""",
+        (task_id,),
+    )
+    deferred: list[dict[str, Any]] = []
+    covered: list[dict[str, Any]] = []
+    for review in engine.fetchall(
+        "SELECT review_id, findings FROM reviews WHERE task_id = %s", (task_id,)
+    ):
+        for index, finding in enumerate(parse_json(review.get("findings")) or []):
+            if isinstance(finding, dict) and finding.get("verdict") == "DEFER":
+                finding_ref = (
+                    str(finding["finding"])
+                    if finding.get("finding") else str(index)
+                )
+                item = {"review_id": review["review_id"],
+                        "finding": finding, "finding_ref": finding_ref}
+                # Phase 5: a deferred item is covered by a RELEASED /
+                # CONSUMED waiver decision for that one finding
+                # (gate "waive:<review_id>:<finding>", verdict WAIVE).
+                if defer_covered(engine, task_id, review["review_id"], finding_ref):
+                    covered.append(item)
+                else:
+                    deferred.append(item)
+    impl_shas = _commit_list(engine, task_id, "impl-commits")
+    test_shas = set(_commit_list(engine, task_id, "TEST_-commits"))
+    cherry_pick = [sha for sha in impl_shas if sha not in test_shas]
+    preflight = {
+        "human_review_pass": verdict is not None,
+        "deferred_items": deferred,
+        "deferred_waived": covered,
+        "deferred_covered": not deferred,
+        "impl_commits_recorded": len(impl_shas),
+        "ok": verdict is not None and not deferred and bool(impl_shas),
+    }
+    if not preflight["ok"]:
+        reasons = []
+        if verdict is None:
+            reasons.append("no human-review PASS decision recorded")
+        if deferred:
+            reasons.append(f"{len(deferred)} deferred item(s) not waived/covered")
+        if not impl_shas:
+            reasons.append("no impl commits recorded (submit them via submit_artifact)")
+        raise ValueError(f"pre-flight failed for task {task_id!r}: " + "; ".join(reasons))
+    with engine.transaction():
+        record_audit(
+            engine, "task", task_id,
+            f"prepare_delivery:{len(cherry_pick)} commits", agent_id or "plane",
+        )
+    return {"task_id": task_id, "status": task["status"], "preflight": preflight,
+            "cherry_pick": cherry_pick,
+            "test_commits_excluded": sorted(test_shas)}

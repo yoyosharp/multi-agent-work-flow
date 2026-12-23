@@ -1,0 +1,631 @@
+"""Domain guard — the guard policy served by the app (Phase 7, Layer 4).
+
+Design: the guard RULES are hardcoded; the POLICY DATA (per-role write
+domains, the helper allowlist, the destructive patterns, the kill-gate
+blessed path) lives as rows in the guard_policy table, seeded by migration
+and changed via migration only (human, Layer 4 Q2). Hooks call the app
+(the guard_check CLI); the app enforces via MCP by only exposing permitted
+operations. If the app is down, the hook must fail closed (deny).
+
+Rules (v6 domain-guard.sh, translated to v7 — the v7 state is in the DB, so
+the plane has no project file-write domain and the session-registry
+carve-out does not apply):
+  1. Secrets (every role, every tool): no Read/Edit/Write under ~/.ssh,
+     ~/.aws, no *.pem, no path containing "secret"; no edits to the guard
+     files (settings.json / hooks.json / hooks/* under the workflow dirs,
+     project-root or home).
+  2. Destructive shell (every role): no `rm -rf` / `rm -fr`, no force-push,
+     no curl/wget except to localhost, no raw kill / pkill / killall.
+  2b. Kill gate: the ONLY way to signal a process is the blessed
+     .history/_bin/<platform>/server.sh <slug> stop, after live-pid
+     verification (cmdline marker + cwd under the task worktree + LISTEN
+     socket on the task port). A worker may stop only its own slug's
+     server; the plane may stop any slug's; helper and scoper may not stop
+     servers at all.
+  3. Structural boundary (Edit/Write only; reads are not structurally
+     blocked except rule 1): 0.scratch/ writable by every role for reports;
+     plane — no project writes (its state is in the DB); worker — only its
+     own worktree (.worktree/<slug>/); scoper — 0.scratch/ only (its intake
+     goes through the app); helper — denylist: everything except project
+     files (workflow files explicitly allowed, incl. settings/hooks —
+     helper is exempt from the rule-1 guard-files block; the universal
+     secrets and destructive-shell rules still apply). Helper is
+     human-declarable only: the role resolves only from a live
+     human-bound agents row (bound_by='human', process identity checked),
+     never from env or self-declaration.
+     Out-of-repo paths are outside the workflow's jurisdiction: allow
+     (rule 1 still applies).
+  4. Claim-row domain (worker only, best effort): when the holding claim's
+     resource tokens contain path tokens, a code write must sit under one
+     of them. Free-text domains with no path tokens fall back to rule 3.
+
+Role derivation (hook -> guard_check CLI): the agents table by pid +
+harness -> env vars WORKFLOW_ROLE / WORKFLOW_SLUG -> cwd derivation (under
+.worktree/<slug> -> worker, else plane) -> plane default (an unclaimed
+session is a plane, never a helper or scoper). A non-helper row governs
+only while its heartbeat is fresh (stale_after) — a reused pid does not
+inherit a dead agent's role. A helper row governs only while human-bound
+and process-live (roles.helper_binding_live); env WORKFLOW_ROLE=helper is
+not honored.
+
+Denials are logged to the audit trail when the DB is reachable (the caller
+is already connected). A denial is a governance event, not a code path.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+from workflow_app.audit import record_audit
+from workflow_app.config import STALE_AFTER
+from workflow_app.db import Engine, now_epoch, parse_json
+from workflow_app.roles import (
+    AGENT_DECLARABLE_ROLES,
+    ROLES,
+    _ladder_value,
+    find_agent_pid as _find_agent_pid_impl,
+    helper_binding_live,
+    is_agent_cmd,
+    pid_alive,
+    pid_holds_port as _pid_holds_port_impl,
+    proc_cwd as _proc_cwd_impl,
+    proc_cmdline,
+)
+from workflow_app.static_manifest import home_dir
+
+# The guard policy row this engine reads (seeded by migration 0007).
+POLICY_NAME = "domain-guard-v1"
+
+# Tools the guard evaluates. Anything else is not a file/shell action and
+# is not gated here (MCP tools are gated by the app itself).
+GATED_TOOLS = ("Edit", "Write", "Read", "Bash")
+
+# Kill words (POSIX + Windows), word-boundary matched so `skill` or
+# `killjoy` do not trip.
+_KILL_RE = re.compile(
+    r"(?i)(^|[\s;|&(/])(kill|pkill|killall|taskkill(?:\.exe)?|Stop-Process)([\s;|&)]|$)"
+)
+_WIN_RECURSIVE_REMOVE_RE = re.compile(
+    r"(?i)(^|[\s;|&(])(Remove-Item|ri)\b(?=[^\n]*-Recurse)(?=[^\n]*-Force)"
+)
+_WIN_RMDIR_RE = re.compile(r"(?i)(^|[\s;|&(])(rd|rmdir|del)\b[^\n]*/s\b")
+_WIN_NETWORK_RE = re.compile(
+    r"(?i)(^|[\s;|&(])(Invoke-WebRequest|iwr|Invoke-RestMethod|irm)([\s;|&)]|$)"
+)
+
+
+def load_policy(engine: Engine) -> dict[str, Any]:
+    """The latest guard-policy row for POLICY_NAME, or raise if none is seeded."""
+    row = engine.fetchone(
+        """SELECT rule FROM guard_policy WHERE name = %s
+           ORDER BY policy_id DESC LIMIT 1""",
+        (POLICY_NAME,),
+    )
+    if row is None:
+        raise ValueError(f"no guard policy {POLICY_NAME!r} seeded — run update")
+    rule = parse_json(row.get("rule")) or {}
+    if not isinstance(rule, dict):
+        raise ValueError(f"guard policy {POLICY_NAME!r} is not a JSON object")
+    return rule
+
+
+def _norm(path: str, cwd: str) -> str:
+    """Absolute, normalised path (relative paths resolve against cwd)."""
+    p = path if os.path.isabs(path) else os.path.join(cwd, path)
+    return os.path.normpath(os.path.abspath(p))
+
+
+def _under(path: str, directory: str) -> bool:
+    """True if path == directory or inside it."""
+    if not path or not directory:
+        return False
+    try:
+        candidate = os.path.normcase(os.path.abspath(path))
+        root = os.path.normcase(os.path.abspath(directory))
+        return candidate == root or os.path.commonpath([candidate, root]) == root
+    except ValueError:
+        return False
+
+
+def _same_path(left: str, right: str) -> bool:
+    return os.path.normcase(os.path.abspath(left)) == os.path.normcase(os.path.abspath(right))
+
+
+def _expand_home(path: str, home: Path) -> str:
+    value = str(path or "")
+    if value == "~":
+        return str(home)
+    if value.startswith("~/") or value.startswith("~\\"):
+        return str(home / value[2:])
+    return value
+
+
+def _command_words(command: str) -> list[str]:
+    pattern = r'''"([^"]*)"|'([^']*)'|(\S+)'''
+    return [quoted or single or plain for quoted, single, plain in re.findall(pattern, command or "")]
+
+
+# The agent-cmd matcher and process identity live in roles.py (the helper
+# binding lifecycle needs them there); these aliases keep the guard's
+# historical names. The hook scripts carry the same matcher in shell; a
+# test diffs the two.
+_is_agent_cmd = is_agent_cmd
+_proc_cmdline = proc_cmdline
+_pid_alive = pid_alive
+
+
+def _proc_cwd(pid: int) -> str:
+    return _proc_cwd_impl(pid)
+
+
+def find_agent_pid(start_pid: int | None = None) -> int | None:
+    """Walk up from start_pid (default: this process) to the agent CLI
+    process (is_agent_cmd). The hook scripts do the same walk in shell;
+    this is the Python form for the CLIs."""
+    return _find_agent_pid_impl(start_pid)
+
+
+def resolve_role(
+    engine: Engine,
+    pid: int | None,
+    harness: str | None,
+    env_role: str | None = None,
+    env_slug: str | None = None,
+    cwd: str | None = None,
+    project_root: str | None = None,
+) -> tuple[str, str]:
+    """Derive (role, slug) for a hook call.
+
+    Precedence: the agents table by pid (+ harness) -> env vars
+    WORKFLOW_ROLE / WORKFLOW_SLUG -> cwd derivation (under
+    .worktree/<slug> -> worker, else plane) -> plane default.
+
+    A helper row governs only while human-bound and process-live
+    (exempt from heartbeat freshness). Any other row governs only while
+    its heartbeat is fresh (ladder stale_after minutes) — pid reuse does
+    not inherit a dead agent's role. Env WORKFLOW_ROLE=helper is not
+    honored: helper is human-declarable only.
+    """
+    if pid is not None:
+        if harness:
+            rows = engine.fetchall(
+                """SELECT role, task_id, pid, harness, bound_by,
+                          process_start_time, last_heartbeat
+                   FROM agents WHERE pid = %s AND harness = %s
+                   ORDER BY last_heartbeat DESC""",
+                (pid, harness),
+            )
+        else:
+            rows = engine.fetchall(
+                """SELECT role, task_id, pid, harness, bound_by,
+                          process_start_time, last_heartbeat
+                   FROM agents WHERE pid = %s
+                   ORDER BY last_heartbeat DESC""",
+                (pid,),
+            )
+        stale_after = _ladder_value(engine, "stale_after", STALE_AFTER)
+        threshold = now_epoch() - stale_after * 60
+        for row in rows:
+            role = row.get("role")
+            if role not in ROLES:
+                continue
+            if role == "helper":
+                if row.get("bound_by") == "human" and helper_binding_live(row):
+                    return "helper", str(row.get("task_id") or "")
+                continue
+            heartbeat = row.get("last_heartbeat")
+            if heartbeat is not None and int(heartbeat) > threshold:
+                return str(role), str(row.get("task_id") or "")
+    role = env_role or os.environ.get("WORKFLOW_ROLE") or os.environ.get("WF_ROLE") or ""
+    slug = env_slug or os.environ.get("WORKFLOW_SLUG") or os.environ.get("WF_SLUG") or ""
+    if role in AGENT_DECLARABLE_ROLES:
+        return role, slug
+    if cwd and project_root:
+        wt = os.path.join(project_root, ".worktree")
+        if _under(os.path.normpath(cwd), wt):
+            rest = os.path.relpath(os.path.normpath(cwd), wt)
+            return "worker", rest.split(os.sep)[0]
+    return "plane", ""
+
+
+def _short_slug(slug: str) -> str:
+    """Strip the date prefix (YYYY-MM-DD-) from a task slug."""
+    m = re.match(r"^\d{4}-\d{2}-\d{2}-(.+)$", slug)
+    return m.group(1) if m else slug
+
+
+def resolve_worktree(project_root: str, slug: str) -> str:
+    """The worker's worktree dir (v6 resolution: exact full slug, short slug,
+    short-suffix glob). Falls back to the nominal .worktree/<slug> path even
+    when it does not exist yet — a write under it is what creates it."""
+    base = os.path.join(project_root, ".worktree")
+    exact = os.path.join(base, slug)
+    if os.path.isdir(exact):
+        return exact
+    short = _short_slug(slug)
+    short_path = os.path.join(base, short)
+    if os.path.isdir(short_path):
+        return short_path
+    for cand in sorted(Path(base).glob(f"*-{short}")):
+        if cand.is_dir():
+            return str(cand)
+    return exact
+
+
+def _resolve_task_id(engine: Engine, task_id_or_slug: str) -> str | None:
+    """The full task_id for a task id or a short slug (the worktree name may
+    carry the short slug). Returns None if no task matches."""
+    row = engine.fetchone("SELECT task_id FROM tasks WHERE task_id = %s", (task_id_or_slug,))
+    if row is not None:
+        return str(row["task_id"])
+    row = engine.fetchone(
+        "SELECT task_id FROM tasks WHERE task_id LIKE %s ORDER BY task_id DESC LIMIT 1",
+        (f"%-{task_id_or_slug}",),
+    )
+    return str(row["task_id"]) if row is not None else None
+
+
+def _normalize_claim_token(raw: object, worktree_names: set[str]) -> str | None:
+    """Normalise one claim resource token to a worktree-relative path.
+
+    Returns None when the token does not narrow the write domain: free
+    text / ``task:<id>`` (no slash), or a token naming the worktree root
+    itself. Hand-spelled worktree prefixes are stripped —
+    ``.worktree/<slug>/src`` and ``<worktree-dir>/src`` both become
+    ``src`` — because rule 4 compares against worktree-relative paths,
+    so a prefixed token could otherwise never match and would deny
+    every write in the worker's own worktree. Only this task's own
+    worktree names are stripped; ``.worktree/<other-slug>/...`` stays
+    unmatchable (another worktree is outside the domain anyway).
+    """
+    tok = str(raw).strip().replace("\\", "/")
+    if "/" not in tok:
+        return None
+    tok = tok.rstrip("/")
+    while tok.startswith("./"):
+        tok = tok[2:].rstrip("/")
+    names = {os.path.normcase(n) for n in worktree_names if n}
+    parts = tok.split("/")
+    if (
+        len(parts) >= 2
+        and os.path.normcase(parts[0]) == os.path.normcase(".worktree")
+        and os.path.normcase(parts[1]) in names
+    ):
+        parts = parts[2:]
+    elif os.path.normcase(parts[0]) in names:
+        parts = parts[1:]
+    tok = "/".join(parts).rstrip("/")
+    while tok.startswith("./"):
+        tok = tok[2:].rstrip("/")
+    if not tok or tok == ".":
+        return None
+    return tok
+
+
+def _holding_tokens(
+    engine: Engine,
+    task_id: str | None,
+    worker_id: str | None,
+    worktree: str | None = None,
+    slug: str | None = None,
+) -> list[str]:
+    """Path tokens from the worker's holding claim on the task (rule 4),
+    normalised to worktree-relative paths.
+
+    Best effort: when the worker id is unknown, no tokens are returned and
+    rule 4 does not apply (rule 3 only) — another worker's tokens must never
+    widen this worker's domain.
+    """
+    if not task_id or not worker_id:
+        return []
+    full_task_id = _resolve_task_id(engine, task_id)
+    if full_task_id is None:
+        return []
+    rows = engine.fetchall(
+        """SELECT resource_tokens FROM claims WHERE task_id = %s AND worker_id = %s
+           AND status = ANY(%s)""",
+        (full_task_id, worker_id, ["DECLARED", "EXECUTING"]),
+    )
+    names = {slug or "", _short_slug(slug) if slug else ""}
+    if worktree:
+        names.add(os.path.basename(os.path.normpath(worktree)))
+    tokens: list[str] = []
+    for row in rows:
+        for raw in parse_json(row.get("resource_tokens")) or []:
+            tok = _normalize_claim_token(raw, names)
+            if tok is not None:
+                tokens.append(tok)
+    return sorted(set(tokens))
+
+
+# --- rule 2b: the kill gate -------------------------------------------------
+
+def _cfg_val(path: str, key: str) -> str:
+    """Parse one KEY=value line from a config file (never sourced — the file
+    is worker-writable and must not execute inside the guard)."""
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    value = ""
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith(key + "="):
+            value = line[len(key) + 1 :].strip().strip("\"'")
+    return value
+
+
+def _port_of_base(base: str) -> str:
+    m = re.match(r"^.*://(?:localhost|127\.0\.0\.1):(\d+)", base or "")
+    return m.group(1) if m else ""
+
+
+def _pid_holds_port(pid: int, port: int) -> bool:
+    """True if pid holds a LISTEN socket on the port (cross-platform)."""
+    return _pid_holds_port_impl(pid, port)
+
+
+def _verify_server_pid(pid: int, worktree: str, marker: str, port: str) -> str | None:
+    """Verify the pid IS the task's server, against LIVE process properties.
+    Returns None if verified, else the refusal reason. The pidfile's recorded
+    fields are never trusted — only live process properties."""
+    if not pid or pid <= 0:
+        return f"pid {pid!r} is not a number"
+    if not _pid_alive(pid):
+        return f"pid {pid} is not alive"
+    cmdline = _proc_cmdline(pid)
+    if marker not in cmdline:
+        return f"pid {pid} cmdline does not contain the server marker {marker!r}"
+    cwd = _proc_cwd(pid)
+    if os.path.isdir(worktree):
+        if not _under(cwd, worktree):
+            return f"pid {pid} cwd {cwd!r} is not under the task worktree {worktree}"
+    if port:
+        try:
+            port_no = int(port)
+        except ValueError:
+            return f"port {port!r} is not a number"
+        if not _pid_holds_port(pid, port_no):
+            return f"pid {pid} does not hold a LISTEN socket on port {port}"
+    return None
+
+
+def _kill_gate(
+    engine: Engine,
+    policy: dict[str, Any],
+    role: str,
+    slug: str,
+    command: str,
+    project_root: str,
+) -> tuple[bool, str]:
+    """Rule 2b. Returns (allowed, reason). A server.sh/server.ps1 stop is
+    gated, not denied outright; anything else with a kill word is denied."""
+    if role in ("helper", "scoper"):
+        return False, "helper/scoper may not stop servers — server lifecycle belongs to the plane"
+    # Parse: <...server.sh|server.ps1> <slug> stop [extra...]
+    words = _command_words(command)
+    srv_idx = next(
+        (i for i, w in enumerate(words)
+         if os.path.basename(w.replace("\\", "/")).lower() in ("server.sh", "server.ps1")),
+        None,
+    )
+    if srv_idx is None:
+        return False, "raw process killing blocked — stop a server only via server.sh or server.ps1 stop"
+    srv, rest = words[srv_idx], words[srv_idx + 1 :]
+    blessed = (policy.get("kill_gate") or {}).get("blessed") or []
+    srv_abs = _norm(srv, project_root)
+    blessed_paths = [os.path.join(project_root, b) for b in blessed]
+    # v7.0.4 Windows adaptation: the Windows mirror of the blessed server
+    # script is always allowed at its fixed .history/_bin/windows path, even
+    # when an existing DB row predates this platform entry.
+    if srv.lower().endswith("server.ps1"):
+        blessed_paths.append(os.path.join(project_root, ".history", "_bin", "windows", "server.ps1"))
+    blessed_abs = {_norm(p, project_root) for p in blessed_paths}
+    if not any(_same_path(srv_abs, p) for p in blessed_abs):
+        return False, f"only a blessed server script path may stop a server (got: {srv})"
+    tool_name = "server.ps1" if srv.lower().endswith("server.ps1") else "server.sh"
+    if len(rest) < 2 or rest[1] != "stop":
+        return False, f"{tool_name} usage: {tool_name} <slug> stop (got: {' '.join(rest) or '<none>'})"
+    if len(rest) > 2:
+        return False, f"{tool_name} stop takes no extra argument (no pid argument)"
+    cslug = rest[0].strip("'\"")
+    if role == "worker":
+        if not slug:
+            return False, "no task slug: cannot establish which server is yours"
+        if cslug != slug and cslug != _short_slug(slug):
+            return False, f"cannot stop another task's server (yours: {slug}, asked: {cslug})"
+    worktree = resolve_worktree(project_root, cslug)
+    # The pid: the task's server.pid (worktree first, then the v6-era task dir).
+    pid = ""
+    for cand in (
+        os.path.join(worktree, "server.pid"),
+        os.path.join(project_root, ".history", cslug, "server.pid"),
+    ):
+        pid = _cfg_val(cand, "pid")
+        if pid:
+            break
+    if not pid:
+        return False, f"no server pid recorded for {cslug!r} — nothing to stop"
+    marker = _cfg_val(os.path.join(worktree, "mt-config.env"), "MT_SERVER_MATCH") or _cfg_val(
+        os.path.join(project_root, ".history", "_bin", "api-config.env"), "MT_SERVER_MATCH"
+    )
+    if not marker or "<" in marker:
+        return False, "MT_SERVER_MATCH is not configured — cannot verify the server pid"
+    base = _cfg_val(os.path.join(worktree, "mt-config.env"), "MT_BASE") or _cfg_val(
+        os.path.join(project_root, ".history", "_bin", "api-config.env"), "MT_BASE_DEFAULT"
+    )
+    port = _port_of_base(base)
+    if not port:
+        for cand in (
+            os.path.join(worktree, "server.pid"),
+            os.path.join(project_root, ".history", cslug, "server.pid"),
+        ):
+            port = _cfg_val(cand, "port")
+            if port:
+                break
+    try:
+        pid_no = int(pid)
+    except ValueError:
+        return False, f"server pid {pid!r} is not a number"
+    reason = _verify_server_pid(pid_no, worktree, marker, port)
+    if reason is not None:
+        return False, f"server stop refused for {cslug!r}: {reason}"
+    return True, f"server stop verified for {cslug!r} (pid {pid_no})"
+
+
+# --- the engine -------------------------------------------------------------
+
+def guard_check(
+    engine: Engine,
+    tool: str,
+    path: str | None = None,
+    command: str | None = None,
+    cwd: str | None = None,
+    project_root: str | None = None,
+    role: str | None = None,
+    slug: str | None = None,
+    task_id: str | None = None,
+    agent_id: str | None = None,
+) -> dict[str, Any]:
+    """Evaluate one tool call against the guard policy.
+
+    Returns {"allowed": bool, "reason": str, "rule": str | None}. A denial is
+    logged to the audit trail (the caller is already connected). Raises if
+    the policy is not seeded — the CLI turns that into a deny (fail closed).
+    """
+    policy = load_policy(engine)
+    cwd = cwd or os.getcwd()
+    project_root = project_root or cwd
+    role = role or "plane"
+    slug = slug or ""
+    if tool not in GATED_TOOLS:
+        return {"allowed": True, "reason": f"tool {tool!r} is not gated", "rule": None}
+    apath = _norm(path, cwd) if path else ""
+    home = home_dir()
+
+    def deny(rule: str, reason: str) -> dict[str, Any]:
+        with engine.transaction():
+            record_audit(engine, "guard", agent_id or role, f"deny:{rule}", agent_id or role)
+        return {"allowed": False, "reason": reason, "rule": rule}
+
+    # --- rule 1: secrets + self-protection -------------------------------
+    secrets = policy.get("secrets") or {}
+    if apath:
+        for d in secrets.get("dirs") or []:
+            if _under(apath, _norm(_expand_home(d, home), cwd)):
+                return deny("rule-1", f"secret path blocked: {path}")
+        for suffix in secrets.get("suffixes") or []:
+            if apath.lower().endswith(str(suffix).lower()):
+                return deny("rule-1", f"secret path blocked: {path}")
+        for frag in secrets.get("basename_contains") or []:
+            if str(frag).lower() in os.path.basename(apath).lower():
+                return deny("rule-1", f"secret path blocked: {path}")
+        # Guard files (settings/hooks): protected from every role except
+        # helper — touching workflow files is the helper's job. The
+        # secrets dirs/suffixes above still apply to helper.
+        if tool in ("Edit", "Write") and role != "helper":
+            for gf in secrets.get("guard_files") or []:
+                gf_abs = _norm(os.path.join(project_root, gf), cwd)
+                gf_home = (
+                    _norm(_expand_home(gf, home), cwd)
+                    if str(gf).startswith("~")
+                    else _norm(os.path.join(home, gf), cwd)
+                )
+                if _same_path(apath, gf_abs) or _same_path(apath, gf_home) or _under(apath, gf_abs) or _under(apath, gf_home):
+                    return deny("rule-1", f"workflow guard files are not editable by agents: {path}")
+
+    # --- rule 2 / 2b: destructive shell ----------------------------------
+    if tool == "Bash" and command:
+        destructive = policy.get("destructive") or {}
+        for sub in destructive.get("substrings") or []:
+            if sub in command:
+                return deny("rule-2", f"destructive command blocked: {sub}")
+        for pattern in (_WIN_RECURSIVE_REMOVE_RE, _WIN_RMDIR_RE):
+            if pattern.search(command):
+                return deny("rule-2", "destructive recursive delete blocked")
+        for net in destructive.get("network_tools") or []:
+            if re.search(rf"(?i)(^|[\s;|&]){re.escape(net)}(?:\.exe)?[\s]", command):
+                hosts = destructive.get("network_allow_hosts") or []
+                if not any(str(h).lower() in command.lower() for h in hosts):
+                    return deny("rule-2", f"network fetch blocked: {net} only to localhost")
+        if _WIN_NETWORK_RE.search(command):
+            hosts = destructive.get("network_allow_hosts") or []
+            if not any(str(h).lower() in command.lower() for h in hosts):
+                return deny("rule-2", "network fetch blocked: PowerShell web cmdlets only to localhost")
+        server_stop = bool(
+            re.search(r"(?i)server\.(?:sh|ps1)\b", command)
+            and re.search(r"(?i)\bstop\b", command)
+        )
+        if _KILL_RE.search(command):
+            return deny(
+                "rule-2b",
+                "raw process killing blocked — stop a server only via server.sh or server.ps1 stop",
+            )
+        if server_stop:
+            allowed, reason = _kill_gate(engine, policy, role, slug, command, project_root)
+            if not allowed:
+                return deny("rule-2b", reason)
+
+    # --- rules 3 + 4: structural boundary + claim-row domain ------------
+    if tool in ("Edit", "Write"):
+        if not apath:
+            return {"allowed": True, "reason": "no path to check", "rule": None}
+        # Out-of-repo paths are outside the workflow's jurisdiction.
+        if not _under(apath, os.path.normpath(project_root)):
+            return {"allowed": True, "reason": "out-of-repo path", "rule": None}
+        scratch = (policy.get("scratch") or "0.scratch").strip("/")
+        if _under(apath, os.path.join(project_root, scratch)):
+            return {"allowed": True, "reason": "0.scratch/ reports", "rule": None}
+        domains = (policy.get("write_domains") or {}).get(role) or []
+        if role == "worker":
+            if not slug:
+                return deny("rule-3", "no task slug: run declare-role worker <slug> or run from the task worktree")
+            worktree = resolve_worktree(project_root, slug)
+            if _under(apath, worktree):
+                # Rule 4: the holding claim's path tokens, best effort.
+                tokens = _holding_tokens(
+                    engine, task_id or slug, agent_id, worktree=worktree, slug=slug
+                )
+                if tokens:
+                    rel = os.path.relpath(apath, worktree).replace("\\", "/").rstrip("/")
+                    normalized_tokens = [
+                        t.replace("\\", "/").rstrip("/") for t in tokens
+                    ]
+                    if not any(
+                        rel == t or rel.startswith(t + "/")
+                        for t in normalized_tokens
+                    ):
+                        return deny("rule-4", f"outside the claim-row write domain ({', '.join(tokens)}): {path}")
+                return {"allowed": True, "reason": "own worktree", "rule": None}
+            return deny("rule-3", f"outside your write domain (worktree {worktree}): {path}")
+        if role == "plane":
+            return deny("rule-3", f"plane may write only under 0.scratch/ (its state is in the DB): {path}")
+        if role == "scoper":
+            return deny("rule-3", f"scoper may write only under 0.scratch/ (its intake goes through the app): {path}")
+        if role == "helper":
+            # Denylist: everything except project files. Workflow-owned
+            # paths and files are allowed (settings/hooks included — see
+            # the rule-1 exemption); anything else in the repo is a
+            # project file and denied.
+            workflow_paths = policy.get("helper_workflow_paths") or [
+                ".workflow/", ".history/", ".claude/", ".codex/", ".agent/",
+                ".agents/", "0.scratch/", "docs/workflow/",
+            ]
+            for entry in workflow_paths:
+                if _under(apath, os.path.join(project_root, entry.strip("/\\"))):
+                    return {"allowed": True, "reason": f"helper workflow path: {entry}", "rule": None}
+            for pattern in policy.get("helper_files") or ["MEMORY.md", "*.local.json"]:
+                if fnmatch.fnmatch(os.path.basename(apath), pattern):
+                    return {"allowed": True, "reason": f"helper workflow file: {pattern}", "rule": None}
+            return deny(
+                "rule-3",
+                "helper may write workflow files only (.workflow/, .history/, "
+                ".claude/, .codex/, .agent/, .agents/, 0.scratch/, "
+                "docs/workflow/, MEMORY.md, *.local.json) — project files "
+                "are denied: " + str(path),
+            )
+    return {"allowed": True, "reason": "allowed", "rule": None}

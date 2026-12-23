@@ -1,0 +1,107 @@
+{
+  "app_version": "7.0.5",
+  "files": [
+    {
+      "src": "hooks/domain-guard.sh",
+      "dest": ".claude/hooks/domain-guard.sh",
+      "harness": "claude",
+      "sha256": "2c91f76fb5ae4f4b042bd8d47a80f07fdc108b9030aed831e5855b845a28ce67"
+    },
+    {
+      "src": "hooks/wake-gate.sh",
+      "dest": ".claude/hooks/wake-gate.sh",
+      "harness": "claude",
+      "sha256": "f97dc4188104fe357a1f1fedc214190895ac185f71436d9e81fc096f66f9cceb"
+    },
+    {
+      "src": "hooks/domain-guard-codex.sh",
+      "dest": ".codex/hooks/domain-guard.sh",
+      "harness": "codex",
+      "sha256": "6c59ae6703f4ec8bf1d0ecde88a95a76da5025b16bd767df41939c431ea8bfd3"
+    },
+    {
+      "src": "hooks/domain-guard.ps1",
+      "dest": ".claude/hooks/domain-guard.ps1",
+      "harness": "claude",
+      "sha256": "59fb0db0b4d4bb0edb11a4661bf8ced600c4d90b25467ce7ced50cf429e8fcf1"
+    },
+    {
+      "src": "hooks/wake-gate.ps1",
+      "dest": ".claude/hooks/wake-gate.ps1",
+      "harness": "claude",
+      "sha256": "a0542f35f2a47d7b4d1c89c1773ae5d0aef88ea9029f7294fca83f5fae6e191d"
+    },
+    {
+      "src": "hooks/domain-guard-codex.ps1",
+      "dest": ".codex/hooks/domain-guard.ps1",
+      "harness": "codex",
+      "sha256": "ba2d43bb166a4c806e82651d344e587de9e821e6f612d4de068dff78e29cf0cc"
+    },
+    {
+      "src": "boot-instruction.md",
+      "dest": ".workflow/boot-instruction.md",
+      "harness": "both",
+      "sha256": "092a4efbb7899f8ffc83e4a2ca932686e83da2dabb240c220edf3f303557c793"
+    },
+    {
+      "src": "commands/control-plane.md",
+      "dest": ".claude/commands/control-plane.md",
+      "harness": "claude",
+      "sha256": "56a64767819b2e17dbc0b37939c7d41ae0765bffa1e15a3c330ce05923d490b0"
+    },
+    {
+      "src": "commands/worker.md",
+      "dest": ".claude/commands/worker.md",
+      "harness": "claude",
+      "sha256": "8745badec2f14813b0bdc41b7137b7632609a654f484bfccec0cf4ba74ae4598"
+    },
+    {
+      "src": "commands/grill.md",
+      "dest": ".claude/commands/grill.md",
+      "harness": "claude",
+      "sha256": "cec3dda203cca28f74be22d2bd166bcce68aaf781862a44cde83385361135f53"
+    },
+    {
+      "src": "commands/helper.md",
+      "dest": ".claude/commands/helper.md",
+      "harness": "claude",
+      "sha256": "51e517026f9179e242758a279d42bd5a118f5679cd9433376d875e0f3dcbf2e5"
+    },
+    {
+      "src": "commands/shutdown.md",
+      "dest": ".claude/commands/shutdown.md",
+      "harness": "claude",
+      "sha256": "9bc3b3806e4eb7b7c165deec1d2b0c80e3e3594c6cfd91f7ff7ed8a07f2e843f"
+    },
+    {
+      "src": "codex/skills/control-plane/SKILL.md",
+      "dest": ".agents/skills/control-plane/SKILL.md",
+      "harness": "codex",
+      "sha256": "0f67186814606ad5b9bda229b09705725af73b4b075e22047a25f701ed85a418"
+    },
+    {
+      "src": "codex/skills/worker/SKILL.md",
+      "dest": ".agents/skills/worker/SKILL.md",
+      "harness": "codex",
+      "sha256": "1fa7c9a5428bbf62f1d964fbe4b1a01dbec3eba89d300046ed1360ce6a3bdad5"
+    },
+    {
+      "src": "codex/skills/grill/SKILL.md",
+      "dest": ".agents/skills/grill/SKILL.md",
+      "harness": "codex",
+      "sha256": "3a05cf980edd5ab7b3bd99a2858b5427fbf9a0851d1e649fd6c1879eaeff85e1"
+    },
+    {
+      "src": "codex/skills/helper/SKILL.md",
+      "dest": ".agents/skills/helper/SKILL.md",
+      "harness": "codex",
+      "sha256": "24bb421e85b573a3c7f5a66baf277c05cd9b597cf70c903fbd7bc535fd571acb"
+    },
+    {
+      "src": "codex/skills/shutdown/SKILL.md",
+      "dest": ".agents/skills/shutdown/SKILL.md",
+      "harness": "codex",
+      "sha256": "c76b337d8b9ddb911f6b65d88d19757b58a94e9052cd507d01afb3117ffb3132"
+    }
+  ]
+}

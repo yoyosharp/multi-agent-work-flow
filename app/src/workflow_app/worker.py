@@ -1,0 +1,1230 @@
+"""Worker tools — the worker acts, the tool executes and reports (design §4).
+
+Phase 4 ships: claim, submit_artifact, log_work, send_inbox, ask_qa,
+record_review, heartbeat, liveness, ack_decision, ack_notice. The plane stays the
+orchestrator; these tools are the worker's half of the contract.
+
+Role enforcement: claim, submit_artifact, log_work, send_inbox, ask_qa and
+record_review are worker-only (require_role). ack_decision and
+ack_notice are the addressed role's tools: the recipient role acks its
+own inbox rows (fix round 4) and notices — plane escalations and
+migration-era diff notices included, which previously could never be
+consumed and kept every wake passing the wake-gate. heartbeat is open to any registered agent (a plane heartbeats
+too). liveness is plane + worker (the plane checks a worker's liveness; a
+worker may check its own).
+
+Implementation choices inside decided contracts (not design decisions):
+(1) claim() is the worker's DECLARE. It requires the claimed phase to be
+the task's current phase — ratify() already refuses a claim whose phase
+does not match the task's phase ("the plane moves the task to the phase
+first, via transition"), so a claim on any other phase could never be
+ratified. A refused DECLARE is recorded as a DENIED claim row with the
+reason (DENIED is a claim status in the design's token lifecycle), so the
+refusal is visible in the audit trail. Two DECLAREs for the same
+task + phase are serialised with a transaction-level advisory lock on the
+task, so the first claim wins atomically; the loser is DENIED with the
+reason. Resource-token overlap with a holding claim on the same task is
+also DENIED — the design's "concurrency iff write domains AND resource
+tokens disjoint" rule, checked directly.
+(2) submit_artifact() requires the worker to hold a claim (DECLARED or
+EXECUTING) for the task + phase — the worker's write domain is its claimed
+phase. Row-kind artifacts (qa.md, review.md, manual-testing.md) are NOT
+submitted here: they live in their own tables and are recorded by their
+own tools (ask_qa, record_review, fill_decision in Phase 5); submitting
+one refuses with the tool to use. "impl-commits" / "fix-commits" /
+"TEST_-commits" take a JSON array of commit SHAs in content_ref (the
+convention prepare_delivery reads). Re-submitting an artifact updates the
+row (the latest content wins) — a fix round re-submits.
+(3) record_review() records the verdict in the reviews row — that verdict
+IS the gate verdict for the review phase — and notifies the plane with a
+notice (notice_type "review_recorded"). The task moving on or returning
+to fix is transition's job (blocked); record_review records the verdict,
+it does not move the task.
+(4) liveness() reports the two signals: heartbeat age and worklog time.
+Live = either signal within stale_after (ladder.stale_after, default 30
+minutes) — one signal covers the other. Phase 6 builds the watcher that
+acts on this; Phase 4 ships the read side.
+(5) Audit: claim, submit_artifact, record_review and ack_decision are
+audited (they change governance state: claims, artifacts, review verdicts,
+decision consumption). log_work, send_inbox, ask_qa and heartbeat are NOT
+audited — the row they create IS the record (worklog / inbox / qa / agents
+are append-only tables with timestamps); auditing them would double-write
+message traffic into the governance log.
+(6) ask_qa() creates the question (status OPEN). No tool answers it yet:
+the design's tool list has ask_qa for the worker and no answer tool for
+the plane — the plane answers through the board / inbox, or a future
+tool. Noted in the build log as an observation, not a block.
+
+What Phase 4 does NOT verify: the full task run to DONE (create -> claim
+-> ... -> DONE). transition is blocked by the user's undecided phase ->
+status rule, so the task's phase never moves and the run cannot complete.
+Each tool below is verified individually (unit tests + live stdio); the
+full run is verified when the transition rule is decided.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from typing import Any
+
+from workflow_app.audit import record_audit
+from workflow_app.db import Engine, epoch_to_iso, now_epoch, parse_json, parse_json_fields, serialise_row, use_actor
+from workflow_app.stale import PARKED_STATUS, require_not_parked, touch_task
+from workflow_app.evidence import tokens_overlap
+from workflow_app.pause import node_pause_state, require_agent_not_paused
+from workflow_app.roles import ROLES, RoleError, require_role
+
+# Statuses in which a claim counts as holding the task + phase.
+HOLDING_CLAIM_STATUSES = ("DECLARED", "EXECUTING")
+
+# Review verdicts (the design's gate verdicts for a review slot).
+REVIEW_VERDICTS = ("PASS", "FAIL")
+
+# Row-kind artifacts and the tool that records each one (submit_artifact
+# refuses these — see the module docstring).
+ROW_ARTIFACT_TOOLS = {
+    "qa.md": "ask_qa",
+    "review.md": "record_review",
+    "manual-testing.md": "fill_decision (Phase 5)",
+}
+
+# Document artifacts whose content_ref is a JSON array of commit SHAs.
+COMMIT_LIST_ARTIFACTS = ("impl-commits", "fix-commits", "TEST_-commits")
+
+# Artifact size budget (2026-12-21): submit_artifact warns — never
+# refuses — when an artifact exceeds the configured budget. The value
+# lives in config (artifact_budget_chars, global default seeded,
+# project row overrides); a charter line `artifact_budget_chars: <n>`
+# in task.goal overrides both. This constant is only the fallback
+# when no config row exists (pre-0029 DB).
+DEFAULT_ARTIFACT_BUDGET_CHARS = 8000
+_CHARTER_BUDGET_RE = re.compile(r"artifact_budget_chars\s*[:=]\s*(\d+)")
+
+
+def _serialise(row: dict[str, Any]) -> dict[str, Any]:
+    """Make a DB row JSON-serializable (datetimes / epoch ints -> ISO strings)."""
+    return serialise_row(row) or {}
+
+
+def _task_or_raise(engine: Engine, task_id: str) -> dict[str, Any]:
+    task = engine.fetchone(
+        """SELECT task_id, project_id, form_id, form_version, status, phase, goal
+           FROM tasks WHERE task_id = %s""",
+        (task_id,),
+    )
+    if task is None:
+        raise ValueError(f"no such task: {task_id!r}")
+    return task
+
+
+def _form(engine: Engine, form_id: str, form_version: int) -> dict[str, Any]:
+    row = engine.fetchone(
+        """SELECT form_id, form_version, phases, gates, artifacts
+           FROM forms WHERE form_id = %s AND form_version = %s""",
+        (form_id, form_version),
+    )
+    if row is None:
+        raise ValueError(f"no such form: {form_id!r} (version {form_version})")
+    # The form's JSON columns are stored as TEXT (design §3.1): parse them
+    # back into lists at the fetch site.
+    return parse_json_fields(row, "phases", "gates", "artifacts")
+
+
+def _phase_names(form: dict[str, Any]) -> list[str]:
+    return [entry.get("phase") for entry in form.get("phases") or []]
+
+
+def _ladder_value(engine: Engine, key: str, default: int) -> int:
+    """A ladder constant from the global config, falling back to the default."""
+    row = engine.fetchone(
+        "SELECT config_value FROM config WHERE scope = 'global' AND config_key = %s",
+        (f"ladder.{key}",),
+    )
+    if row is None:
+        return default
+    try:
+        return int(row["config_value"])
+    except (TypeError, ValueError):
+        return default
+
+
+def _worker_stale(engine: Engine, worker_id: str, stale_after: int) -> bool:
+    """True when a worker is stale by BOTH liveness signals — the same
+    two-signal rule liveness() reports (heartbeat age and worklog time,
+    live = either within stale_after). No signal at all counts as stale:
+    a worker that never heartbeated and never logged work is not live.
+    Time is epoch seconds (design §3.1): ages are plain integer arithmetic.
+    """
+    now = now_epoch()
+    agent = engine.fetchone(
+        "SELECT last_heartbeat FROM agents WHERE agent_id = %s", (worker_id,)
+    )
+    hb_minutes = (
+        (now - agent["last_heartbeat"]) / 60
+        if agent is not None and agent.get("last_heartbeat") is not None else None
+    )
+    wl = engine.fetchone(
+        "SELECT MAX(created_at) AS at FROM worklog WHERE agent_id = %s",
+        (worker_id,),
+    )
+    wl_minutes = (
+        (now - wl["at"]) / 60
+        if wl is not None and wl.get("at") is not None else None
+    )
+    live = (
+        (hb_minutes is not None and hb_minutes <= stale_after)
+        or (wl_minutes is not None and wl_minutes <= stale_after)
+    )
+    return not live
+
+
+def _take_over_stale(engine: Engine, claim_id: int, worker_id: str) -> None:
+    """Mark a holding claim STALE (its worker is stale by both signals) and
+    audit the takeover. The plane may then spawn a replacement for the dead
+    worker; the stale claim no longer blocks a new claim."""
+    engine.execute(
+        "UPDATE claims SET status = 'STALE' WHERE claim_id = %s", (claim_id,)
+    )
+    record_audit(engine, "claim", str(claim_id), "claim:stale", worker_id)
+
+
+def _holding_claim(engine: Engine, task_id: str, phase: str) -> dict[str, Any] | None:
+    """A holding claim (DECLARED / EXECUTING) for the task + phase, if any."""
+    return engine.fetchone(
+        """SELECT claim_id, worker_id, phase, resource_tokens, status, reason
+           FROM claims WHERE task_id = %s AND phase = %s AND status = ANY(%s)
+           ORDER BY claim_id DESC LIMIT 1""",
+        (task_id, phase, list(HOLDING_CLAIM_STATUSES)),
+    )
+
+
+# ---------------------------------------------------------------------------
+# claim — the worker's DECLARE
+# ---------------------------------------------------------------------------
+
+
+def claim(
+    engine: Engine,
+    task_id: str,
+    phase: str,
+    resource_tokens: list[str] | None = None,
+    reason: str | None = None,
+    agent_id: str | None = None,
+) -> dict[str, Any]:
+    """Claim one phase of one task (worker-only). The DECLARE.
+
+    Granted atomically (status DECLARED, awaiting the plane's ratify), or
+    DENIED with a reason when a holding claim already covers the task +
+    phase or the resource tokens overlap a holding claim on the same task.
+    A refused DECLARE is recorded as a DENIED claim row. The claim's phase
+    must be the task's current phase (ratify refuses any other phase).
+    Contract: agent_id is mandatory (omitting it derives the caller as
+    plane and require_role refuses); reason is required; resource_tokens
+    are write-domain path tokens — empty/absent defaults to a task token
+    (see below).
+    Liveness atomic takeover (Phase 6): a holding claim whose worker is
+    stale by BOTH liveness signals goes STALE and does not block a new
+    claim — the plane may spawn a replacement for the dead worker. A live
+    worker's claim still blocks.
+    """
+    use_actor(agent_id or "worker")
+    require_role(engine, agent_id, "worker")
+    # Node pause: no new claims on a paused node. Finishing-step
+    # writes (submit_artifact / log_work) stay open for the wind-down.
+    require_agent_not_paused(engine, agent_id, "claim")
+    task = _task_or_raise(engine, task_id)
+    require_not_parked(task)
+    form = _form(engine, task["form_id"], task["form_version"])
+    if phase not in _phase_names(form):
+        raise ValueError(
+            f"phase {phase!r} is not in form {task['form_id']!r}'s phases"
+        )
+    if phase != task["phase"]:
+        raise ValueError(
+            f"task {task_id!r} is at phase {task['phase']!r}, not {phase!r}; "
+            "the plane moves the task to the phase first, via transition"
+        )
+    tokens = [str(t).strip() for t in (resource_tokens or []) if str(t).strip()]
+    tokens_defaulted = False
+    if not tokens:
+        # Default token derived from the task identity (first-day fix,
+        # 2026-12-17): an empty token list deadlocked a correct claim.
+        # "task:<id>" carries no "/", so guard rule 4 ignores it and
+        # rule 3 (the worktree) is the write domain; overlap checks
+        # still serialise claims on the same task. Pass explicit
+        # write-domain path tokens (e.g. ["src/feature/"]) to narrow
+        # the domain under rule 4.
+        tokens = [f"task:{task_id}"]
+        tokens_defaulted = True
+    if not (reason or "").strip():
+        raise ValueError(
+            "claim needs a reason (the evidence) — pass reason=<why this "
+            "worker, this phase, now>"
+        )
+    worker_id = agent_id
+    # Claim binding (design §2.5, item 3): a worker claims only the task it
+    # declared at declare_role; a worker with no declared task_id claims
+    # nothing. An unregistered caller (agent_id None) is refused by
+    # require_role above — a claim always comes from a registered worker.
+    declared = engine.fetchone(
+        "SELECT task_id FROM agents WHERE agent_id = %s", (worker_id,)
+    )
+    declared_task = declared.get("task_id") if declared is not None else None
+    if declared_task is None:
+        raise ValueError(
+            "this worker has not declared a task — declare_role with "
+            "task_id first; a worker with no declared task_id claims nothing"
+        )
+    if declared_task != task_id:
+        raise ValueError(
+            f"this worker declared task {declared_task!r}, not {task_id!r} — "
+            "a worker claims only the task it declared"
+        )
+    stale_after = _ladder_value(engine, "stale_after", 30)
+    with engine.transaction():
+        # Serialise concurrent DECLAREs for this task: the first claim wins.
+        engine.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))", (f"claim:{task_id}",)
+        )
+        denied_reason: str | None = None
+        holding = _holding_claim(engine, task_id, phase)
+        if holding is not None:
+            if _worker_stale(engine, holding["worker_id"], stale_after):
+                # Atomic takeover: the dead worker's claim goes STALE and
+                # no longer blocks.
+                _take_over_stale(engine, holding["claim_id"], holding["worker_id"])
+            else:
+                denied_reason = (
+                    f"claim {holding['claim_id']} by {holding['worker_id']} already "
+                    f"holds task {task_id!r} phase {phase!r} ({holding['status']})"
+                )
+        if denied_reason is None:
+            for other in engine.fetchall(
+                """SELECT claim_id, worker_id, resource_tokens FROM claims
+                   WHERE task_id = %s AND status = ANY(%s)""",
+                (task_id, list(HOLDING_CLAIM_STATUSES)),
+            ):
+                if _worker_stale(engine, other["worker_id"], stale_after):
+                    _take_over_stale(engine, other["claim_id"], other["worker_id"])
+                    continue
+                # Path-prefix overlap (evidence.tokens_overlap): resource
+                # tokens are path prefixes, so ["src/"] and ["src/a.py"]
+                # overlap even though they are not equal strings.
+                other_tokens = parse_json(other.get("resource_tokens")) or []
+                overlap = tokens_overlap(tokens, other_tokens)
+                if overlap:
+                    denied_reason = (
+                        f"resource tokens overlap claim {other['claim_id']}: "
+                        f"{', '.join(overlap)}"
+                    )
+                    break
+        if denied_reason is not None:
+            row = engine.fetchone(
+                """INSERT INTO claims (task_id, worker_id, phase, resource_tokens,
+                                       status, reason, created_at)
+                   VALUES (%s, %s, %s, %s, 'DENIED', %s, %s)
+                   RETURNING claim_id, task_id, worker_id, phase, resource_tokens,
+                             status, reason""",
+                (task_id, worker_id, phase, json.dumps(tokens), denied_reason, now_epoch()),
+            )
+            assert row is not None
+            touch_task(engine, task_id, worker_id or "worker")
+            record_audit(engine, "claim", str(row["claim_id"]), "claim:denied",
+                         worker_id or "worker")
+            return _serialise({
+                **row,
+                "resource_tokens": parse_json(row.get("resource_tokens")),
+                "resource_tokens_defaulted": tokens_defaulted,
+                "granted": False,
+            })
+        row = engine.fetchone(
+            """INSERT INTO claims (task_id, worker_id, phase, resource_tokens,
+                                   status, reason, created_at)
+               VALUES (%s, %s, %s, %s, 'DECLARED', %s, %s)
+               RETURNING claim_id, task_id, worker_id, phase, resource_tokens,
+                         status, reason""",
+            (task_id, worker_id, phase, json.dumps(tokens), reason, now_epoch()),
+        )
+        assert row is not None
+        touch_task(engine, task_id, worker_id or "worker")
+        record_audit(engine, "claim", str(row["claim_id"]), "claim:granted",
+                     worker_id or "worker")
+        return _serialise({
+            **row,
+            "resource_tokens": parse_json(row.get("resource_tokens")),
+            "resource_tokens_defaulted": tokens_defaulted,
+            "granted": True,
+        })
+
+
+# ---------------------------------------------------------------------------
+# submit_artifact
+# ---------------------------------------------------------------------------
+
+
+def _normalise_content_ref(
+    engine: Engine, task: dict[str, Any], content_ref: str, agent_id: str | None
+) -> str:
+    """Normalise an artifact's content_ref so it resolves from another node
+    (design §2.5, item 8 — task memory is advice only: if the memory points
+    to a resource, the resource must be shared so it resolves elsewhere).
+
+    The rule: an absolute path that exists on this node and is under the
+    task's project repo (project_locations for the worker's node) is stored
+    repo-relative — the repo path differs per node, the relative path does
+    not. An absolute path that exists but is NOT under the repo is refused:
+    it cannot resolve anywhere else. An absolute path that does not exist
+    (a synthetic ref, e.g. /eval/plan.md) passes through unchanged, as do
+    relative paths (already repo-relative by convention) and commit-list
+    artifacts (SHAs resolve via git anywhere). When the worker's node or
+    the repo location is unknown, nothing can be verified — the ref passes
+    through unchanged.
+    """
+    ref = str(content_ref)
+    if not os.path.isabs(ref):
+        return ref
+    if not os.path.exists(ref):
+        return ref
+    worker = None
+    if agent_id is not None:
+        worker = engine.fetchone(
+            "SELECT node_id FROM agents WHERE agent_id = %s", (agent_id,)
+        )
+    node_id = worker.get("node_id") if worker is not None else None
+    if node_id is None:
+        return ref
+    location = engine.fetchone(
+        """SELECT repo FROM project_locations
+           WHERE project_id = %s AND node_id = %s""",
+        (task["project_id"], node_id),
+    )
+    repo = location.get("repo") if location is not None else None
+    if not repo:
+        return ref
+    repo_abs = os.path.abspath(repo)
+    ref_abs = os.path.abspath(ref)
+    try:
+        rel = os.path.relpath(ref_abs, repo_abs)
+    except ValueError:
+        raise ValueError(
+            f"content_ref {ref!r} is not under the project repo {repo_abs!r} "
+            "— it cannot resolve from another node"
+        ) from None
+    if rel.startswith(".." + os.sep) or rel == "..":
+        raise ValueError(
+            f"content_ref {ref!r} is not under the project repo {repo_abs!r} "
+            "— it cannot resolve from another node"
+        )
+    return rel
+
+
+def resolve_artifact_ref(
+    engine: Engine, task_id: str, name: str, node_id: str | None = None
+) -> str:
+    """Resolve an artifact's content_ref to this node's absolute path.
+
+    A repo-relative ref resolves against this node's repo for the task's
+    project (project_locations); commit-list artifacts (SHAs) and
+    absolute or synthetic refs are returned unchanged — SHAs resolve via
+    git anywhere, and an absolute path that exists here is already usable.
+    Raises when a repo-relative ref needs a repo location this node does
+    not have. The ref is advice, not a guarantee: the caller still checks
+    the file exists before trusting it.
+    """
+    row = engine.fetchone(
+        """SELECT a.content_ref, t.project_id FROM artifacts a
+           JOIN tasks t ON t.task_id = a.task_id
+           WHERE a.task_id = %s AND a.name = %s
+           ORDER BY a.artifact_id DESC LIMIT 1""",
+        (task_id, name),
+    )
+    if row is None or not row.get("content_ref"):
+        raise ValueError(f"no artifact {name!r} recorded for task {task_id!r}")
+    ref = str(row["content_ref"])
+    if name in COMMIT_LIST_ARTIFACTS:
+        return ref
+    if os.path.isabs(ref):
+        return ref
+    if node_id is not None:
+        location = engine.fetchone(
+            """SELECT repo FROM project_locations
+               WHERE project_id = %s AND node_id = %s""",
+            (row["project_id"], node_id),
+        )
+    else:
+        location = engine.fetchone(
+            """SELECT repo FROM project_locations
+               WHERE project_id = %s ORDER BY node_id LIMIT 1""",
+            (row["project_id"],),
+        )
+    repo = location.get("repo") if location is not None else None
+    if not repo:
+        raise ValueError(
+            f"project {row['project_id']!r} has no repo location on node "
+            f"{node_id!r}" if node_id is not None else
+            f"project {row['project_id']!r} has no repo location on any node"
+            " — the repo-relative ref cannot be resolved here"
+        )
+    return os.path.join(repo, ref)
+
+
+def _artifact_budget_chars(engine: Engine, task: dict[str, Any]) -> int:
+    """The size budget for this task's artifacts: charter line in
+    task.goal wins, then project config row, then global, then the
+    built-in default (pre-0029 DB with no config row)."""
+    match = _CHARTER_BUDGET_RE.search(task.get("goal") or "")
+    if match:
+        budget = int(match.group(1))
+        if budget > 0:
+            return budget
+    rows = engine.fetchall(
+        """SELECT scope, config_value FROM config
+           WHERE config_key = 'artifact_budget_chars'
+             AND (scope = 'global' OR project_id = %s)
+           ORDER BY scope""",
+        (task["project_id"],),
+    )
+    value: Any = None
+    for row in rows:  # global first, project overwrites
+        value = parse_json(row.get("config_value"))
+    try:
+        budget = int(value) if value is not None else DEFAULT_ARTIFACT_BUDGET_CHARS
+    except (TypeError, ValueError):
+        return DEFAULT_ARTIFACT_BUDGET_CHARS
+    return budget if budget > 0 else DEFAULT_ARTIFACT_BUDGET_CHARS
+
+
+def _artifact_content_size(
+    engine: Engine, task: dict[str, Any], name: str,
+    content_ref: str, agent_id: str | None, budget: int,
+) -> int | None:
+    """Measured artifact size in chars, or None when unmeasurable.
+
+    Inline document refs (newline in the ref, per the board's rule)
+    measure as their own length. File refs stat when readable on this
+    node — absolute as-is, repo-relative against the worker node's
+    repo for the project (any node's repo as fallback). Commit lists
+    are SHA arrays, not prose: unmeasured. A non-file ref longer than
+    any plausible path is an inline document without newlines and
+    measures as its length; a short unreadable ref is skipped.
+    """
+    if name in COMMIT_LIST_ARTIFACTS:
+        return None
+    ref = str(content_ref)
+    if "\n" in ref:
+        return len(ref)
+    candidates: list[str] = []
+    if os.path.isabs(ref):
+        candidates.append(ref)
+    else:
+        node_id = None
+        if agent_id is not None:
+            worker = engine.fetchone(
+                "SELECT node_id FROM agents WHERE agent_id = %s", (agent_id,)
+            )
+            node_id = worker.get("node_id") if worker is not None else None
+        locations = engine.fetchall(
+            """SELECT repo FROM project_locations WHERE project_id = %s
+               ORDER BY (node_id = %s) DESC, node_id""",
+            (task["project_id"], node_id),
+        )
+        candidates.extend(
+            os.path.join(loc["repo"], ref) for loc in locations if loc.get("repo")
+        )
+        candidates.append(ref)
+    for candidate in candidates:
+        try:
+            if os.path.isfile(candidate):
+                with open(candidate, "r", encoding="utf-8", errors="replace") as handle:
+                    return sum(
+                        len(chunk)
+                        for chunk in iter(lambda: handle.read(65536), "")
+                    )
+        except OSError:
+            continue
+    return len(ref) if len(ref) > budget else None
+
+
+def _artifact_budget_warning(
+    engine: Engine, task: dict[str, Any], name: str,
+    content_ref: str, agent_id: str | None,
+) -> dict[str, Any] | None:
+    """Warning fields when the artifact exceeds its budget, else None.
+
+    Never raises: the submission is already recorded when this runs,
+    and a measuring failure must not turn a recorded submit into an
+    error the worker retries against.
+    """
+    try:
+        budget = _artifact_budget_chars(engine, task)
+        size = _artifact_content_size(engine, task, name, content_ref, agent_id, budget)
+    except Exception:
+        return None
+    if size is None or size <= budget:
+        return None
+    return {
+        "artifact_size_chars": size,
+        "artifact_budget_chars": budget,
+        "warning": (
+            f"artifact {name!r} is {size} chars, over the {budget}-char "
+            "budget — trim to the point (verdict first, evidence by "
+            "pointer, cut bullets that change no decision) and resubmit, "
+            "or keep the size only when the evidence load genuinely "
+            "requires it and say so in the artifact; the submission is "
+            "recorded, not refused"
+        ),
+    }
+
+
+def submit_artifact(
+    engine: Engine,
+    task_id: str,
+    name: str,
+    phase: str | None = None,
+    content_ref: str | None = None,
+    agent_id: str | None = None,
+) -> dict[str, Any]:
+    """Submit a document artifact for a phase (worker-only).
+
+    The artifact must be declared in the task's form; row-kind artifacts
+    are recorded by their own tools, not here. The worker must hold a claim
+    (DECLARED or EXECUTING) for the task + phase. Re-submitting updates
+    the row (the latest content wins). One exception: a MISSING artifact
+    of an earlier phase may be backfilled by the worker holding the
+    task's current-phase claim (imported tasks resumed past a phase;
+    commit lists are not imported).
+
+    Size budget (2026-12-21): an artifact over the configured
+    artifact_budget_chars still records; the result carries a warning
+    naming size vs budget with the trim instruction. Never a refusal —
+    evidence-heavy artifacts may legitimately exceed.
+    """
+    use_actor(agent_id or "worker")
+    require_role(engine, agent_id, "worker")
+    task = _task_or_raise(engine, task_id)
+    require_not_parked(task)
+    form = _form(engine, task["form_id"], task["form_version"])
+    by_name = {art.get("name"): art for art in form.get("artifacts") or []}
+    art = by_name.get(name)
+    if art is None:
+        raise ValueError(
+            f"artifact {name!r} is not declared in form {task['form_id']!r}'s "
+            "artifacts[] — the tool validates against the task's form"
+        )
+    if art.get("kind") == "row":
+        tool = ROW_ARTIFACT_TOOLS.get(name, "its own tool")
+        raise ValueError(
+            f"artifact {name!r} is a row-kind artifact — it is recorded by "
+            f"{tool}, not submit_artifact"
+        )
+    effective_phase = phase or art.get("phase")
+    if effective_phase != art.get("phase"):
+        raise ValueError(
+            f"artifact {name!r} belongs to phase {art.get('phase')!r}, "
+            f"not {effective_phase!r}"
+        )
+    if content_ref is None or not str(content_ref).strip():
+        raise ValueError("submit_artifact needs a content_ref — example: submit_artifact(task_id='<task>', name='plan.md', content_ref='.history/<task>/plan.md', agent_id='<your agent_id>')")
+    if name in COMMIT_LIST_ARTIFACTS:
+        try:
+            shas = json.loads(content_ref)
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"artifact {name!r} takes a JSON array of commit SHAs as "
+                "content_ref"
+            ) from None
+        if not isinstance(shas, list) or not all(
+            isinstance(sha, str) and sha.strip() for sha in shas
+        ):
+            raise ValueError(
+                f"artifact {name!r} takes a JSON array of commit SHAs as "
+                "content_ref"
+            )
+    else:
+        # Shared resources (design §2.5, item 8): an absolute path under
+        # the repo is stored repo-relative so it resolves from another
+        # node; an absolute path outside the repo is refused.
+        content_ref = _normalise_content_ref(engine, task, content_ref, agent_id)
+    holding = _holding_claim(engine, task_id, effective_phase)
+    backfill = False
+    if holding is None or holding.get("worker_id") != agent_id:
+        # Backfill (importer remediation, first-day fix 2026-12-17): an
+        # imported task resumed past a phase can be missing that phase's
+        # required artifacts (commit lists are not imported), and no one
+        # can claim the old phase to submit them — transition/ratify
+        # would refuse forever. A worker holding the claim on the task's
+        # CURRENT phase may submit a MISSING artifact of an earlier
+        # phase. Existing artifacts are never overwritten this way, and
+        # the artifact must still be submitted with real content, so
+        # DONE criteria are unchanged for non-imported tasks.
+        phase_order = _phase_names(form)
+        existing_artifact = engine.fetchone(
+            "SELECT 1 AS ok FROM artifacts WHERE task_id = %s AND name = %s",
+            (task_id, name),
+        )
+        current_holding = _holding_claim(engine, task_id, task["phase"])
+        if (
+            existing_artifact is None
+            and current_holding is not None
+            and current_holding.get("worker_id") == agent_id
+            and effective_phase in phase_order
+            and task["phase"] in phase_order
+            and phase_order.index(effective_phase)
+            <= phase_order.index(task["phase"])
+        ):
+            backfill = True
+        else:
+            raise ValueError(
+                f"no holding claim for task {task_id!r} phase "
+                f"{effective_phase!r} by this worker — claim the phase "
+                "first (a missing earlier-phase artifact may be "
+                "backfilled by the worker holding the task's current "
+                "phase claim)"
+            )
+    with engine.transaction():
+        existing = engine.fetchone(
+            """SELECT artifact_id FROM artifacts WHERE task_id = %s AND name = %s
+               ORDER BY artifact_id DESC LIMIT 1""",
+            (task_id, name),
+        )
+        if existing is None:
+            row = engine.fetchone(
+                """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref, created_at)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s)
+                   RETURNING artifact_id, task_id, name, phase, kind, required,
+                             content_ref, created_at""",
+                (task_id, name, effective_phase, art.get("kind"),
+                 bool(art.get("required")), content_ref, now_epoch()),
+            )
+        else:
+            engine.execute(
+                """UPDATE artifacts SET phase = %s, kind = %s, required = %s,
+                                  content_ref = %s
+                   WHERE artifact_id = %s""",
+                (effective_phase, art.get("kind"), bool(art.get("required")),
+                 content_ref, existing["artifact_id"]),
+            )
+            row = engine.fetchone(
+                """SELECT artifact_id, task_id, name, phase, kind, required,
+                          content_ref, created_at
+                   FROM artifacts WHERE artifact_id = %s""",
+                (existing["artifact_id"],),
+            )
+        assert row is not None
+        touch_task(engine, task_id, agent_id or "worker")
+        record_audit(engine, "artifact", str(row["artifact_id"]),
+                     f"backfill:{name}" if backfill else f"submit:{name}",
+                     agent_id or "worker")
+    result = _serialise(row)
+    warning = _artifact_budget_warning(engine, task, name, content_ref, agent_id)
+    if warning is not None:
+        result.update(warning)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# log_work / send_inbox / ask_qa
+# ---------------------------------------------------------------------------
+
+
+def log_work(
+    engine: Engine, task_id: str, entry: str, agent_id: str | None = None
+) -> dict[str, Any]:
+    """Append a worklog entry (worker-only).
+
+    The worklog entry is the record itself (and the second liveness
+    signal), so it is not also written to the audit trail. A worker may
+    log before claiming — e.g. while reading the task — so no claim is
+    required.
+    """
+    use_actor(agent_id or "worker")
+    require_role(engine, agent_id, "worker")
+    require_not_parked(_task_or_raise(engine, task_id))
+    if not (entry or "").strip():
+        raise ValueError("log_work needs a non-empty entry — example: log_work(task_id='<task>', entry='<what changed>', agent_id='<your agent_id>')")
+    with engine.transaction():
+        row = engine.fetchone(
+            """INSERT INTO worklog (task_id, agent_id, entry, created_at)
+               VALUES (%s, %s, %s, %s)
+               RETURNING worklog_id, task_id, agent_id, entry, created_at""",
+            (task_id, agent_id, entry, now_epoch()),
+        )
+        touch_task(engine, task_id, agent_id or "worker")
+    assert row is not None
+    return _serialise(row)
+
+
+def send_inbox(
+    engine: Engine,
+    task_id: str,
+    recipient_role: str,
+    message_type: str,
+    body: dict[str, Any] | None = None,
+    agent_id: str | None = None,
+) -> dict[str, Any]:
+    """Send an inbox message (worker-only). The entry starts HELD.
+
+    A plain message (no decision_id in the body) is acked directly from
+    HELD by the addressed role (ack_decision below); the HELD -> RELEASED
+    human release machine applies to gate-decision entries only
+    (fill_decision, Phase 5). The inbox row is the record itself, so it is
+    not also written to the audit trail.
+    """
+    use_actor(agent_id or "worker")
+    require_role(engine, agent_id, "worker")
+    require_not_parked(_task_or_raise(engine, task_id))
+    if recipient_role not in ROLES:
+        raise RoleError(
+            f"unknown recipient role: {recipient_role!r} "
+            f"(expected one of {', '.join(ROLES)})"
+        )
+    if not (message_type or "").strip():
+        raise ValueError("send_inbox needs a message_type — example: send_inbox(task_id='<task>', recipient_role='plane', message_type='status', body={'text': '...'}, agent_id='<your agent_id>')")
+    if body is not None and not isinstance(body, dict):
+        raise ValueError("send_inbox body must be a JSON object — example: body={'text': '...'}")
+    with engine.transaction():
+        row = engine.fetchone(
+            """INSERT INTO inbox (task_id, sender, recipient_role, message_type, body, status, created_at)
+               VALUES (%s, %s, %s, %s, %s, 'HELD', %s)
+               RETURNING inbox_id, task_id, sender, recipient_role, message_type,
+                         body, status, created_at""",
+            (task_id, agent_id, recipient_role, message_type, json.dumps(body or {}), now_epoch()),
+        )
+        touch_task(engine, task_id, agent_id or "worker")
+    assert row is not None
+    return _serialise({**row, "body": parse_json(row.get("body"))})
+
+
+def ask_qa(
+    engine: Engine, task_id: str, question: str, agent_id: str | None = None,
+    slot_ref: str | None = None, human_trigger: str | None = None,
+) -> dict[str, Any]:
+    """Ask a question (worker-only). The entry starts OPEN, answer NULL.
+
+    Decisiveness (v7.0.5): on a form-v1 task, surfacing a Qn to the
+    human is refused unless worker + plane failed attempts are on
+    record for the slot (resolve_slot) or a declared human trigger
+    applies (human-only information). Form-v0 tasks are grandfathered.
+    slot_ref names the Qn (e.g. "3" for Q3); without one the question
+    text itself is the slot identity.
+    """
+    use_actor(agent_id or "worker")
+    require_role(engine, agent_id, "worker")
+    task = _task_or_raise(engine, task_id)
+    require_not_parked(task)
+    if not (question or "").strip():
+        raise ValueError("ask_qa needs a non-empty question — example: ask_qa(task_id='<task>', question='<question>', agent_id='<your agent_id>', slot_ref='Q1')")
+    from workflow_app.decisiveness import check_escalation
+
+    check_escalation(engine, task, "Q", slot_ref or question.strip(),
+                     human_trigger)
+    with engine.transaction():
+        row = engine.fetchone(
+            """INSERT INTO qa (task_id, question, answer, status, phase, created_at)
+               VALUES (%s, %s, NULL, 'OPEN', %s, %s)
+               RETURNING qa_id, task_id, question, answer, status, phase, created_at""",
+            (task_id, question, task.get("phase"), now_epoch()),
+        )
+        touch_task(engine, task_id, agent_id or "worker")
+    assert row is not None
+    return _serialise(row)
+
+
+# ---------------------------------------------------------------------------
+# record_review
+# ---------------------------------------------------------------------------
+
+
+def record_review(
+    engine: Engine,
+    review_id: int,
+    verdict: str,
+    findings: list[dict[str, Any]] | None = None,
+    agent_id: str | None = None,
+) -> dict[str, Any]:
+    """Record a review verdict (worker-only — the reviewer).
+
+    The slot is reserved by request_review (plane-only); the verdict is
+    recorded once. The verdict IS the gate verdict for the review phase.
+    The plane is notified with a notice (notice_type "review_recorded").
+    The task moving on or returning to fix is transition's job.
+    """
+    use_actor(agent_id or "worker")
+    require_role(engine, agent_id, "worker")
+    if verdict not in REVIEW_VERDICTS:
+        raise ValueError(
+            f"verdict must be one of {', '.join(REVIEW_VERDICTS)}, got {verdict!r}"
+        )
+    findings = findings if findings is not None else []
+    if not isinstance(findings, list) or not all(
+        isinstance(finding, dict) for finding in findings
+    ):
+        raise ValueError("findings must be a list of objects — example: findings=[{'severity': 'major', 'text': '...'}], or [] for none")
+    review = engine.fetchone(
+        """SELECT review_id, task_id, phase, reviewer, verdict, findings
+           FROM reviews WHERE review_id = %s""",
+        (review_id,),
+    )
+    if review is None:
+        raise ValueError(f"no such review slot: {review_id} — review_id is the integer id from request_review, e.g. record_review(review_id=42, verdict='PASS', agent_id='<your agent_id>')")
+    require_not_parked(_task_or_raise(engine, review["task_id"]))
+    if review.get("verdict") is not None:
+        raise ValueError(
+            f"review {review_id} already recorded a verdict "
+            f"({review['verdict']!r}); a review is recorded once"
+        )
+    with engine.transaction():
+        engine.execute(
+            "UPDATE reviews SET verdict = %s, findings = %s WHERE review_id = %s",
+            (verdict, json.dumps(findings), review_id),
+        )
+        engine.execute(
+            """INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
+               VALUES (%s, 'plane', 'review_recorded', %s, %s)""",
+            (review["task_id"], json.dumps({
+                "task_id": review["task_id"], "phase": review["phase"],
+                "review_id": review_id, "verdict": verdict,
+            }), now_epoch()),
+        )
+        touch_task(engine, review["task_id"], agent_id or "worker")
+        record_audit(engine, "review", str(review_id), f"record:{verdict}",
+                     agent_id or "worker")
+    row = engine.fetchone(
+        """SELECT review_id, task_id, phase, reviewer, verdict, findings, created_at
+           FROM reviews WHERE review_id = %s""",
+        (review_id,),
+    )
+    assert row is not None
+    return _serialise({**row, "findings": parse_json(row.get("findings"))})
+
+
+# ---------------------------------------------------------------------------
+# heartbeat / liveness
+# ---------------------------------------------------------------------------
+
+
+def heartbeat(engine: Engine, agent_id: str | None = None,
+              held: bool | None = None) -> dict[str, Any]:
+    """Record a heartbeat (any registered agent).
+
+    Updates last_heartbeat to now. An unregistered agent must register
+    first (register_agent) — a heartbeat without a registration is refused.
+
+    Node pause: the response carries node_paused, so the poll an agent
+    already makes is how it learns to wind down. held=True reports the
+    wind-down done (agents.held_at); held=False clears the report.
+    Resume clears held reports node-wide (pause.set_node_paused).
+    """
+    use_actor(agent_id or "worker")
+    if agent_id is None:
+        raise ValueError("heartbeat needs an agent_id (register first) — example: heartbeat(agent_id='<your agent_id from declare_role>')")
+    agent = engine.fetchone(
+        "SELECT agent_id, role, task_id, node_id FROM agents WHERE agent_id = %s",
+        (agent_id,),
+    )
+    if agent is None:
+        raise ValueError(
+            f"no such agent: {agent_id!r} (register via register_agent first)"
+        )
+    now = now_epoch()
+    if held is None:
+        engine.execute(
+            "UPDATE agents SET last_heartbeat = %s WHERE agent_id = %s",
+            (now, agent_id),
+        )
+    elif held:
+        engine.execute(
+            "UPDATE agents SET last_heartbeat = %s, held_at = %s "
+            "WHERE agent_id = %s",
+            (now, now, agent_id),
+        )
+    else:
+        engine.execute(
+            "UPDATE agents SET last_heartbeat = %s, held_at = NULL "
+            "WHERE agent_id = %s",
+            (now, agent_id),
+        )
+    row = engine.fetchone(
+        """SELECT agent_id, role, task_id, node_id, last_heartbeat, held_at
+           FROM agents WHERE agent_id = %s""",
+        (agent_id,),
+    )
+    assert row is not None
+    state = node_pause_state(engine, row.get("node_id"))
+    return {**_serialise(row), "node_paused": state["paused"],
+            "paused_at": state["paused_at"], "paused_by": state["paused_by"]}
+
+
+def liveness(
+    engine: Engine,
+    agent_id: str | None = None,
+    task_id: str | None = None,
+    caller_id: str | None = None,
+) -> dict[str, Any]:
+    """Check an agent's liveness (plane + worker).
+
+    Two signals: heartbeat age and worklog time. Live = either signal
+    within stale_after (ladder.stale_after, default 30 minutes). Give an
+    agent_id for one agent, a task_id for the agents on a task, or neither
+    for the caller itself. Phase 6 builds the watcher that acts on this;
+    Phase 4 ships the read side.
+    """
+    require_role(engine, caller_id, "plane", "worker")
+    stale_after = _ladder_value(engine, "stale_after", 30)
+    if agent_id is not None:
+        agents = engine.fetchall(
+            """SELECT agent_id, role, task_id, last_heartbeat FROM agents
+               WHERE agent_id = %s""",
+            (agent_id,),
+        )
+        if not agents:
+            raise ValueError(f"no such agent: {agent_id!r}")
+    elif task_id is not None:
+        _task_or_raise(engine, task_id)
+        agents = engine.fetchall(
+            """SELECT agent_id, role, task_id, last_heartbeat FROM agents
+               WHERE task_id = %s ORDER BY agent_id""",
+            (task_id,),
+        )
+    elif caller_id is not None:
+        agents = engine.fetchall(
+            """SELECT agent_id, role, task_id, last_heartbeat FROM agents
+               WHERE agent_id = %s""",
+            (caller_id,),
+        )
+        if not agents:
+            raise ValueError(
+                f"no such agent: {caller_id!r} (register via register_agent first)"
+            )
+    else:
+        raise ValueError(
+            "liveness needs an agent_id, a task_id, or a caller (agent_id) — example: liveness(task_id='<task>')"
+        )
+    out: list[dict[str, Any]] = []
+    now = now_epoch()
+    for agent in agents:
+        hb_minutes = (
+            (now - agent["last_heartbeat"]) / 60
+            if agent.get("last_heartbeat") is not None else None
+        )
+        wl = engine.fetchone(
+            "SELECT MAX(created_at) AS at FROM worklog WHERE agent_id = %s",
+            (agent["agent_id"],),
+        )
+        wl_minutes = (
+            (now - wl["at"]) / 60
+            if wl is not None and wl.get("at") is not None else None
+        )
+        live = (
+            (hb_minutes is not None and hb_minutes <= stale_after)
+            or (wl_minutes is not None and wl_minutes <= stale_after)
+        )
+        out.append({
+            "agent_id": agent["agent_id"],
+            "role": agent["role"],
+            "task_id": agent["task_id"],
+            "last_heartbeat": (
+                epoch_to_iso(agent["last_heartbeat"])
+                if agent.get("last_heartbeat") is not None else None
+            ),
+            "heartbeat_age_minutes": hb_minutes,
+            "last_worklog_at": (
+                epoch_to_iso(wl["at"]) if wl is not None and wl.get("at") is not None else None
+            ),
+            "worklog_age_minutes": wl_minutes,
+            "live": live,
+        })
+    return {"stale_after_minutes": stale_after, "agents": out}
+
+
+# ---------------------------------------------------------------------------
+# ack_decision
+# ---------------------------------------------------------------------------
+
+
+def ack_decision(
+    engine: Engine, inbox_id: int, agent_id: str | None = None
+) -> dict[str, Any]:
+    """Acknowledge an inbox entry addressed to your role — it becomes CONSUMED.
+
+    Generalised in fix round 4 (day report §3b.1): the addressed role acks
+    its own rows. Previously worker-only, so plane-addressed rows (worker
+    escalations, starting HELD) could never be released or consumed and
+    every fresh plane boot re-read the whole history. Acking another
+    role's row is refused. Pass your declared agent_id — an unregistered
+    caller derives as the plane.
+
+    Two row kinds:
+    - Gate-decision rows (body carries decision_id) keep the release
+      machine unchanged: HELD (filled) -> RELEASED (human's explicit
+      Submit / confirmation, fill_decision) -> CONSUMED (this ack, which
+      also consumes the decision). Acking a HELD decision entry is
+      refused; a parked task refuses the ack as before.
+    - Plain message rows (no decision_id, e.g. a worker escalation to the
+      plane) ack directly from HELD or RELEASED — the human release
+      machine was never meant for agent mail. Acking a plain row about a
+      parked task is allowed (it is how the plane learns), but it does
+      not touch/resume the task: ack is inbox hygiene, not a human touch.
+    Already-CONSUMED is refused either way.
+    """
+    caller_role = require_role(engine, agent_id, *ROLES)
+    actor = agent_id or caller_role
+    use_actor(actor)
+    row = engine.fetchone(
+        """SELECT inbox_id, task_id, sender, recipient_role, message_type, body,
+                  status, created_at
+           FROM inbox WHERE inbox_id = %s""",
+        (inbox_id,),
+    )
+    if row is None:
+        raise ValueError(f"no such inbox entry: {inbox_id}")
+    if row["recipient_role"] != caller_role:
+        raise ValueError(
+            f"inbox entry {inbox_id} is addressed to {row['recipient_role']!r}, "
+            f"not to {caller_role!r} — only the addressed role may ack it"
+        )
+    if row["status"] == "CONSUMED":
+        raise ValueError(f"inbox entry {inbox_id} is already CONSUMED")
+    if row["status"] not in ("HELD", "RELEASED"):
+        raise ValueError(f"inbox entry {inbox_id} has unknown status {row['status']!r}")
+    body = parse_json(row.get("body")) or {}
+    decision_id = body.get("decision_id") if isinstance(body, dict) else None
+    task = _task_or_raise(engine, row["task_id"])
+    if decision_id is not None:
+        if row["status"] == "HELD":
+            raise ValueError(
+                f"inbox entry {inbox_id} is HELD, not RELEASED — the gate "
+                "decision has not been released yet (human Submit / "
+                "fill_decision release first)"
+            )
+        require_not_parked(task)
+    with engine.transaction():
+        engine.execute(
+            "UPDATE inbox SET status = 'CONSUMED' WHERE inbox_id = %s", (inbox_id,)
+        )
+        if decision_id is not None:
+            # The release machine, completed: acking a gate-decision entry
+            # also consumes the decision itself (HELD -> RELEASED ->
+            # CONSUMED, Phase 5).
+            engine.execute(
+                """UPDATE decisions SET status = 'CONSUMED'
+                   WHERE decision_id = %s AND status = 'RELEASED'""",
+                (decision_id,),
+            )
+        # Touch = real action stamps last_action_at — except a plain ack
+        # on a parked task, where touch_task would resume it: acking an
+        # escalation must not unpark what the human parked.
+        if decision_id is not None or task.get("status") != PARKED_STATUS:
+            touch_task(engine, row["task_id"], actor)
+        record_audit(engine, "inbox", str(inbox_id), "ack:consumed", actor)
+    updated = engine.fetchone(
+        """SELECT inbox_id, task_id, sender, recipient_role, message_type, body,
+                  status, created_at
+           FROM inbox WHERE inbox_id = %s""",
+        (inbox_id,),
+    )
+    assert updated is not None
+    return _serialise({**updated, "body": parse_json(updated.get("body"))})
+
+
+# ---------------------------------------------------------------------------
+# ack_notice
+# ---------------------------------------------------------------------------
+
+
+def ack_notice(
+    engine: Engine,
+    notice_id: int | None = None,
+    notice_type: str | None = None,
+    before: str | None = None,
+    agent_id: str | None = None,
+) -> dict[str, Any]:
+    """Acknowledge notice(s) addressed to your role — they leave pending.
+
+    Mirrors ack_decision for the notices table (2026-12-21): get_notices
+    is read-only and only spawn notices were ever consumed (by the
+    adapter), so every review_recorded / review_requested / migration
+    diff notice stayed pending forever and every scheduled wake passed
+    the wake-gate. Ack what you acted on; pending again means unacked.
+
+    Single form: notice_id. Bulk form: notice_type and/or before (ISO
+    timestamp, created_at < before) — clears e.g. the migration-era
+    diff backlog in one call. Bulk requires at least one filter, so an
+    unfiltered call cannot silently ack everything. Only notices
+    addressed to the caller's role are touched. Spawn notices are
+    refused (single) / excluded (bulk): they are work orders the
+    adapter consumes, not notifications. Already-acked single is
+    refused, mirroring ack_decision's already-CONSUMED.
+    """
+    from workflow_app.tools import _parse_since
+
+    caller_role = require_role(engine, agent_id, *ROLES)
+    actor = agent_id or caller_role
+    use_actor(actor)
+    if notice_id is not None and (notice_type is not None or before is not None):
+        raise ValueError(
+            "ack_notice takes notice_id (single) or notice_type/before "
+            "(bulk), not both")
+    if notice_id is not None:
+        row = engine.fetchone(
+            """SELECT notice_id, task_id, recipient_role, notice_type,
+                      is_pending, created_at
+               FROM notices WHERE notice_id = %s""",
+            (notice_id,),
+        )
+        if row is None:
+            raise ValueError(f"no such notice: {notice_id}")
+        if row["recipient_role"] != caller_role:
+            raise ValueError(
+                f"notice {notice_id} is addressed to "
+                f"{row['recipient_role']!r}, not to {caller_role!r} — "
+                "only the addressed role may ack it")
+        if row["notice_type"] == "spawn":
+            raise ValueError(
+                f"notice {notice_id} is a spawn notice — a work order "
+                "the adapter consumes, not a notification to ack")
+        if not row["is_pending"]:
+            raise ValueError(f"notice {notice_id} is already acked")
+        with engine.transaction():
+            engine.execute(
+                "UPDATE notices SET is_pending = false WHERE notice_id = %s",
+                (notice_id,),
+            )
+            record_audit(engine, "notices", str(notice_id), "ack:consumed", actor)
+        return {"acked": 1, "notice_ids": [notice_id], "recipient_role": caller_role}
+    if notice_type is None and before is None:
+        raise ValueError(
+            "ack_notice bulk form needs notice_type and/or before — "
+            "refusing an unfiltered ack of every pending notice")
+    if notice_type == "spawn":
+        raise ValueError(
+            "spawn notices are work orders the adapter consumes, "
+            "not notifications to ack")
+    where = ["is_pending", "recipient_role = %s", "notice_type <> 'spawn'"]
+    params: list[Any] = [caller_role]
+    if notice_type is not None:
+        where.append("notice_type = %s")
+        params.append(notice_type)
+    before_epoch = _parse_since(before)
+    if before_epoch is not None:
+        where.append("created_at < %s")
+        params.append(before_epoch)
+    with engine.transaction():
+        rows = engine.fetchall(
+            f"SELECT notice_id FROM notices WHERE {' AND '.join(where)} "
+            "ORDER BY notice_id FOR UPDATE",
+            params,
+        )
+        ids = [row["notice_id"] for row in rows]
+        if ids:
+            engine.execute(
+                f"UPDATE notices SET is_pending = false "
+                f"WHERE {' AND '.join(where)}",
+                params,
+            )
+            record_audit(
+                engine, "notices", ",".join(str(i) for i in ids),
+                "ack:bulk-consumed", actor)
+    return {"acked": len(ids), "notice_ids": ids, "recipient_role": caller_role}
