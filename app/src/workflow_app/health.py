@@ -35,8 +35,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from workflow_app.db import Engine, epoch_to_iso
-from workflow_app.roles import caller_project_id, require_role
+from workflow_app.db import Engine, epoch_to_iso, now_epoch
+from workflow_app.roles import TASK_SCOPED_ROLES, caller_project_id, caller_scope, require_role
 from workflow_app.tools import _serialise
 
 Ladder = Literal["HOT", "WATCH", "IDLE"]
@@ -102,13 +102,26 @@ def _scoped(declared: str | None) -> tuple[str, str, list[Any]]:
 
 def status(engine: Engine, agent_id: str | None = None) -> dict[str, Any]:
     """Live counts: tasks by status, agents by role, pending notices, HELD
-    decisions, HELD inbox entries. The operator's view (plane-only),
-    scoped to the caller's declared project when it has one (project_id
-    in the result names the scope; None = global, undeclared caller)."""
-    require_role(engine, agent_id, "plane")
+    decisions, HELD inbox entries. Plane: scoped to the declared
+    project (project_id names the scope; None = global). Worker/
+    reviewer: own declared task + NULL-task global rows (task_id
+    names the scope). Helper: exempt, global."""
+    # Plane: project scope (unchanged). Worker/reviewer: own declared
+    # task + NULL-task global rows only. Helper: exempt (global).
+    require_role(engine, agent_id, "plane", "worker", "reviewer", "helper")
+    scope = caller_scope(engine, agent_id)
     declared = caller_project_id(engine, agent_id)
-    task_where, join_where, params = _scoped(declared)
-    null_ok = " OR task_id IS NULL" if declared is not None else ""
+    if scope["role"] in TASK_SCOPED_ROLES:
+        own = scope["task_id"]
+        task_where = "task_id = %s" if own else "1 = 0"
+        join_where = "task_id = %s" if own else "1 = 0"
+        params = [own] if own else []
+        null_ok = " OR task_id IS NULL"
+        # agents_by_role below reuses task_where against agents (which
+        # also carries task_id) — own-task agents only.
+    else:
+        task_where, join_where, params = _scoped(declared)
+        null_ok = " OR task_id IS NULL" if declared is not None else ""
     by_status = engine.fetchall(
         f"SELECT status, COUNT(*) AS n FROM tasks WHERE {task_where} "
         "GROUP BY status ORDER BY status",
@@ -134,10 +147,47 @@ def status(engine: Engine, agent_id: str | None = None) -> dict[str, Any]:
         f"AND ({join_where}{null_ok})",
         params,
     )
+    # Per-agent heartbeat age (B7): the plane tick reads worker
+    # liveness from status, never from transcript mtime. Agent scope:
+    # worker/reviewer rows carry a task, not a project, so a declared
+    # plane sees its project agents plus agents on its project's tasks.
+    if scope["role"] in TASK_SCOPED_ROLES:
+        agent_where, agent_params = task_where, params
+    elif declared is not None:
+        agent_where = ("project_id = %s OR task_id IN "
+                       "(SELECT task_id FROM tasks WHERE project_id = %s)")
+        agent_params = [declared, declared]
+    else:
+        agent_where, agent_params = "1 = 1", []
+    now = now_epoch()
+    agent_rows = engine.fetchall(
+        f"""SELECT agent_id, role, task_id, node_id, last_heartbeat
+            FROM agents WHERE {agent_where}
+            ORDER BY role, agent_id""",
+        agent_params,
+    )
     return _serialise({
         "project_id": declared,
+        "task_id": scope["task_id"] if scope["role"] in TASK_SCOPED_ROLES else None,
         "tasks_by_status": {row["status"]: row["n"] for row in by_status},
         "agents_by_role": {row["role"]: row["n"] for row in agents},
+        "agents": [
+            {
+                "agent_id": row["agent_id"],
+                "role": row["role"],
+                "task_id": row.get("task_id"),
+                "node_id": row.get("node_id"),
+                "last_heartbeat": (
+                    epoch_to_iso(row["last_heartbeat"])
+                    if row.get("last_heartbeat") is not None else None
+                ),
+                "heartbeat_age_seconds": (
+                    now - row["last_heartbeat"]
+                    if row.get("last_heartbeat") is not None else None
+                ),
+            }
+            for row in agent_rows
+        ],
         "pending_notices": pending["n"],
         "held_decisions": held["n"],
         "held_inbox": held_inbox["n"],

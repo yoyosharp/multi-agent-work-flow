@@ -40,6 +40,7 @@ from workflow_app.db import (
     Engine, epoch_to_iso, iso_to_epoch, now_epoch, parse_json,
     parse_json_fields, serialise_row, use_actor,
 )
+from workflow_app.notices import emit_notice
 from workflow_app.stale import touch_task
 from workflow_app.roles import require_role
 
@@ -276,6 +277,17 @@ def _release_row(
         )
     record_audit(engine, "decision", str(decision_id), "decision:release",
                  agent_id or "human")
+    # Gate-release signal (B6): the plane learns the gate opened from a
+    # pending notice (wake-gate / Codex queue), not by re-reading the
+    # decision row on its next tick. The worker's signal stays its
+    # RELEASED gate_decision inbox entry.
+    emit_notice(engine, decision["task_id"], "plane", "gate_released", {
+        "task_id": decision["task_id"],
+        "decision_id": decision_id,
+        "gate": decision["gate"],
+        "verdict": decision["verdict"],
+        "status": "RELEASED",
+    })
     row = engine.fetchone(
         """SELECT decision_id, task_id, gate, verdict, decided_by, status,
                   expires_at, created_at FROM decisions WHERE decision_id = %s""",
@@ -316,12 +328,12 @@ def fill_decision(
     expiry = _parse_expires_at(expires_at)
     with engine.transaction():
         row = engine.fetchone(
-            """INSERT INTO decisions (task_id, gate, verdict, decided_by, expires_at, status, phase, created_at)
-               VALUES (%s, %s, %s, %s, %s, 'HELD', %s, %s)
+            """INSERT INTO decisions (task_id, gate, verdict, decided_by, expires_at, status, phase, filled_by, created_at)
+               VALUES (%s, %s, %s, %s, %s, 'HELD', %s, %s, %s)
                RETURNING decision_id, task_id, gate, verdict, decided_by, status,
-                         expires_at, phase, created_at""",
+                         expires_at, phase, author, filled_by, created_at""",
             (task_id, gate, verdict, decided_by or "human", expiry,
-             task.get("phase"), now_epoch()),
+             task.get("phase"), decided_by or "human", now_epoch()),
         )
         assert row is not None
         engine.execute(

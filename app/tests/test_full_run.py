@@ -146,7 +146,8 @@ def test_bugfix_task_runs_to_delivered():
         assert task["status"] == "PLANNED" and task["phase"] == "charter"
         worker_charter = _role(engine, "worker", pid=91001, task_id=TASK_ID)
         worker_impl = _role(engine, "worker", pid=91002, task_id=TASK_ID)
-        reviewer = _role(engine, "worker", pid=91003, task_id=TASK_ID)
+        reviewer = _role(engine, "reviewer", pid=91003, task_id=TASK_ID)
+        worker_section = _role(engine, "worker", pid=91005, task_id=TASK_ID)
         worker_final = _role(engine, "worker", pid=91004, task_id=TASK_ID)
 
         # charter: brief, closecheck, charter-gate decision, move to impl.
@@ -188,7 +189,7 @@ def test_bugfix_task_runs_to_delivered():
         assert moved["phase"] == "section-3-1" and moved["status"] == "IN_REVIEW"
 
         # section-3-1: the review is the work; closecheck, move to fix.
-        _work_phase(engine, TASK_ID, "section-3-1", reviewer, ["impl"],
+        _work_phase(engine, TASK_ID, "section-3-1", worker_section, ["impl"],
                     _evidence("make review-check", ["impl/review-notes.md"],
                               "impl/review-notes.md", "review notes\n"))
         moved = transition(engine, TASK_ID, "fix", agent_id=plane_id)

@@ -68,6 +68,7 @@ from workflow_app.db import Engine, now_epoch, parse_json, parse_json_fields, us
 from workflow_app.stale import require_not_parked, touch_task
 from workflow_app.evidence import verify_close_evidence
 from workflow_app.human import defer_covered
+from workflow_app.notices import claim_change_notice
 from workflow_app.pause import require_agent_not_paused, require_not_paused
 from workflow_app.roles import ROLES, RoleError, require_role
 
@@ -416,11 +417,16 @@ def _live_worker_owns(engine: Engine, task_id: str) -> str | None:
     return None
 
 
-def _pending_spawn_exists(engine: Engine, task_id: str, phase: str) -> bool:
+def _pending_spawn_exists(
+    engine: Engine, task_id: str, phase: str,
+    role: str | None = None, review_id: int | None = None,
+) -> bool:
     """A spawn notice for this task + phase is still pending.
 
     The notice body is stored as TEXT JSON (design §3.1): fetch the
-    pending spawn notices for the task and filter by phase in Python.
+    pending spawn notices for the task and filter in Python. Reviewer
+    spawns are keyed by review_id (one pending spawn per review slot);
+    other roles keep the task+phase key.
     """
     for row in engine.fetchall(
         """SELECT body FROM notices
@@ -428,9 +434,25 @@ def _pending_spawn_exists(engine: Engine, task_id: str, phase: str) -> bool:
         (task_id,),
     ):
         body = parse_json(row.get("body")) or {}
-        if isinstance(body, dict) and body.get("phase") == phase:
+        if not isinstance(body, dict):
+            continue
+        if role == "reviewer":
+            if body.get("role") == "reviewer" and review_id is not None \
+                    and body.get("review_id") == review_id:
+                return True
+        elif body.get("phase") == phase and body.get("role") != "reviewer":
             return True
     return False
+
+
+def _pending_review_slot(engine: Engine, task_id: str, phase: str):
+    """The oldest unrecorded review slot for task+phase, or None."""
+    return engine.fetchone(
+        """SELECT review_id, reviewer FROM reviews
+           WHERE task_id = %s AND phase = %s AND verdict IS NULL
+           ORDER BY review_id LIMIT 1""",
+        (task_id, phase),
+    )
 
 
 def spawn(
@@ -440,17 +462,27 @@ def spawn(
     phase: str,
     agent_id: str | None = None,
     node_id: str | None = None,
+    review_id: int | None = None,
+    human_spawn: bool = False,
 ) -> dict[str, Any]:
-    """Spawn a worker for a task phase (plane-only).
+    """Spawn an agent for a task phase (plane-only; board/CLI = human).
 
-    The app owns the shared rules; the harness adapter (Phase 7) owns the
-    mechanics. This half validates the spawn, enforces no-fix-worker and
-    the duplicate-spawn block, and records the spawn as a notice
+    The app owns the shared rules; the harness adapter owns the
+    mechanics. This half validates the spawn and records it as a notice
     (notice_type "spawn") for the role — the adapter consumes it to spawn
     the process. The session itself is recorded when the spawned agent
     registers (register_agent).
+
+    Worker spawn keeps no-fix-worker + the holding-claim duplicate
+    block. Reviewer spawn is slot-bound, not claim-bound: it skips both
+    checks (review normally happens while the impl worker is live), the
+    duplicate check is keyed by review_id, and the spawn notice carries
+    review_id. A human board/CLI reviewer spawn creates the review slot
+    when none is pending for the phase, so the human path is one
+    action; a plane reviewer spawn binds the pending slot from
+    request_review (or an explicit review_id) and refuses without one.
     """
-    use_actor(agent_id or "plane")
+    use_actor(agent_id or ("human" if human_spawn else "plane"))
     require_role(engine, agent_id, "plane")
     # Node pause: no new work starts on a paused node. The board/CLI
     # callers pass node_id (they have no agent row); the plane's own
@@ -469,30 +501,72 @@ def spawn(
         raise ValueError(
             f"phase {phase!r} is not in form {task['form_id']!r}'s phases"
         )
-    owner = _live_worker_owns(engine, task_id)
-    if owner is not None:
-        raise RoleError(
-            f"no-fix-worker: live worker {owner} already owns task {task_id!r}; "
-            "the plane never spawns a fix/replacement worker while a live "
-            "worker owns the task"
+    slot_id: int | None = None
+    if role == "reviewer":
+        if review_id is not None:
+            slot = engine.fetchone(
+                """SELECT review_id, task_id, phase, verdict FROM reviews
+                   WHERE review_id = %s""",
+                (review_id,),
+            )
+            if slot is None or slot["task_id"] != task_id or slot["phase"] != phase:
+                raise ValueError(
+                    f"review slot {review_id} does not belong to task "
+                    f"{task_id!r} phase {phase!r} — spawn the reviewer for "
+                    "the slot request_review reserved, e.g. "
+                    f"spawn(role='reviewer', task_id={task_id!r}, phase={phase!r})"
+                )
+            if slot.get("verdict") is not None:
+                raise ValueError(
+                    f"review slot {review_id} already recorded verdict "
+                    f"{slot['verdict']!r} — nothing left to review"
+                )
+            slot_id = int(slot["review_id"])
+        else:
+            pending = _pending_review_slot(engine, task_id, phase)
+            if pending is not None:
+                slot_id = int(pending["review_id"])
+            elif not human_spawn:
+                raise ValueError(
+                    f"no pending review slot for task {task_id!r} phase "
+                    f"{phase!r} — reserve one first: "
+                    f"request_review(task_id={task_id!r}, phase={phase!r}), "
+                    "then spawn(role='reviewer', ...). (A human board/CLI "
+                    "spawn creates the slot itself.)"
+                )
+        if slot_id is not None and _pending_spawn_exists(
+            engine, task_id, phase, role="reviewer", review_id=slot_id
+        ):
+            raise RoleError(
+                f"duplicate spawn blocked: a reviewer spawn for review "
+                f"slot {slot_id} (task {task_id!r} phase {phase!r}) is "
+                "still pending"
+            )
+    else:
+        owner = _live_worker_owns(engine, task_id)
+        if owner is not None:
+            raise RoleError(
+                f"no-fix-worker: live worker {owner} already owns task {task_id!r}; "
+                "the plane never spawns a fix/replacement worker while a live "
+                "worker owns the task"
+            )
+        holding = engine.fetchone(
+            """SELECT claim_id, worker_id FROM claims WHERE task_id = %s AND phase = %s
+               AND status = ANY(%s)""",
+            (task_id, phase, list(HOLDING_CLAIM_STATUSES)),
         )
-    holding = engine.fetchone(
-        """SELECT claim_id, worker_id FROM claims WHERE task_id = %s AND phase = %s
-           AND status = ANY(%s)""",
-        (task_id, phase, list(HOLDING_CLAIM_STATUSES)),
-    )
-    if holding is not None and _worker_is_live(
-        engine, holding["worker_id"], _ladder_value(engine, "stale_after", 30)
-    ):
-        raise RoleError(
-            f"duplicate spawn blocked: claim {holding['claim_id']} already holds "
-            f"task {task_id!r} phase {phase!r}"
-        )
-    if _pending_spawn_exists(engine, task_id, phase):
-        raise RoleError(
-            f"duplicate spawn blocked: a spawn notice for task {task_id!r} "
-            f"phase {phase!r} is still pending"
-        )
+        if holding is not None and _worker_is_live(
+            engine, holding["worker_id"], _ladder_value(engine, "stale_after", 30)
+        ):
+            raise RoleError(
+                f"duplicate spawn blocked: claim {holding['claim_id']} already holds "
+                f"task {task_id!r} phase {phase!r}"
+            )
+        if _pending_spawn_exists(engine, task_id, phase):
+            raise RoleError(
+                f"duplicate spawn blocked: a spawn notice for task {task_id!r} "
+                f"phase {phase!r} is still pending"
+            )
     # The spawn notice names the node it is for (design §2.5, item 5):
     # the plane's node, so only that node's adapter consumes it. An
     # unregistered caller (the board) has no node — the notice carries
@@ -504,23 +578,44 @@ def spawn(
         )
         if plane_row is not None:
             target_node_id = plane_row.get("node_id")
-    body = {
-        "role": role,
-        "task_id": task_id,
-        "phase": phase,
-        "form_id": task["form_id"],
-        "form_version": task["form_version"],
-        "target_node_id": target_node_id,
-    }
+    actor = agent_id or ("human" if human_spawn else "plane")
     with engine.transaction():
+        if role == "reviewer" and slot_id is None:
+            # Human spawn with no pending slot: create it (author human).
+            row = engine.fetchone(
+                """INSERT INTO reviews (task_id, phase, reviewer, verdict,
+                                        findings, author, created_at)
+                   VALUES (%s, %s, NULL, NULL, '[]', 'human', %s)
+                   RETURNING review_id""",
+                (task_id, phase, now_epoch()),
+            )
+            slot_id = int(row["review_id"])
+            engine.execute(
+                """INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
+                   VALUES (%s, 'reviewer', 'review_requested', %s, %s)""",
+                (task_id, json.dumps({"task_id": task_id, "phase": phase,
+                                      "review_id": slot_id}), now_epoch()),
+            )
+            record_audit(engine, "task", task_id,
+                         f"request_review:{phase}:human-spawn", actor)
+        body = {
+            "role": role,
+            "task_id": task_id,
+            "phase": phase,
+            "form_id": task["form_id"],
+            "form_version": task["form_version"],
+            "target_node_id": target_node_id,
+        }
+        if slot_id is not None:
+            body["review_id"] = slot_id
         engine.execute(
             """INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
                VALUES (%s, %s, 'spawn', %s, %s)""",
             (task_id, role, json.dumps(body), now_epoch()),
         )
-        touch_task(engine, task_id, agent_id or "plane")
-        record_audit(engine, "task", task_id, f"spawn:{role}:{phase}", agent_id or "plane")
-    return {
+        touch_task(engine, task_id, actor)
+        record_audit(engine, "task", task_id, f"spawn:{role}:{phase}", actor)
+    result = {
         "spawned": True,
         "role": role,
         "task_id": task_id,
@@ -529,6 +624,9 @@ def spawn(
         "form_version": task["form_version"],
         "adapter": "pending (Phase 7: the harness adapter consumes the spawn notice)",
     }
+    if slot_id is not None:
+        result["review_id"] = slot_id
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -726,13 +824,29 @@ def _release_holding_claims(engine: Engine, task_id: str, phase: str) -> int:
     """Release the holding claims (DECLARED / EXECUTING) for a phase.
 
     The worker's tokens are released when the phase moves; the task is
-    ready for its next phase. Returns the number released.
+    ready for its next phase. Returns the number released. Claim-change
+    signal (B5): one release notice per released claim to the worker
+    seat — the phase move is the plane's call, the worker learns its
+    tokens are gone from the notice, not by re-reading the claim row.
     """
-    return engine.execute(
+    rows = engine.fetchall(
+        """SELECT claim_id, worker_id, resource_tokens FROM claims
+           WHERE task_id = %s AND phase = %s AND status = ANY(%s)""",
+        (task_id, phase, list(HOLDING_CLAIM_STATUSES)),
+    )
+    released = engine.execute(
         """UPDATE claims SET status = 'RELEASED'
            WHERE task_id = %s AND phase = %s AND status = ANY(%s)""",
         (task_id, phase, list(HOLDING_CLAIM_STATUSES)),
     )
+    for row in rows:
+        claim_change_notice(
+            engine, "release", task_id=task_id, claim_id=row["claim_id"],
+            worker_id=row["worker_id"], phase=phase, status="RELEASED",
+            recipient_role="worker",
+            resource_tokens=parse_json(row.get("resource_tokens")) or [],
+        )
+    return released
 
 
 def _phase_gate(form: dict[str, Any], phase: str) -> dict[str, Any] | None:
@@ -954,6 +1068,13 @@ def ratify(
             touch_task(engine, claim["task_id"], agent_id or "plane")
             record_audit(engine, "claim", str(claim_id), "ratify:denied",
                          agent_id or "plane")
+            claim_change_notice(
+                engine, "revoke", task_id=claim["task_id"], claim_id=claim_id,
+                worker_id=claim["worker_id"], phase=claim["phase"],
+                status="DENIED", recipient_role="worker",
+                resource_tokens=parse_json(claim.get("resource_tokens")) or [],
+                reason=reason_text,
+            )
         return {"claim_id": claim_id, "ratified": False, "reason": reason_text,
                 "checks": checks}
     with engine.transaction():
@@ -963,6 +1084,12 @@ def ratify(
         touch_task(engine, claim["task_id"], agent_id or "plane")
         record_audit(engine, "claim", str(claim_id), "ratify:granted",
                      agent_id or "plane")
+        claim_change_notice(
+            engine, "grant", task_id=claim["task_id"], claim_id=claim_id,
+            worker_id=claim["worker_id"], phase=claim["phase"],
+            status="EXECUTING", recipient_role="worker",
+            resource_tokens=parse_json(claim.get("resource_tokens")) or [],
+        )
     return {"claim_id": claim_id, "ratified": True,
             "status": "EXECUTING", "checks": checks}
 
@@ -1250,9 +1377,10 @@ def request_review(
 
     Workers never dispatch plan-review, §3.1, or test-result-review — the
     plane-only role check enforces that. The slot is a reviews row with a
-    NULL verdict; the reviewer records the verdict through record_review
-    (Phase 4). Spawning the reviewer process is the harness adapter's job
-    (Phase 7); this half reserves the slot and routes the notice.
+    NULL verdict and author = the requesting plane; the reviewer (the
+    reviewer role, slot-bound, no claim) records the verdict through
+    record_review. The notice goes to recipient_role='reviewer' and
+    carries review_id. Spawning the reviewer process is spawn's job.
     """
     use_actor(agent_id or "plane")
     require_role(engine, agent_id, "plane")
@@ -1265,19 +1393,16 @@ def request_review(
             f"phase {phase!r} is not in form {task['form_id']!r}'s phases"
         )
     with engine.transaction():
-        engine.execute(
-            """INSERT INTO reviews (task_id, phase, reviewer, verdict, findings, created_at)
-               VALUES (%s, %s, %s, NULL, '[]', %s)""",
-            (task_id, phase, reviewer, now_epoch()),
-        )
         slot = engine.fetchone(
-            """SELECT review_id FROM reviews WHERE task_id = %s AND phase = %s
-               AND verdict IS NULL ORDER BY review_id DESC LIMIT 1""",
-            (task_id, phase),
+            """INSERT INTO reviews (task_id, phase, reviewer, verdict, findings,
+                                    author, created_at)
+               VALUES (%s, %s, %s, NULL, '[]', %s, %s)
+               RETURNING review_id""",
+            (task_id, phase, reviewer, agent_id or "plane", now_epoch()),
         )
         engine.execute(
             """INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
-               VALUES (%s, 'worker', 'review_requested', %s, %s)""",
+               VALUES (%s, 'reviewer', 'review_requested', %s, %s)""",
             (task_id, json.dumps({"task_id": task_id, "phase": phase,
                                   "review_id": slot["review_id"]}), now_epoch()),
         )

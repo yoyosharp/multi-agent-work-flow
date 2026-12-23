@@ -106,7 +106,7 @@ def test_health_check_returns_app_db_and_queue_depth() -> None:
 
 
 @requires_db
-def test_status_and_metrics_are_plane_only_and_computed() -> None:
+def test_status_scoped_and_metrics_plane_only() -> None:
     engine = connect(load_config().db_dsn)
     try:
         _make_task(engine, "test-phase6-metrics")
@@ -124,9 +124,11 @@ def test_status_and_metrics_are_plane_only_and_computed() -> None:
         assert counted["audit_trail_rows"] >= 1
         assert counted["recorded"] == []
         assert "not yet recorded" in counted["token_accounting"]
-        # A worker may not read the operator's status / metrics.
-        with pytest.raises(RoleError, match="may not call this tool"):
-            status(engine, agent_id=worker_id)
+        # A worker reads task-scoped status (own task only); metrics
+        # stays the plane operator view.
+        worker_status = status(engine, agent_id=worker_id)
+        assert worker_status["task_id"] == "test-phase6-metrics"
+        assert sum(worker_status["tasks_by_status"].values()) == 1
         with pytest.raises(RoleError, match="may not call this tool"):
             metrics(engine, agent_id=worker_id)
     finally:

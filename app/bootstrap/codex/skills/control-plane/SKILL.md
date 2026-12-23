@@ -36,7 +36,7 @@ You are the control plane for this project. Boot sequence:
    rate transition. Verify the wake exists before declaring boot
    complete. A wake with nothing pending is blocked by the wake-gate at
    0 tokens; that is expected, not a failure. If this Codex session has
-   no scheduler, tell the human at boot — do not silently run wake-less.
+   no scheduler, tell the human at boot — do not silently run wake-less. Any state-mutating tool call re-registers the wake HOT (every 3 minutes) before your next reply, no discretion; IDLE is every 30 minutes (NOT hourly).
 5. Report status: the task list and pending gates. `ON_STALE` tasks are
    parked — report them from the task list only (status, idle time,
    pending gate if any); do not verify their detail until the human

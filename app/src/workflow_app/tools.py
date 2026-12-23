@@ -22,7 +22,7 @@ import json
 from typing import Any
 
 from workflow_app.db import Engine, iso_to_epoch, parse_json, parse_json_fields, serialise_row
-from workflow_app.roles import caller_project_id
+from workflow_app.roles import TASK_SCOPED_ROLES, caller_project_id, caller_scope
 
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
@@ -126,6 +126,34 @@ def _project_scope_clause(declared: str | None) -> tuple[str, list[Any]]:
         "(SELECT task_id FROM tasks WHERE project_id = %s))",
         [declared],
     )
+
+
+def _read_scope_clause(engine: Engine, agent_id: str | None) -> tuple[str, list[Any], dict[str, Any]]:
+    """WHERE fragment for notices/inbox reads by caller role.
+
+    Worker/reviewer: own declared task + NULL-task global rows only.
+    Plane: declared-project scope (unchanged). Helper: exempt (no
+    narrowing). Unregistered: plane bootstrap, unscoped (unchanged).
+    """
+    scope = caller_scope(engine, agent_id)
+    if scope["role"] in TASK_SCOPED_ROLES:
+        if scope["task_id"]:
+            return "(task_id IS NULL OR task_id = %s)", [scope["task_id"]], scope
+        return "task_id IS NULL", [], scope
+    where, params = _project_scope_clause(scope["project_id"])
+    return where, params, scope
+
+
+def _check_task_scope(scope: dict[str, Any], task_id: str | None, what: str) -> None:
+    """Refuse a single-row read outside a worker/reviewer own task."""
+    if scope["role"] in TASK_SCOPED_ROLES and task_id is not None \
+            and task_id != scope["task_id"]:
+        raise ValueError(
+            f"cross-task read refused: {what} belongs to task {task_id!r}; "
+            f"your declared task is {scope['task_id']!r} and {scope['role']} "
+            "reads are scoped to it plus global (task-less) rows — do not "
+            "retry around this"
+        )
 
 
 def list_tasks(
@@ -251,6 +279,7 @@ def get_notices(
     refused by name.
     """
     declared = caller_project_id(engine, agent_id)
+    scope_where, scope_params, scope = _read_scope_clause(engine, agent_id)
     if notice_id is not None:
         row = engine.fetchone(
             """SELECT notice_id, task_id, recipient_role, notice_type, body,
@@ -262,8 +291,8 @@ def get_notices(
             raise ValueError(f"no such notice: {notice_id} — notice_id is the integer id from get_notices, e.g. get_notices(notice_id=42)")
         _check_task_project(engine, declared, row.get("task_id"),
                             f"notice {notice_id}")
+        _check_task_scope(scope, row.get("task_id"), f"notice {notice_id}")
         return [_serialise({**row, **_body_fields(row.get("body"), detail=True)})]
-    scope_where, scope_params = _project_scope_clause(declared)
     where = ["is_pending", scope_where]
     params: list[Any] = list(scope_params)
     if recipient_role is not None:
@@ -330,6 +359,7 @@ def get_inbox(
     refused by name.
     """
     declared = caller_project_id(engine, agent_id)
+    scope_where, scope_params, scope = _read_scope_clause(engine, agent_id)
     status_where, status_params = _inbox_status_filter(status)
     if inbox_id is not None:
         row = engine.fetchone(
@@ -342,8 +372,8 @@ def get_inbox(
             raise ValueError(f"no such inbox entry: {inbox_id} — inbox_id is the integer id from get_inbox, e.g. get_inbox(inbox_id=42)")
         _check_task_project(engine, declared, row.get("task_id"),
                             f"inbox entry {inbox_id}")
+        _check_task_scope(scope, row.get("task_id"), f"inbox entry {inbox_id}")
         return [_serialise({**row, **_body_fields(row.get("body"), detail=True)})]
-    scope_where, scope_params = _project_scope_clause(declared)
     where = [status_where, scope_where]
     params: list[Any] = list(status_params) + list(scope_params)
     if recipient_role is not None:

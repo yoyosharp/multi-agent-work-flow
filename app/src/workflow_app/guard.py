@@ -25,8 +25,9 @@ carve-out does not apply):
   3. Structural boundary (Edit/Write only; reads are not structurally
      blocked except rule 1): 0.scratch/ writable by every role for reports;
      plane — no project writes (its state is in the DB); worker — only its
-     own worktree (.worktree/<slug>/); scoper — 0.scratch/ only (its intake
-     goes through the app); helper — denylist: everything except project
+     own worktree (.worktree/<slug>/); scoper/reviewer — 0.scratch/ only
+     (reviewer is read-only, slot-bound, no claim; its verdict goes
+     through record_review); helper — denylist: everything except project
      files (workflow files explicitly allowed, incl. settings/hooks —
      helper is exempt from the rule-1 guard-files block; the universal
      secrets and destructive-shell rules still apply). Helper is
@@ -57,6 +58,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -404,8 +406,8 @@ def _kill_gate(
 ) -> tuple[bool, str]:
     """Rule 2b. Returns (allowed, reason). A server.sh/server.ps1 stop is
     gated, not denied outright; anything else with a kill word is denied."""
-    if role in ("helper", "scoper"):
-        return False, "helper/scoper may not stop servers — server lifecycle belongs to the plane"
+    if role in ("helper", "scoper", "reviewer"):
+        return False, "helper/scoper/reviewer may not stop servers — server lifecycle belongs to the plane"
     # Parse: <...server.sh|server.ps1> <slug> stop [extra...]
     words = _command_words(command)
     srv_idx = next(
@@ -477,6 +479,99 @@ def _kill_gate(
     return True, f"server stop verified for {cslug!r} (pid {pid_no})"
 
 
+# --- Bash write gating (heredoc / redirect hole) -----------------------------
+#
+# Bash writes to project files are gated exactly like Edit/Write: the
+# write targets of redirects (>, >>, 2>, &>), heredocs feeding a
+# redirect/tee (cat > file <<EOF), tee, sed -i, cp/mv/install
+# destination, dd of=, and touch are parsed and run through the same
+# rule-1 + rule-3/4 domain check. Heredoc bodies are data, not
+# commands: lines between <<DELIM and DELIM are skipped. /dev/null and
+# fd dups (2>&1) are not file writes.
+
+_HEREDOC_RE = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+_REDIRECT_OPS = {">", ">>", "1>", "1>>", "2>", "2>>", "&>", "&>>", "<>"}
+_NON_FILE_TARGETS = {"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"}
+
+
+def _bash_command_lines(command: str) -> list[str]:
+    """Command lines with heredoc bodies removed (bodies are data)."""
+    lines, delim = [], None
+    for line in (command or "").splitlines():
+        if delim is not None:
+            if line.strip() == delim:
+                delim = None
+            continue
+        lines.append(line)
+        match = _HEREDOC_RE.search(line)
+        if match and "<<<" not in line:
+            delim = match.group(1)
+    return lines
+
+
+def _bash_write_targets(command: str) -> list[str]:
+    """File paths a Bash command writes to (redirect/heredoc/tee/...)."""
+    targets: list[str] = []
+    for line in _bash_command_lines(command):
+        try:
+            lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            tokens = list(lexer)
+        except ValueError:
+            tokens = _command_words(line)
+        # Normalise attached redirects shlex may keep glued (2>file).
+        expanded: list[str] = []
+        for token in tokens:
+            match = re.match(r"^([0-9]*>>?|&>>?)(.+)$", token)
+            if match and match.group(2) not in ("&1", "&2"):
+                expanded += [match.group(1), match.group(2)]
+            else:
+                expanded.append(token)
+        # shlex punctuation splits >> into two > tokens; rejoin.
+        merged: list[str] = []
+        for token in expanded:
+            if token == ">" and merged and merged[-1] in (">", "1>", "2>", "&>"):
+                merged[-1] += ">"
+            else:
+                merged.append(token)
+        tokens = merged
+        for i, token in enumerate(tokens):
+            if token in _REDIRECT_OPS and i + 1 < len(tokens):
+                target = tokens[i + 1]
+                if target not in _NON_FILE_TARGETS and not target.startswith("&"):
+                    targets.append(target)
+            elif token.startswith("of=") and len(token) > 3:
+                targets.append(token[3:])
+        words = [t for t in tokens if t not in (";", "|", "&&", "||", "&")]
+        if not words:
+            continue
+        # Segment-wise simple-command write forms.
+        segments: list[list[str]] = [[]]
+        for token in tokens:
+            if token in (";", "|", "&&", "||", "&"):
+                segments.append([])
+            else:
+                segments[-1].append(token)
+        for segment in segments:
+            plain = [t for t in segment if t not in _REDIRECT_OPS]
+            if not plain:
+                continue
+            head = os.path.basename(plain[0].replace("\\", "/")).lower()
+            args = [t for t in plain[1:] if not t.startswith("-")]
+            if head == "tee":
+                targets += args
+            elif head == "sed" and any(
+                t == "-i" or t.startswith("-i") for t in plain[1:]
+            ) and args:
+                targets.append(args[-1])
+            elif head in ("cp", "mv", "install") and len(args) >= 2:
+                targets.append(args[-1])
+            elif head in ("touch", "mkdir"):
+                targets += args
+    # De-dupe, order kept.
+    return list(dict.fromkeys(targets))
+
+
 # --- the engine -------------------------------------------------------------
 
 def guard_check(
@@ -514,20 +609,24 @@ def guard_check(
 
     # --- rule 1: secrets + self-protection -------------------------------
     secrets = policy.get("secrets") or {}
-    if apath:
+
+    def check_secrets(target_abs: str, display: str, writing: bool):
+        """Rule-1 verdict for one path, or None when clean."""
+        if not target_abs:
+            return None
         for d in secrets.get("dirs") or []:
-            if _under(apath, _norm(_expand_home(d, home), cwd)):
-                return deny("rule-1", f"secret path blocked: {path}")
+            if _under(target_abs, _norm(_expand_home(d, home), cwd)):
+                return deny("rule-1", f"secret path blocked: {display}")
         for suffix in secrets.get("suffixes") or []:
-            if apath.lower().endswith(str(suffix).lower()):
-                return deny("rule-1", f"secret path blocked: {path}")
+            if target_abs.lower().endswith(str(suffix).lower()):
+                return deny("rule-1", f"secret path blocked: {display}")
         for frag in secrets.get("basename_contains") or []:
-            if str(frag).lower() in os.path.basename(apath).lower():
-                return deny("rule-1", f"secret path blocked: {path}")
+            if str(frag).lower() in os.path.basename(target_abs).lower():
+                return deny("rule-1", f"secret path blocked: {display}")
         # Guard files (settings/hooks): protected from every role except
         # helper — touching workflow files is the helper's job. The
         # secrets dirs/suffixes above still apply to helper.
-        if tool in ("Edit", "Write") and role != "helper":
+        if writing and role != "helper":
             for gf in secrets.get("guard_files") or []:
                 gf_abs = _norm(os.path.join(project_root, gf), cwd)
                 gf_home = (
@@ -535,8 +634,13 @@ def guard_check(
                     if str(gf).startswith("~")
                     else _norm(os.path.join(home, gf), cwd)
                 )
-                if _same_path(apath, gf_abs) or _same_path(apath, gf_home) or _under(apath, gf_abs) or _under(apath, gf_home):
-                    return deny("rule-1", f"workflow guard files are not editable by agents: {path}")
+                if _same_path(target_abs, gf_abs) or _same_path(target_abs, gf_home) or _under(target_abs, gf_abs) or _under(target_abs, gf_home):
+                    return deny("rule-1", f"workflow guard files are not editable by agents: {display}")
+        return None
+
+    verdict = check_secrets(apath, str(path), tool in ("Edit", "Write"))
+    if verdict is not None:
+        return verdict
 
     # --- rule 2 / 2b: destructive shell ----------------------------------
     if tool == "Bash" and command:
@@ -571,27 +675,28 @@ def guard_check(
                 return deny("rule-2b", reason)
 
     # --- rules 3 + 4: structural boundary + claim-row domain ------------
-    if tool in ("Edit", "Write"):
-        if not apath:
+    # One write-domain check shared by Edit/Write and Bash write
+    # targets (redirect/heredoc/tee/...): same domain, same refusal.
+    def check_write(target_abs: str, display: str) -> dict[str, Any]:
+        if not target_abs:
             return {"allowed": True, "reason": "no path to check", "rule": None}
         # Out-of-repo paths are outside the workflow's jurisdiction.
-        if not _under(apath, os.path.normpath(project_root)):
+        if not _under(target_abs, os.path.normpath(project_root)):
             return {"allowed": True, "reason": "out-of-repo path", "rule": None}
         scratch = (policy.get("scratch") or "0.scratch").strip("/")
-        if _under(apath, os.path.join(project_root, scratch)):
+        if _under(target_abs, os.path.join(project_root, scratch)):
             return {"allowed": True, "reason": "0.scratch/ reports", "rule": None}
-        domains = (policy.get("write_domains") or {}).get(role) or []
         if role == "worker":
             if not slug:
                 return deny("rule-3", "no task slug: run declare-role worker <slug> or run from the task worktree")
             worktree = resolve_worktree(project_root, slug)
-            if _under(apath, worktree):
+            if _under(target_abs, worktree):
                 # Rule 4: the holding claim's path tokens, best effort.
                 tokens = _holding_tokens(
                     engine, task_id or slug, agent_id, worktree=worktree, slug=slug
                 )
                 if tokens:
-                    rel = os.path.relpath(apath, worktree).replace("\\", "/").rstrip("/")
+                    rel = os.path.relpath(target_abs, worktree).replace("\\", "/").rstrip("/")
                     normalized_tokens = [
                         t.replace("\\", "/").rstrip("/") for t in tokens
                     ]
@@ -599,13 +704,15 @@ def guard_check(
                         rel == t or rel.startswith(t + "/")
                         for t in normalized_tokens
                     ):
-                        return deny("rule-4", f"outside the claim-row write domain ({', '.join(tokens)}): {path}")
+                        return deny("rule-4", f"outside the claim-row write domain ({', '.join(tokens)}): {display}")
                 return {"allowed": True, "reason": "own worktree", "rule": None}
-            return deny("rule-3", f"outside your write domain (worktree {worktree}): {path}")
+            return deny("rule-3", f"outside your write domain (worktree {worktree}): {display}")
         if role == "plane":
-            return deny("rule-3", f"plane may write only under 0.scratch/ (its state is in the DB): {path}")
+            return deny("rule-3", f"plane may write only under 0.scratch/ (its state is in the DB): {display}")
         if role == "scoper":
-            return deny("rule-3", f"scoper may write only under 0.scratch/ (its intake goes through the app): {path}")
+            return deny("rule-3", f"scoper may write only under 0.scratch/ (its intake goes through the app): {display}")
+        if role == "reviewer":
+            return deny("rule-3", f"reviewer is read-only and may write only under 0.scratch/ (verdict via record_review): {display}")
         if role == "helper":
             # Denylist: everything except project files. Workflow-owned
             # paths and files are allowed (settings/hooks included — see
@@ -616,16 +723,29 @@ def guard_check(
                 ".agents/", "0.scratch/", "docs/workflow/",
             ]
             for entry in workflow_paths:
-                if _under(apath, os.path.join(project_root, entry.strip("/\\"))):
+                if _under(target_abs, os.path.join(project_root, entry.strip("/\\"))):
                     return {"allowed": True, "reason": f"helper workflow path: {entry}", "rule": None}
             for pattern in policy.get("helper_files") or ["MEMORY.md", "*.local.json"]:
-                if fnmatch.fnmatch(os.path.basename(apath), pattern):
+                if fnmatch.fnmatch(os.path.basename(target_abs), pattern):
                     return {"allowed": True, "reason": f"helper workflow file: {pattern}", "rule": None}
             return deny(
                 "rule-3",
                 "helper may write workflow files only (.workflow/, .history/, "
                 ".claude/, .codex/, .agent/, .agents/, 0.scratch/, "
                 "docs/workflow/, MEMORY.md, *.local.json) — project files "
-                "are denied: " + str(path),
+                "are denied: " + str(display),
             )
+        return {"allowed": True, "reason": "allowed", "rule": None}
+
+    if tool in ("Edit", "Write"):
+        return check_write(apath, str(path))
+    if tool == "Bash" and command:
+        for target in _bash_write_targets(command):
+            target_abs = _norm(_expand_home(target, home), cwd)
+            verdict = check_secrets(target_abs, target, writing=True)
+            if verdict is not None:
+                return verdict
+            verdict = check_write(target_abs, target)
+            if not verdict["allowed"]:
+                return verdict
     return {"allowed": True, "reason": "allowed", "rule": None}

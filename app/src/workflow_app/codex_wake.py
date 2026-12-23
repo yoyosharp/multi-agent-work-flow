@@ -51,7 +51,7 @@ QUEUE_TIMEOUT_SECONDS = 30
 MAX_QUEUE_FAILURES = 5
 
 # Roles that get queued. Helper is human-bound maintenance, never woken.
-WAKE_ROLES = ("plane", "worker", "scoper")
+WAKE_ROLES = ("plane", "worker", "scoper", "reviewer")
 
 Runner = Callable[[list[str]], Any]
 
@@ -86,7 +86,7 @@ def _pending(engine: Engine, agent: dict[str, Any]) -> dict[str, Any]:
     Returns counts/max-ids (the pending signature) and whether a wake
     is needed at all."""
     role = agent["role"]
-    task_id = agent.get("task_id") if role == "worker" else None
+    task_id = agent.get("task_id") if role in ("worker", "reviewer") else None
     project_id = agent.get("project_id")
 
     def scoped(table: str, extra: str) -> dict[str, Any]:

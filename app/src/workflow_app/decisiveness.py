@@ -18,6 +18,15 @@ Records: slot_attempts (structured escalation attempt rows) and
 slot_resolutions (resolved_by / evidence / confidence, the ledger the
 board shows). Tasks recorded against form v0 carry no slot policy and
 are grandfathered: no check, exactly as granted tasks keep their form.
+
+A-slot shape (2026-12-23, reviewer role): every Qn/Dn/Fn slot carries
+author + filled_by. The reviewer authors Fn slots (record_review
+findings, stamped author=<reviewer>); Qn author is the asker, Dn
+author the proposer/escalator. The author never fills its own slot —
+an agent resolve_slot outcome='resolved' on a slot it authored is
+refused by name. The human override fills any slot anytime (board
+slot submit / fill_decision), stamped filled_by='human' and audited;
+enforcement never sits on the human fill.
 """
 
 from __future__ import annotations
@@ -108,20 +117,58 @@ def record_resolution(
     evidence: str | None,
     confidence: str | None,
     status: str,
+    author: str | None = None,
+    filled_by: str | None = None,
 ) -> dict[str, Any]:
     row = engine.fetchone(
         """INSERT INTO slot_resolutions
                (task_id, slot_type, slot_ref, summary, resolution,
-                resolved_by, evidence, confidence, status, created_at)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                resolved_by, evidence, confidence, status, author,
+                filled_by, created_at)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
            RETURNING resolution_id, task_id, slot_type, slot_ref, summary,
                      resolution, resolved_by, evidence, confidence, status,
-                     created_at""",
+                     author, filled_by, created_at""",
         (task_id, slot_type, slot_ref, summary, resolution, resolved_by,
-         evidence, confidence, status, now_epoch()),
+         evidence, confidence, status, author, filled_by, now_epoch()),
     )
     assert row is not None
     return serialise_row(row) or {}
+
+
+def slot_author(
+    engine: Engine, task_id: str, slot_type: str, slot_ref: str
+) -> str | None:
+    """The recorded author of an A-slot, or None when unrecorded.
+
+    Earliest author wins: slot_attempts / slot_resolutions author
+    stamps, and for Fn the finding's author inside reviews.findings
+    (the reviewer who recorded it). Legacy rows carry NULL author —
+    no author, no author-fill refusal (grandfathered).
+    """
+    for table, order in (("slot_attempts", "attempt_id"),
+                         ("slot_resolutions", "resolution_id")):
+        row = engine.fetchone(
+            f"""SELECT author FROM {table}
+                WHERE task_id = %s AND slot_type = %s AND slot_ref = %s
+                  AND author IS NOT NULL ORDER BY {order} LIMIT 1""",
+            (task_id, slot_type, slot_ref),
+        )
+        if row is not None and row.get("author"):
+            return str(row["author"])
+    if slot_type == "F":
+        ref = slot_ref if slot_ref.startswith("F") else f"F{slot_ref}"
+        for row in engine.fetchall(
+            "SELECT findings FROM reviews WHERE task_id = %s ORDER BY review_id",
+            (task_id,),
+        ):
+            for index, finding in enumerate(parse_json(row.get("findings")) or []):
+                if not isinstance(finding, dict):
+                    continue
+                finding_ref = str(finding.get("finding") or f"F{index}")
+                if finding_ref in (ref, slot_ref) and finding.get("author"):
+                    return str(finding["author"])
+    return None
 
 
 def resolve_slot(
@@ -137,7 +184,8 @@ def resolve_slot(
     human_trigger: str | None = None,
     agent_id: str | None = None,
 ) -> dict[str, Any]:
-    """Record a slot attempt / self-resolution / escalation (worker+plane).
+    """Record a slot attempt / self-resolution / escalation
+    (worker+plane; reviewer authors/escalates Fn only).
 
     outcome='failed': this role attempted and could not resolve — the
     structured attempt row the escalation check reads.
@@ -149,7 +197,7 @@ def resolve_slot(
     inbox entry to the plane naming the slot.
     """
     use_actor(agent_id or "plane")
-    role = require_role(engine, agent_id, "worker", "plane")
+    role = require_role(engine, agent_id, "worker", "plane", "reviewer")
     if slot_type not in SLOT_TYPES:
         raise ValueError(f"slot_type must be one of {SLOT_TYPES}, got {slot_type!r}")
     if outcome not in OUTCOMES:
@@ -170,6 +218,26 @@ def resolve_slot(
     if task is None:
         raise ValueError(f"no such task: {task_id!r}")
     require_not_parked(task)
+    if role == "reviewer" and slot_type != "F":
+        raise ValueError(
+            "a reviewer authors Fn slots only — Qn/Dn slots belong to "
+            "the worker/plane seats; ask via ask_qa or record findings "
+            "with record_review"
+        )
+    if role == "reviewer" and outcome == "resolved":
+        raise ValueError(
+            "a reviewer never fills an Fn slot — Fn fill belongs to "
+            "the worker/plane/human seats (the author never fills its "
+            "own slot); escalate it or leave it for adjudication"
+        )
+    author = slot_author(engine, task_id, slot_type, slot_ref)
+    if outcome == "resolved" and author and agent_id and author == agent_id:
+        raise ValueError(
+            f"author conflict: {agent_id!r} authored slot "
+            f"{slot_type}{slot_ref} on task {task_id!r} and may not fill "
+            "it — another seat (worker/plane) or the human fills it; "
+            "the human override is always allowed"
+        )
     policy = slot_policy(engine, task).get(slot_type) or {}
     if outcome == "resolved":
         if not (resolution or "").strip():
@@ -185,17 +253,21 @@ def resolve_slot(
         attempt = engine.fetchone(
             """INSERT INTO slot_attempts
                    (task_id, slot_type, slot_ref, attempted_by, outcome,
-                    summary, evidence, confidence, created_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    summary, evidence, confidence, author, created_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                RETURNING attempt_id""",
             (task_id, slot_type, slot_ref, role,
              "failed" if outcome == "failed" else outcome,
-             summary, evidence, confidence, now_epoch()),
+             summary, evidence, confidence,
+             author or (agent_id if outcome != 'resolved' else None),
+             now_epoch()),
         )
         result: dict[str, Any] = {
             "attempt_id": attempt["attempt_id"] if attempt else None,
             "task_id": task_id, "slot_type": slot_type,
             "slot_ref": slot_ref, "outcome": outcome, "attempted_by": role,
+            "author": author or (agent_id if outcome != "resolved" else None),
+            "filled_by": (agent_id or role) if outcome == "resolved" else None,
         }
         if outcome in ("resolved", "escalate"):
             ledger = record_resolution(
@@ -203,6 +275,8 @@ def resolve_slot(
                 resolution if outcome == "resolved" else None,
                 role, evidence, confidence,
                 "adopted" if outcome == "resolved" else "escalated",
+                author=author or (agent_id if outcome == 'escalate' else None),
+                filled_by=(agent_id or role) if outcome == "resolved" else None,
             )
             result["resolution"] = ledger
         if outcome == "escalate":
@@ -242,7 +316,7 @@ def ledger_rows(
     rows = engine.fetchall(
         f"""SELECT resolution_id, task_id, slot_type, slot_ref, summary,
                    resolution, resolved_by, evidence, confidence, status,
-                   created_at
+                   author, filled_by, created_at
             FROM slot_resolutions {where}
             ORDER BY resolution_id DESC LIMIT %s""",
         params + [limit],

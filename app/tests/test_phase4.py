@@ -96,6 +96,11 @@ def _plane(engine, pid: int) -> str:
     return row["agent_id"]
 
 
+def _reviewer(engine, pid: int, task_id: str | None = None) -> str:
+    return declare_role(engine, "reviewer", pid=pid, harness="test",
+                        task_id=task_id)["agent_id"]
+
+
 def _claim_charter(engine, task_id: str, worker_id: str, tokens=None) -> dict:
     return claim(engine, task_id, "charter", tokens or ["impl"],
                  "charter evidence", agent_id=worker_id)
@@ -432,13 +437,15 @@ def test_record_review_records_verdict_and_notifies_plane():
     try:
         _insert_task(engine, task_id)
         plane_id = _plane(engine, 99112)
-        worker_id = _worker(engine, 99113, task_id)
+        worker_id = _reviewer(engine, 99113, task_id)
         slot = request_review(engine, task_id, "section-3-1", agent_id=plane_id)
         row = record_review(engine, slot["review_id"], "PASS",
                             [{"finding": "F1", "verdict": "FIX"}],
                             agent_id=worker_id)
         assert row["verdict"] == "PASS"
-        assert row["findings"] == [{"finding": "F1", "verdict": "FIX"}]
+        assert row["findings"] == [{"finding": "F1", "verdict": "FIX",
+                                     "author": worker_id, "filled_by": None}]
+        assert row["filled_by"] == worker_id
         notice = engine.fetchone(
             """SELECT notice_type, recipient_role FROM notices
                WHERE task_id = %s AND notice_type = 'review_recorded'""",
@@ -463,7 +470,7 @@ def test_record_review_refuses_bad_verdict_and_findings():
     try:
         _insert_task(engine, task_id)
         plane_id = _plane(engine, 99114)
-        worker_id = _worker(engine, 99115, task_id)
+        worker_id = _reviewer(engine, 99115, task_id)
         slot = request_review(engine, task_id, "section-3-1", agent_id=plane_id)
         with pytest.raises(ValueError, match="verdict must be one of"):
             record_review(engine, slot["review_id"], "MAYBE", agent_id=worker_id)

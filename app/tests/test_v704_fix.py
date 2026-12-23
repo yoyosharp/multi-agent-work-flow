@@ -378,7 +378,7 @@ def test_commands_installed_and_drift_repair_delivers(tmp_path: Path) -> None:
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n",
                              encoding="utf-8")
     result = bootstrap.drift_check("claude", str(old))
-    assert len(result["missing"]) == 5, result
+    assert len(result["missing"]) == 6, result  # + reviewer.md
     bootstrap.repair_static_files("claude", str(old))
     for name in ("control-plane", "worker", "grill", "helper", "shutdown"):
         assert (old / ".claude" / "commands" / f"{name}.md").is_file(), name
