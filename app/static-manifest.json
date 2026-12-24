@@ -1,5 +1,5 @@
 {
-  "app_version": "7.0.5",
+  "app_version": "7.0.6",
   "files": [
     {
       "src": "hooks/domain-guard.sh",
@@ -56,12 +56,6 @@
       "sha256": "7676822e9c1c005604a89729a1df06b0c51734dad0beba3b06035575ccc8a4bc"
     },
     {
-      "src": "commands/reviewer.md",
-      "dest": ".claude/commands/reviewer.md",
-      "harness": "claude",
-      "sha256": "ea8a3df4471dcbd130733bf03f91b82ff84602f2f97cfaf163ad8337475d2fe1"
-    },
-    {
       "src": "commands/grill.md",
       "dest": ".claude/commands/grill.md",
       "harness": "claude",
@@ -77,7 +71,7 @@
       "src": "commands/shutdown.md",
       "dest": ".claude/commands/shutdown.md",
       "harness": "claude",
-      "sha256": "9bc3b3806e4eb7b7c165deec1d2b0c80e3e3594c6cfd91f7ff7ed8a07f2e843f"
+      "sha256": "8dbf7bbc8bc19ad04051d978eb657103d87497fc98607942de4ddc921ce92e39"
     },
     {
       "src": "codex/skills/control-plane/SKILL.md",
@@ -90,12 +84,6 @@
       "dest": ".agents/skills/worker/SKILL.md",
       "harness": "codex",
       "sha256": "61a777f4952bac7555ada1b79a171ad82dbde16b7ff3dcc76c9360581b99090b"
-    },
-    {
-      "src": "codex/skills/reviewer/SKILL.md",
-      "dest": ".agents/skills/reviewer/SKILL.md",
-      "harness": "codex",
-      "sha256": "4b7cd634a635086ae9ff4633379847672fb545b1d1e9028ef884d74b981b63ce"
     },
     {
       "src": "codex/skills/grill/SKILL.md",

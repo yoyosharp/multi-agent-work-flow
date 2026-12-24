@@ -157,18 +157,27 @@ def test_plane_pointer_directive_stays_plane_side(engine):
 
 
 @requires_db
-def test_reviewer_directive_seat_scoped(engine):
-    task_id = _task(engine, "reviewer", phase="section-3-1")
-    with pytest.raises(ValueError, match="outside the reviewer seat"):
-        fill_decision(engine, task_id, "section-3-1", "PASS",
-                      directive="reviewer: fix the impl code",
-                      executor="reviewer", directive_phase="impl",
+def test_review_subagent_directive_seat_scoped(engine):
+    # No reviewer role: executor='reviewer' is refused by name, and a
+    # review-subagent duty must stay inside the review seat (it resolves
+    # to the plane, which dispatches it and calls record_review).
+    task_id = _task(engine, "reviewer", phase="final-review")
+    with pytest.raises(ValueError, match="reviewer.*refused"):
+        fill_decision(engine, task_id, "human-review", "PASS",
+                      directive="reviewer: record the final-review verdict",
+                      executor="reviewer", release=True)
+    with pytest.raises(ValueError, match="outside the review seat"):
+        fill_decision(engine, task_id, "human-review", "PASS",
+                      directive="review-subagent: fix the impl code",
+                      executor="review-subagent", directive_phase="impl",
                       release=True)
     ok = fill_decision(
-        engine, task_id, "section-3-1", "PASS",
-        directive="reviewer: record the section-3-1 verdict",
-        executor="reviewer", release=True)
-    assert ok["recipient_role"] == "reviewer"
+        engine, task_id, "human-review", "PASS",
+        directive="review-subagent: record the final-review verdict",
+        executor="review-subagent", release=True)
+    assert ok["recipient_role"] == "plane"
+    assert ok["executor"] == "review-subagent"
+    assert ok["executor_role"] == "plane"
 
 
 @requires_db

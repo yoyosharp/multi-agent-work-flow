@@ -25,9 +25,8 @@ carve-out does not apply):
   3. Structural boundary (Edit/Write only; reads are not structurally
      blocked except rule 1): 0.scratch/ writable by every role for reports;
      plane — no project writes (its state is in the DB); worker — only its
-     own worktree (.worktree/<slug>/); scoper/reviewer — 0.scratch/ only
-     (reviewer is read-only, slot-bound, no claim; its verdict goes
-     through record_review); helper — denylist: everything except project
+     own worktree (.worktree/<slug>/); scoper — 0.scratch/ only;
+     helper — denylist: everything except project
      files (workflow files explicitly allowed, incl. settings/hooks —
      helper is exempt from the rule-1 guard-files block; the universal
      secrets and destructive-shell rules still apply). Helper is
@@ -70,6 +69,7 @@ from workflow_app.config import STALE_AFTER
 from workflow_app.db import Engine, now_epoch, parse_json
 from workflow_app.roles import (
     AGENT_DECLARABLE_ROLES,
+    REVIEWER_ROLE_REFUSAL,
     ROLES,
     _ladder_value,
     find_agent_pid as _find_agent_pid_impl,
@@ -409,8 +409,8 @@ def _kill_gate(
 ) -> tuple[bool, str]:
     """Rule 2b. Returns (allowed, reason). A server.sh/server.ps1 stop is
     gated, not denied outright; anything else with a kill word is denied."""
-    if role in ("helper", "scoper", "reviewer"):
-        return False, "helper/scoper/reviewer may not stop servers — server lifecycle belongs to the plane"
+    if role in ("helper", "scoper"):
+        return False, "helper/scoper may not stop servers — server lifecycle belongs to the plane"
     # Parse: <...server.sh|server.ps1> <slug> stop [extra...]
     words = _command_words(command)
     srv_idx = next(
@@ -641,6 +641,13 @@ def guard_check(
                     return deny("rule-1", f"workflow guard files are not editable by agents: {display}")
         return None
 
+    if role not in ROLES:
+        # No reviewer domain (review is the plane's review-subagent) and
+        # no fall-through allow for an unknown role: fail closed.
+        if role == "reviewer":
+            return deny("rule-3", REVIEWER_ROLE_REFUSAL)
+        return deny("rule-3", f"unknown role {role!r} — no write domain (expected one of {', '.join(ROLES)})")
+
     verdict = check_secrets(apath, str(path), tool in ("Edit", "Write"))
     if verdict is not None:
         return verdict
@@ -734,8 +741,6 @@ def guard_check(
             return deny("rule-3", f"plane may write only under 0.scratch/ (its state is in the DB): {display}")
         if role == "scoper":
             return deny("rule-3", f"scoper may write only under 0.scratch/ (its intake goes through the app): {display}")
-        if role == "reviewer":
-            return deny("rule-3", f"reviewer is read-only and may write only under 0.scratch/ (verdict via record_review): {display}")
         if role == "helper":
             # Denylist: everything except project files. Workflow-owned
             # paths and files are allowed (settings/hooks included — see

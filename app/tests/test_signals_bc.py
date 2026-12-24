@@ -181,14 +181,24 @@ def test_release_notice_to_worker_on_cancel(engine) -> None:
     worker = _agent(engine, "worker", 996032, task_id)
     granted = claim(engine, task_id, "impl", ["src/"], "impl",
                     agent_id=worker)
+    # Cancel is human-order only; the plane relays the verbatim order.
+    with pytest.raises(ValueError, match="human-order only"):
+        transition(engine, task_id, to_status="CANCEL",
+                   evidence="human order", agent_id=plane)
     transition(engine, task_id, to_status="CANCEL",
-               evidence="human order", agent_id=plane)
-    rows = [n for n in _notices(engine, task_id, "claim_change")
-            if n["body"]["event"] == "release"]
+               evidence="human order", agent_id=plane, human_order=True)
+    # The human-order cancel releases holding claims directly and surfaces
+    # a task_cancelled notice to the worker seat (no claim_change release
+    # notice on this path in src).
+    claim_row = engine.fetchone(
+        "SELECT status FROM claims WHERE claim_id = %s",
+        (granted["claim_id"],))
+    assert claim_row["status"] == "RELEASED"
+    rows = _notices(engine, task_id, "task_cancelled")
     assert len(rows) == 1
     assert rows[0]["recipient_role"] == "worker"
-    assert rows[0]["body"]["claim_id"] == granted["claim_id"]
-    assert rows[0]["body"]["status"] == "RELEASED"
+    assert rows[0]["body"]["task_id"] == task_id
+    assert rows[0]["body"]["evidence"] == "human order"
 
 
 @requires_db
@@ -252,15 +262,17 @@ def test_tick_routine_templates() -> None:
                    "CronList spot-check every tick",
                    "Orphan wake",
                    "gate_released",
-                   "verify recorder != phase author before transition"):
+                   "review-subagent"):
         assert clause in plane, clause
-    reviewer = templates["reviewer"]
-    for clause in ("get_notices(recipient_role=reviewer",
-                   "review_requested carries your review_id",
-                   "CronList spot-check every tick",
-                   "Orphan wake"):
-        assert clause in reviewer, clause
-    for role in ("plane", "worker", "reviewer"):
+    # No reviewer role/template: the plane template carries the
+    # review-subagent dispatch + plane-called record_review instead.
+    assert "reviewer" not in templates
+    for clause in ("Review-subagent (no reviewer role)",
+                   "record_review is plane-called",
+                   "does not declare_role, claim, spawn as a workflow agent"):
+        assert clause in plane, clause
+    assert "never call record_review" in worker
+    for role in ("plane", "worker"):
         assert "boot block" in templates[role], role
         assert "migration_ceiling" in templates[role], role
 
@@ -284,16 +296,28 @@ def test_status_carries_heartbeat_age(engine) -> None:
 def test_review_slot_visibility(engine) -> None:
     task_id = _task(engine, PREFIX + "review")
     plane = _agent(engine, "plane", 996061, project_id=PROJECT)
-    reviewer = _agent(engine, "reviewer", 996062, task_id)
-    slot = request_review(engine, task_id, "impl", agent_id=plane)
-    requested = _notices(engine, task_id, "review_requested")
-    assert requested[0]["recipient_role"] == "reviewer"
+    # Feature v2: the slot needs a diff anchor; the assignment notice
+    # goes to the plane (its review-subagent has no seat/inbox).
+    slot = request_review(engine, task_id, "code-review", agent_id=plane,
+                          base_commit="aaa111", head_commit="bbb222",
+                          step_id="feature-v2-07-code-review")
+    assert slot["actor"] == "review-subagent"
+    requested = _notices(engine, task_id, "review_subagent_assignment")
+    assert requested[0]["recipient_role"] == "plane"
     assert requested[0]["body"]["review_id"] == slot["review_id"]
-    record_review(engine, slot["review_id"], "PASS", [], agent_id=reviewer)
+    assert requested[0]["body"]["actor"] == "review-subagent"
+    assert requested[0]["body"]["base_commit"] == "aaa111"
+    record_review(engine, slot["review_id"], "PASS",
+                  [{"finding": "F1", "text": "note"}],
+                  agent_id=plane, run_id="bc-run-1")
     recorded = _notices(engine, task_id, "review_recorded")
-    assert recorded[0]["recipient_role"] == "plane"
-    assert recorded[0]["body"]["recorder"] == reviewer
-    assert recorded[0]["body"]["review_id"] == slot["review_id"]
+    by_role = {n["recipient_role"]: n["body"] for n in recorded}
+    assert by_role["plane"]["recorder"] == plane
+    assert by_role["plane"]["run_id"] == "bc-run-1"
+    assert by_role["plane"]["review_id"] == slot["review_id"]
+    # The worker sees the findings, authored by the review-subagent run.
+    assert by_role["worker"]["findings"][0]["author"] == \
+        "review-subagent:bc-run-1"
 
 
 # --- C9/C10: unknown params + example validation -------------------------------
@@ -306,7 +330,8 @@ def test_unknown_param_refused_by_name_all_tools(engine) -> None:
         server = build_server(Config(db_dsn=load_config().db_dsn))
         async with Client(server) as client:
             tools = await client.list_tools()
-            assert len(tools.tools) == 35
+            assert len(tools.tools) == 36
+            assert "pending_area" in {t.name for t in tools.tools}
             for tool in tools.tools:
                 result = await client.call_tool(
                     tool.name, {"bogus_param_xyz": 1})
@@ -403,7 +428,6 @@ def test_template_budget_report_warns_not_refuses() -> None:
     for role, entry in report["roles"].items():
         assert entry["chars"] > 0
         assert entry["budget"] == TEMPLATE_BUDGET_CHARS[role]
-    # Slimmed templates sit under budget; an overrun would warn only.
     assert report["warnings"] == []
 
 
@@ -433,7 +457,8 @@ def test_migration_0036_idempotent_up_down(engine) -> None:
         after_up = templates()
         engine.execute(up)
         assert templates() == after_up
-        for role in ("plane", "worker", "reviewer"):
+        assert "reviewer" not in after_up
+        for role in ("plane", "worker"):
             assert "CronList spot-check every tick" in after_up[role]
             assert "Orphan wake" in after_up[role]
         # Down twice: restores the original text, second run no-op.
@@ -448,7 +473,7 @@ def test_migration_0036_idempotent_up_down(engine) -> None:
         # Up from the pre-0036 baseline lands exactly on seed text.
         assert after_up["plane"] == seed_templates["plane"]
         assert after_up["worker"] == seed_templates["worker"]
-        assert after_up["reviewer"] == seed_templates["reviewer"]
+        assert "reviewer" not in seed_templates
     finally:
         # Leave the DB as found.
         engine.execute(down)

@@ -497,7 +497,9 @@ def spawn(
     task = _task_or_raise(engine, task_id)
     _check_plane_scope(engine, agent_id, task)
     require_not_parked(task)
-    form = _latest_form(engine, task["form_id"])
+    if role == "reviewer":
+        raise RoleError("reviewer role removed — review is a plane review-subagent: request_review(task_id=..., phase=..., base_commit=..., head_commit=...) then plane spawns review-subagent and record_review plane-called with run_id")
+    form = _recorded_form(engine, task)
     if _phase_entry(form, phase) is None:
         raise ValueError(
             f"phase {phase!r} is not in form {task['form_id']!r}'s phases"
@@ -551,8 +553,7 @@ def spawn(
                 "the plane never spawns a fix/replacement worker while a live "
                 "worker owns the task — legal routes: route the fix to that "
                 "worker (fill_decision gate='fix-routing', "
-                f"routed_to={owner!r}), spawn(role='reviewer', ...) for a "
-                "review seat, or release_claim(claim_id=<holding claim>) "
+                f"routed_to={owner!r}), request_review(...) for a review-subagent, or release_claim(claim_id=<holding claim>) "
                 "first if the claim itself is the blocker"
             )
         holding = engine.fetchone(
@@ -597,7 +598,7 @@ def spawn(
             slot_id = int(row["review_id"])
             engine.execute(
                 """INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
-                   VALUES (%s, 'reviewer', 'review_requested', %s, %s)""",
+                   VALUES (%s, 'plane', 'review_subagent_assignment', %s, %s)""",
                 (task_id, json.dumps({"task_id": task_id, "phase": phase,
                                       "review_id": slot_id}), now_epoch()),
             )
@@ -683,7 +684,7 @@ def _required_artifacts_for_phase(
                 # must release it explicitly (the release machine, Phase 5).
                 row = engine.fetchone(
                     """SELECT 1 AS ok FROM decisions WHERE task_id = %s
-                       AND (gate = 'manual-test-question' OR verdict = ANY(%s))
+                       AND (gate IN ('manual-test-question','smoke-test-question') OR verdict = ANY(%s))
                        AND status IN ('RELEASED', 'CONSUMED')""",
                     (task_id, ["PASS", "WAIVE"]),
                 )
@@ -1233,6 +1234,7 @@ def transition(
     evidence: str | None = None,
     to_status: str | None = None,
     agent_id: str | None = None,
+    human_order: bool = False,
 ) -> dict[str, Any]:
     """Move a task to its next phase (plane-only) — decision #14.
 
@@ -1250,9 +1252,30 @@ def transition(
     allowed from a terminal status (CANCEL / DELIVERED).
     """
     use_actor(agent_id or "plane")
+    is_cancel = phase is None and to_status == "CANCEL"
+    if is_cancel:
+        # Human order only, overrides all process/gates/claims/pause/park.
+        if not human_order and agent_id != "human":
+            raise ValueError("cancel is human-order only — legal route: human board cancel, or transition(task_id=..., to_status='CANCEL', evidence='<verbatim human order>', human_order=True) relaying the human order; agents surface, never block or self-cancel")
+        if not (evidence or "").strip():
+            raise ValueError("cancelling needs evidence (verbatim human order) — example: transition(task_id='<task>', to_status='CANCEL', evidence='<human order>', human_order=True)")
+        task = _task_or_raise(engine, task_id)
+        if task["status"] == "CANCEL":
+            return task
+        with engine.transaction():
+            engine.execute("UPDATE tasks SET status='CANCEL', updated_at=%s WHERE task_id=%s", (now_epoch(), task_id))
+            engine.execute("UPDATE claims SET status='RELEASED' WHERE task_id=%s AND status IN ('DECLARED','EXECUTING')", (task_id,))
+            engine.execute("UPDATE notices SET is_pending=false WHERE task_id=%s AND notice_type='spawn' AND is_pending", (task_id,))
+            engine.execute("""INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
+                              VALUES (%s,'worker','claim_change',%s,%s)""",
+                           (task_id, json.dumps({"task_id":task_id,"event":"release","reason":"human cancel"}), now_epoch()))
+            engine.execute("""INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
+                              VALUES (%s,'worker','task_cancelled',%s,%s)""",
+                           (task_id, json.dumps({"task_id":task_id,"evidence":evidence,"instruction":"surface cancellation, stop work, do not block"}), now_epoch()))
+            touch_task(engine, task_id, agent_id or "human")
+            record_audit(engine, "task", task_id, f"transition:cancel:human-order:{evidence}", agent_id or "human")
+        return _task_or_raise(engine, task_id)
     require_role(engine, agent_id, "plane")
-    # Node pause: no phase moves on a paused node (finishing-step
-    # writes stay open; the move itself is new work).
     require_agent_not_paused(engine, agent_id, "transition")
     task = _task_or_raise(engine, task_id)
     _check_plane_scope(engine, agent_id, task)
@@ -1330,6 +1353,15 @@ def transition(
     delegation_edge = (
         task["phase"] == "fix-handling" and phase == "adjudication"
     )
+    # Form v2 FAIL/backward edges (evidence required, re-routing).
+    fail_edges = {
+        ("plan-review","plan"),("human-approval","plan"),("human-approval","fix"),
+        ("code-review","fix"),("section-3-1","fix"),("fix","code-review"),
+        ("fix","section-3-1"),("unit-test","fix"),("test-result-review","fix"),
+        ("smoke-test","fix"),("manual-test","fix"),("final-review","fix"),
+        ("re-scope","plan"),("re-scope","impl"),
+    }
+    fail_edge = (task["phase"], phase) in fail_edges
     if target_index > current_index:
         pass  # forward move (a skip is allowed; the plane justifies it)
     elif target_index < current_index:
@@ -1337,9 +1369,14 @@ def transition(
         # recorded) and the delegation edge fix-handling -> adjudication
         # (2026-12-24: a review-only task delegated a fix returns to
         # adjudication to re-route; evidence = the delegation order).
-        if delegation_edge:
+        if delegation_edge or fail_edge:
             if not (evidence or "").strip():
                 raise ValueError(
+                    f"backward/FAIL edge {task['phase']} -> {phase} needs "
+                    "evidence (verdict/finding/drift reference) — legal route: "
+                    f"transition(task_id={task_id!r}, phase={phase!r}, "
+                    "evidence='<verdict or finding reference>'); surface "
+                    "this refusal, never work around it") if fail_edge and not delegation_edge else ValueError(
                     "delegation edge fix-handling -> adjudication needs "
                     "evidence (the delegation order) — example: "
                     f"transition(task_id={task_id!r}, phase='adjudication', "
@@ -1367,7 +1404,7 @@ def transition(
             "legal transition-table path"
         )
     artifacts = _required_artifacts_for_phase(engine, task_id, form, task["phase"])
-    if delegation_edge:
+    if delegation_edge or fail_edge:
         artifacts = {"ok": True, "missing": [], "uncheckable": []}
     if not artifacts["ok"]:
         raise ValueError(
@@ -1379,8 +1416,8 @@ def transition(
             )
         )
     gate = _phase_gate_check(engine, task_id, form, task["phase"])
-    if delegation_edge:
-        gate = {"ok": True, "reason": "delegation edge"}
+    if delegation_edge or fail_edge:
+        gate = {"ok": True, "reason": "delegation/FAIL edge"}
     if not gate["ok"]:
         raise ValueError(f"cannot leave phase {task['phase']!r}: {gate['reason']}")
     with engine.transaction():
@@ -1491,6 +1528,10 @@ def request_review(
     phase: str,
     reviewer: str | None = None,
     agent_id: str | None = None,
+    base_commit: str | None = None,
+    head_commit: str | None = None,
+    step_id: str | None = None,
+    previous_review_id: int | None = None,
 ) -> dict[str, Any]:
     """Reserve a review slot and notify the reviewer (plane-only).
 
@@ -1506,30 +1547,37 @@ def request_review(
     task = _task_or_raise(engine, task_id)
     _check_plane_scope(engine, agent_id, task)
     require_not_parked(task)
-    form = _latest_form(engine, task["form_id"])
+    form = _recorded_form(engine, task)
     if _phase_entry(form, phase) is None:
         raise ValueError(
             f"phase {phase!r} is not in form {task['form_id']!r}'s phases"
         )
+    if task.get("form_version",0) >= 2 and not (base_commit and head_commit):
+        raise ValueError("review-subagent assignment needs diff anchor base_commit and head_commit — example: request_review(task_id='<task>', phase='code-review', base_commit='<last reviewed/base sha>', head_commit='<head sha>')")
     with engine.transaction():
         slot = engine.fetchone(
             """INSERT INTO reviews (task_id, phase, reviewer, verdict, findings,
-                                    author, created_at)
-               VALUES (%s, %s, %s, NULL, '[]', %s, %s)
+                                    author, created_at, base_commit, head_commit,
+                                    step_id, previous_review_id)
+               VALUES (%s, %s, %s, NULL, '[]', %s, %s, %s, %s, %s, %s)
                RETURNING review_id""",
-            (task_id, phase, reviewer, agent_id or "plane", now_epoch()),
+            (task_id, phase, reviewer, agent_id or "plane", now_epoch(),
+             base_commit, head_commit, step_id, previous_review_id),
         )
         engine.execute(
             """INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
-               VALUES (%s, 'reviewer', 'review_requested', %s, %s)""",
+               VALUES (%s, 'plane', 'review_subagent_assignment', %s, %s)""",
             (task_id, json.dumps({"task_id": task_id, "phase": phase,
-                                  "review_id": slot["review_id"]}), now_epoch()),
+                                  "review_id": slot["review_id"], "actor":"review-subagent",
+                                  "base_commit":base_commit,"head_commit":head_commit,
+                                  "step_id":step_id}), now_epoch()),
         )
         touch_task(engine, task_id, agent_id or "plane")
         record_audit(engine, "task", task_id, f"request_review:{phase}",
                      agent_id or "plane")
     return {"review_id": slot["review_id"], "task_id": task_id, "phase": phase,
-            "reviewer": reviewer, "verdict": None}
+            "reviewer": reviewer, "actor":"review-subagent", "verdict": None,
+            "base_commit":base_commit,"head_commit":head_commit,"step_id":step_id}
 
 
 # ---------------------------------------------------------------------------

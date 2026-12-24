@@ -92,42 +92,29 @@ def _agent(engine, role: str, pid: int, task_id: str | None = None,
 # --- role surface (no DB) ---------------------------------------------------
 
 def test_reviewer_role_surface() -> None:
-    assert "reviewer" in ROLES
-    assert "reviewer" in AGENT_DECLARABLE_ROLES
-    assert "reviewer" in WAKE_ROLES
-    assert "reviewer" in PAUSABLE_ROLES
-    tools = " ".join(ROLE_TOOLS["reviewer"])
-    assert "record_review" in tools and "ask_qa" in tools
-    assert "ack_notice" in tools and "heartbeat" in tools
-    assert "record_review" not in " ".join(ROLE_TOOLS["worker"])
-    assert (APP_DIR / "bootstrap/commands/reviewer.md").is_file()
-    assert (APP_DIR / "bootstrap/codex/skills/reviewer/SKILL.md").is_file()
-    manifest = json.loads((APP_DIR / "static-manifest.json").read_text())
-    srcs = {f["src"] for f in manifest["files"]}
-    assert "commands/reviewer.md" in srcs
-    assert "codex/skills/reviewer/SKILL.md" in srcs
+    assert "reviewer" not in ROLES
+    assert "reviewer" not in AGENT_DECLARABLE_ROLES
 
-
-def test_templates_ladder_ascent_and_reviewer() -> None:
+def test_templates_ladder_ascent_and_review_subagent() -> None:
     seeds = json.loads((APP_DIR / "seeds/agent_roles.json").read_text())
     templates = {r["name"]: r["template"] for r in seeds["agent_roles"]}
-    for role in ("plane", "worker", "reviewer"):
+    for role in ("plane", "worker"):
         assert "Ladder ascent (mechanical" in templates[role], role
         assert "IDLE every 30 minutes (NOT hourly)" in templates[role], role
         assert "state-mutating tool call" in templates[role], role
-    assert "never claim" in templates["reviewer"]
+    # No reviewer template: the plane template carries the
+    # review-subagent seat (never claims, plane records the verdict).
+    assert "reviewer" not in templates
+    assert "Review-subagent (no reviewer role)" in templates["plane"]
+    assert "does not declare_role, claim, spawn as a workflow agent" \
+        in templates["plane"]
+    assert "record_review is plane-called" in templates["plane"]
     assert "record_review" not in templates["worker"].split("What you may call:")[1].split("\n")[0]
 
 
 def test_reviewer_prompt_has_no_claim() -> None:
-    prompt = build_worker_prompt("reviewer", "t1", "section-3-1", "feature", 1,
-                                 review_id=42)
-    assert "review_id=42" in prompt
-    assert "Do NOT claim" in prompt
-    assert "claim the task's phase" not in prompt
-    worker_prompt = build_worker_prompt("worker", "t1", "impl", "feature", 1)
-    assert "claim the task's phase" in worker_prompt
-
+    with pytest.raises(Exception, match="review"):
+        build_worker_prompt("reviewer", "t1", "code-review", "feature", 2, review_id=42)
 
 def test_bash_write_target_parsing() -> None:
     assert _bash_write_targets("cat > src/x.py <<EOF\nhi > nope\nEOF") == ["src/x.py"]
@@ -140,94 +127,114 @@ def test_bash_write_target_parsing() -> None:
     assert spawn_backoff_seconds(99) == 900
 
 
-# --- reviewer spawn / record ------------------------------------------------
+# --- review-subagent dispatch / record (no reviewer role) ------------------
 
 @requires_db
-def test_reviewer_spawn_skips_no_fix_worker_and_binds_slot(engine) -> None:
+def test_review_subagent_dispatch_skips_no_fix_worker(engine) -> None:
     task_id = _task(engine, PREFIX + "spawn")
     plane = _agent(engine, "plane", 997001, project_id=PROJECT)
     worker = _agent(engine, "worker", 997002, task_id)
     granted = claim(engine, task_id, "impl", ["src/"], "impl work",
                     agent_id=worker)
     assert granted["granted"]
-    # Worker spawn still blocked by the live worker.
+    # Worker spawn still blocked by the live worker (no-fix-worker).
     with pytest.raises(RoleError, match="no-fix-worker"):
         spawn_tool(engine, "worker", task_id, "impl", agent_id=plane)
-    # Plane reviewer spawn without a slot refuses, naming request_review.
-    with pytest.raises(ValueError, match="request_review"):
-        spawn_tool(engine, "reviewer", task_id, "section-3-1", agent_id=plane)
-    slot = request_review(engine, task_id, "section-3-1", agent_id=plane)
+    # There is no reviewer to spawn: refused by name, naming the
+    # review-subagent route (request_review + plane record_review).
+    with pytest.raises(RoleError, match="unknown role: 'reviewer'"):
+        spawn_tool(engine, "reviewer", task_id, "code-review", agent_id=plane)
+    # Feature v2: request_review needs the diff anchor.
+    with pytest.raises(ValueError, match="anchor"):
+        request_review(engine, task_id, "code-review", agent_id=plane)
+    slot = request_review(engine, task_id, "code-review", agent_id=plane,
+                          base_commit="aaa111", head_commit="bbb222",
+                          step_id="feature-v2-07-code-review")
+    assert slot["actor"] == "review-subagent"
     notice = engine.fetchone(
         """SELECT recipient_role, body FROM notices
-           WHERE task_id = %s AND notice_type = 'review_requested'""",
+           WHERE task_id = %s AND notice_type = 'review_subagent_assignment'""",
         (task_id,))
-    assert notice["recipient_role"] == "reviewer"
+    assert notice["recipient_role"] == "plane"
     assert json.loads(notice["body"])["review_id"] == slot["review_id"]
-    # Reviewer spawn succeeds while the impl worker is live + holding.
-    result = spawn_tool(engine, "reviewer", task_id, "section-3-1",
-                        agent_id=plane)
-    assert result["review_id"] == slot["review_id"]
-    body = json.loads(engine.fetchone(
-        """SELECT body FROM notices WHERE task_id = %s
+    # No spawn notice is ever addressed to a reviewer seat.
+    assert engine.fetchone(
+        """SELECT 1 AS ok FROM notices WHERE task_id = %s
            AND notice_type = 'spawn' AND recipient_role = 'reviewer'""",
-        (task_id,))["body"])
-    assert body["review_id"] == slot["review_id"]
-    # Duplicate keyed by review_id.
-    with pytest.raises(RoleError, match="duplicate spawn"):
-        spawn_tool(engine, "reviewer", task_id, "section-3-1", agent_id=plane)
+        (task_id,)) is None
+    # The verdict lands while the impl worker is live + holding: the
+    # plane records its review-subagent's verdict, with run provenance.
+    with pytest.raises(ValueError, match="run_id"):
+        record_review(engine, slot["review_id"], "PASS", [], agent_id=plane)
+    row = record_review(engine, slot["review_id"], "PASS", [],
+                        agent_id=plane, run_id="a0a-spawn-run")
+    assert row["verdict"] == "PASS" and row["filled_by"] == plane
 
 
 @requires_db
-def test_human_spawn_creates_slot(engine) -> None:
+def test_human_reviewer_spawn_refused_no_slot(engine) -> None:
     task_id = _task(engine, PREFIX + "humanspawn")
-    result = spawn_tool(engine, "reviewer", task_id, "section-3-1",
-                        human_spawn=True)
-    assert result["review_id"] is not None
-    row = engine.fetchone("SELECT author, verdict FROM reviews WHERE review_id = %s",
-                          (result["review_id"],))
-    assert row["author"] == "human" and row["verdict"] is None
+    # Even a human spawn cannot create a reviewer seat/slot any more.
+    with pytest.raises(RoleError, match="unknown role: 'reviewer'"):
+        spawn_tool(engine, "reviewer", task_id, "code-review",
+                   human_spawn=True)
+    assert engine.fetchone(
+        "SELECT count(*) AS n FROM reviews WHERE task_id = %s",
+        (task_id,))["n"] == 0
+    # The slot route is request_review (plane), anchored on form v2.
+    slot = request_review(engine, task_id, "code-review",
+                          base_commit="aaa111", head_commit="bbb222")
+    row = engine.fetchone(
+        "SELECT author, verdict, base_commit, head_commit FROM reviews "
+        "WHERE review_id = %s", (slot["review_id"],))
+    assert row["author"] == "plane" and row["verdict"] is None
+    assert row["base_commit"] == "aaa111" and row["head_commit"] == "bbb222"
 
 
 @requires_db
-def test_record_review_reviewer_only_binding_author_conflict(engine) -> None:
+def test_record_review_plane_only_anchor_and_run_id(engine) -> None:
     task_id = _task(engine, PREFIX + "record")
     plane = _agent(engine, "plane", 997011, project_id=PROJECT)
     worker = _agent(engine, "worker", 997012, task_id)
-    reviewer = _agent(engine, "reviewer", 997013, task_id)
-    other = _agent(engine, "reviewer", 997014, task_id)
-    # Reviewer cannot claim.
+    # No reviewer seat to declare or claim from.
+    with pytest.raises(RoleError, match="review-subagent"):
+        _agent(engine, "reviewer", 997013, task_id)
+    slot = request_review(engine, task_id, "code-review", agent_id=plane,
+                          base_commit="aaa111", head_commit="bbb222",
+                          step_id="feature-v2-07-code-review")
+    # Worker recording refused (wrong seat: record_review is plane-called).
     with pytest.raises(RoleError):
-        claim(engine, task_id, "impl", ["src/"], "no", agent_id=reviewer)
-    slot = request_review(engine, task_id, "impl", reviewer=reviewer,
-                          agent_id=plane)
-    # Worker recording refused (wrong seat).
-    with pytest.raises(RoleError, match="reviewer"):
-        record_review(engine, slot["review_id"], "PASS", [], agent_id=worker)
-    # Bound to another reviewer refused.
-    with pytest.raises(ValueError, match="bound to reviewer"):
-        record_review(engine, slot["review_id"], "PASS", [], agent_id=other)
+        record_review(engine, slot["review_id"], "PASS", [],
+                      agent_id=worker, run_id="a0a-record-run")
+    # Plane recording without run provenance refused on form v2.
+    with pytest.raises(ValueError, match="run_id"):
+        record_review(engine, slot["review_id"], "PASS", [], agent_id=plane)
     row = record_review(
         engine, slot["review_id"], "FAIL",
         [{"finding": "F1", "severity": "major", "text": "bug"}],
-        agent_id=reviewer)
-    assert row["filled_by"] == reviewer
-    assert row["findings"][0]["author"] == reviewer
+        agent_id=plane, run_id="a0a-record-run")
+    assert row["filled_by"] == plane
+    assert row["findings"][0]["author"] == "review-subagent:a0a-record-run"
     assert row["findings"][0]["filled_by"] is None
     notice = engine.fetchone(
         """SELECT body FROM notices WHERE task_id = %s
-           AND notice_type = 'review_recorded'""", (task_id,))
-    assert json.loads(notice["body"])["recorder"] == reviewer
-    # Author conflict: the phase claim author (same agent id, now
-    # reviewer-declared in a second seat is impossible — simulate the
-    # claim row the author-conflict guard reads).
-    slot2 = request_review(engine, task_id, "impl", agent_id=plane)
-    engine.execute(
-        """INSERT INTO claims (task_id, worker_id, phase, resource_tokens,
-                               status, reason, created_at)
-           VALUES (%s, %s, 'impl', '[]', 'EXECUTING', 'authored', %s)""",
-        (task_id, other, now_epoch()))
-    with pytest.raises(ValueError, match="author conflict"):
-        record_review(engine, slot2["review_id"], "PASS", [], agent_id=other)
+           AND notice_type = 'review_recorded' AND recipient_role = 'plane'""",
+        (task_id,))
+    body = json.loads(notice["body"])
+    assert body["recorder"] == plane and body["run_id"] == "a0a-record-run"
+    assert body["actor"] == "review-subagent"
+    stored = engine.fetchone(
+        """SELECT reviewer, run_id, parent_plane, base_commit, head_commit
+           FROM reviews WHERE review_id = %s""", (slot["review_id"],))
+    assert stored["reviewer"] == "review-subagent:a0a-record-run"
+    assert stored["run_id"] == "a0a-record-run"
+    assert stored["parent_plane"] == plane
+    assert stored["base_commit"] == "aaa111"
+    assert stored["head_commit"] == "bbb222"
+    # Recorded once only.
+    with pytest.raises(ValueError, match="already recorded"):
+        record_review(engine, slot["review_id"], "PASS", [],
+                      agent_id=plane, run_id="a0a-record-run-2")
 
 
 # --- A-slots author/filled_by ------------------------------------------------
@@ -237,29 +244,28 @@ def test_fn_author_never_fills_human_override(engine) -> None:
     task_id = _task(engine, PREFIX + "fn")
     plane = _agent(engine, "plane", 997021, project_id=PROJECT)
     worker = _agent(engine, "worker", 997022, task_id)
-    reviewer = _agent(engine, "reviewer", 997023, task_id)
-    slot = request_review(engine, task_id, "impl", agent_id=plane)
+    author = "review-subagent:a0a-fn-run"
+    slot = request_review(engine, task_id, "code-review", agent_id=plane,
+                          base_commit="aaa111", head_commit="bbb222")
     record_review(engine, slot["review_id"], "FAIL",
-                  [{"finding": "F1", "text": "bug"}], agent_id=reviewer)
-    # Reviewer filling its own Fn refused; reviewer Q/D refused.
-    with pytest.raises(ValueError, match="never fills"):
+                  [{"finding": "F1", "text": "bug"}],
+                  agent_id=plane, run_id="a0a-fn-run")
+    # The Fn author never fills its own Fn: author-conflict refusal.
+    with pytest.raises(ValueError, match="author conflict.*may not fill"):
         resolve_slot(engine, task_id, "F", "1", "resolved", "fix it",
-                     resolution="fixed", evidence="x", agent_id=reviewer)
-    with pytest.raises(ValueError, match="Fn slots only"):
-        resolve_slot(engine, task_id, "Q", "1", "failed", "q",
-                     agent_id=reviewer)
+                     resolution="fixed", evidence="x", agent_id=author)
     # Worker fills the Fn: author/filled_by shape in the ledger.
     result = resolve_slot(engine, task_id, "F", "1", "resolved", "fixed",
                           resolution="patched", evidence="diff",
                           confidence="high", agent_id=worker)
-    assert result["author"] == reviewer
+    assert result["author"] == author
     assert result["filled_by"] == worker
     # Human override fills anytime, stamped + audited.
     _submit_slots(engine, task_id, {f"fn_{slot['review_id']}_0": "DEFER"})
     row = engine.fetchone("SELECT findings FROM reviews WHERE review_id = %s",
                           (slot["review_id"],))
     finding = json.loads(row["findings"])[0]
-    assert finding["author"] == reviewer and finding["filled_by"] == "human"
+    assert finding["author"] == author and finding["filled_by"] == "human"
     human_rows = ledger_rows(engine, task_id=task_id, resolved_by="human")
     assert human_rows and human_rows[0]["filled_by"] == "human"
     audit = engine.fetchone(
@@ -375,32 +381,41 @@ def test_spawn_exec_missing_fail_fast(engine, tmp_path, monkeypatch) -> None:
 def test_guard_bash_redirect_heredoc_domain(engine, tmp_path) -> None:
     root = str(tmp_path)
     (tmp_path / "0.scratch").mkdir()
-    # Reviewer: scratch ok, project file denied (redirect + heredoc + tee).
+    # No reviewer domain at all: even scratch writes are denied by name.
+    denied = guard_check(engine, "Bash", command="echo hi > 0.scratch/r.md",
+                         cwd=root, project_root=root, role="reviewer")
+    assert not denied["allowed"] and denied["rule"] == "rule-3"
+    assert "review-subagent" in denied["reason"]
+    # The plane (whose review-subagent is read-only) keeps the scratch
+    # domain: scratch ok, project file denied (redirect + heredoc + tee).
     ok = guard_check(engine, "Bash", command="echo hi > 0.scratch/r.md",
-                     cwd=root, project_root=root, role="reviewer")
+                     cwd=root, project_root=root, role="plane")
     assert ok["allowed"], ok
     for command in ("echo hi > src/x.py",
                     "cat > src/x.py <<EOF\nhi\nEOF",
                     "cat <<EOF | tee src/y.py\nhi\nEOF",
                     "echo hi >> README.md"):
         verdict = guard_check(engine, "Bash", command=command, cwd=root,
+                              project_root=root, role="plane")
+        assert not verdict["allowed"], (command, verdict)
+        verdict = guard_check(engine, "Bash", command=command, cwd=root,
                               project_root=root, role="reviewer")
         assert not verdict["allowed"], (command, verdict)
-    # Plane same domain via Bash; worker outside worktree denied.
-    assert not guard_check(engine, "Bash", command="echo x > src/x.py",
-                           cwd=root, project_root=root, role="plane")["allowed"]
+    # Worker outside worktree denied.
     assert not guard_check(engine, "Bash", command="echo x > src/x.py",
                            cwd=root, project_root=root, role="worker",
                            slug="mytask")["allowed"]
     # Secrets via redirect denied for every role.
     assert not guard_check(engine, "Bash", command="echo x > ~/.ssh/evil",
                            cwd=root, project_root=root, role="helper")["allowed"]
-    # Reviewer Edit domain matches Bash domain.
+    # Plane Edit domain matches Bash domain; reviewer has none.
     assert guard_check(engine, "Write", path="0.scratch/r.md", cwd=root,
-                       project_root=root, role="reviewer")["allowed"]
+                       project_root=root, role="plane")["allowed"]
     assert not guard_check(engine, "Write", path="src/x.py", cwd=root,
+                           project_root=root, role="plane")["allowed"]
+    assert not guard_check(engine, "Write", path="0.scratch/r.md", cwd=root,
                            project_root=root, role="reviewer")["allowed"]
-    # Reviewer may not stop servers.
+    # A reviewer seat may not stop servers (it does not exist).
     assert not guard_check(
         engine, "Bash", command=".history/_bin/linux/server.sh t stop",
         cwd=root, project_root=root, role="reviewer", slug="t")["allowed"]
@@ -409,11 +424,13 @@ def test_guard_bash_redirect_heredoc_domain(engine, tmp_path) -> None:
 # --- task-scoped reads ---------------------------------------------------------
 
 @requires_db
-def test_task_scoped_reads_worker_reviewer(engine) -> None:
+def test_task_scoped_reads_worker_only(engine) -> None:
     task_a = _task(engine, PREFIX + "scope-a")
     task_b = _task(engine, PREFIX + "scope-b")
     worker = _agent(engine, "worker", 997041, task_a)
-    reviewer = _agent(engine, "reviewer", 997042, task_a)
+    # No reviewer seat exists to scope reads for.
+    with pytest.raises(RoleError, match="review-subagent"):
+        _agent(engine, "reviewer", 997042, task_a)
     plane = _agent(engine, "plane", 997043, project_id=PROJECT)
     for task_id in (task_a, task_b, None):
         engine.execute(
@@ -426,7 +443,7 @@ def test_task_scoped_reads_worker_reviewer(engine) -> None:
                                   message_type, body, status, created_at)
                VALUES (%s, 'plane', 'worker', 'a0a-scope', '{}', 'HELD', %s)""",
             (task_id, now_epoch()))
-    for agent in (worker, reviewer):
+    for agent in (worker,):
         notices = get_notices(engine, recipient_role="worker", agent_id=agent)
         seen = {n["task_id"] for n in notices if n["notice_type"] == "a0a-scope"}
         assert seen == {task_a, None}, seen

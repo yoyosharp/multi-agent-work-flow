@@ -186,7 +186,7 @@ TOOL_EXAMPLES = {
     "ratify": "ratify(claim_id=42)",
     "closecheck": "closecheck(task_id='<task>', evidence={'gate_command': {'command': '<cmd>', 'exit_code': 0, 'output': '<verbatim tail>'}, 'diff': {'files': ['<path>']}, 'excerpts': []})  # recovery for an earlier phase: add phase='<earlier phase>'",
     "transition": "transition(task_id='<task>', phase='review')  # cancel: transition(task_id='<task>', to_status='CANCEL', evidence='<human order>')",
-    "request_review": "request_review(task_id='<task>', phase='review')",
+    "request_review": "request_review(task_id='<task>', phase='code-review', base_commit='<base>', head_commit='<head>')",
     "prepare_delivery": "prepare_delivery(task_id='<task>')  # task must be DONE",
     "fill_decision": "fill_decision(task_id='<task>', gate='plan-approval', verdict='APPROVE', directive='worker: claim impl and submit impl-commits', executor='worker', release=True)",
     "release_decision": "release_decision(decision_id=7)",
@@ -197,7 +197,8 @@ TOOL_EXAMPLES = {
     "send_inbox": "send_inbox(task_id='<task>', recipient_role='plane', message_type='status', body={'text': '...'}, agent_id='<your agent_id>')",
     "ask_qa": "ask_qa(task_id='<task>', question='<question>', agent_id='<your agent_id>', slot_ref='Q1')",
     "resolve_slot": "resolve_slot(task_id='<task>', slot_type='Q', slot_ref='Q1', outcome='failed', summary='<what you tried>', agent_id='<your agent_id>')",
-    "record_review": "record_review(review_id=9, verdict='PASS', findings=[], agent_id='<your agent_id>')",
+    "record_review": "record_review(review_id=9, verdict='PASS', findings=[], run_id='<run>', agent_id='<plane>')",
+    "pending_area": "pending_area(action='add', source='idea', body='<text>', agent_id='<plane>')",
     "heartbeat": "heartbeat(agent_id='<your agent_id>')",
     "node_pause": "node_pause()  # read status; node_pause(paused=True) winds the node down",
     "liveness": "liveness(task_id='<task>')",
@@ -780,10 +781,11 @@ def build_server(config: Config | None = None) -> MCPServer:
         evidence: str | list[str] | dict[str, Any] | None = None,
         to_status: str | None = None,
         agent_id: str | None = None,
+        human_order: bool = False,
     ) -> dict[str, Any]:
-        """Move a task to its next phase (plane-only). The status is set to the target phase's declared status (decision #14); to_status alone cancels the task. Backward: reopen DONE->IN_PROGRESS (evidence=CR) and delegation fix-handling->adjudication (evidence=delegation order); other backward moves refuse naming the legal routes."""
+        """Move task phase (plane). Cancel: human-order only, overrides gates/claims/pause/park, audited; transition(to_status='CANCEL', evidence='<verbatim human order>', human_order=True). Agents surface, never block."""
         with _engine(cfg) as engine:
-            return _transition(engine, task_id, phase, _text(evidence), to_status, agent_id)
+            return _transition(engine, task_id, phase, _text(evidence), to_status, agent_id, human_order)
 
     @tool()
     def request_review(
@@ -791,10 +793,14 @@ def build_server(config: Config | None = None) -> MCPServer:
         phase: str,
         reviewer: str | list[str] | dict[str, Any] | None = None,
         agent_id: str | None = None,
+        base_commit: str | None = None,
+        head_commit: str | None = None,
+        step_id: str | None = None,
+        previous_review_id: int | None = None,
     ) -> dict[str, Any]:
-        """Reserve a review slot and notify the reviewer (plane-only). The notice goes to recipient_role='reviewer' and carries review_id; then spawn(role='reviewer', ...) binds the slot."""
+        """Reserve review-subagent assignment (plane-only, diff anchor base/head required form v2). Plane spawns review-subagent; record_review plane-called."""
         with _engine(cfg) as engine:
-            return _request_review(engine, task_id, phase, _text(reviewer), agent_id)
+            return _request_review(engine, task_id, phase, _text(reviewer), agent_id, base_commit, head_commit, step_id, previous_review_id)
 
     @tool()
     def prepare_delivery(
@@ -932,19 +938,34 @@ def build_server(config: Config | None = None) -> MCPServer:
         verdict: str,
         findings: list[dict[str, Any]] | None = None,
         agent_id: str | None = None,
+        run_id: str | None = None,
+        base_commit: str | None = None,
+        head_commit: str | None = None,
     ) -> dict[str, Any]:
-        """Record a review verdict (reviewer-only, slot-bound, no claim). Refused for the phase author (author conflict) and for a slot bound to another reviewer. Findings author Fn slots. The verdict is the gate verdict for the review phase."""
+        """Record review-subagent verdict (plane-called, run_id provenance, diff anchor). Findings author Fn as review-subagent:<run>."""
         with _engine(cfg) as engine:
-            return _record_review(engine, review_id, verdict, findings, agent_id)
+            return _record_review(engine, review_id, verdict, findings, agent_id, run_id, base_commit, head_commit)
+
+    @tool()
+    def pending_area(action: str, body: str | None = None, source: str = "idea", pending_id: int | None = None, decision: str | None = None, project_id: str | None = None, duplicate_of: int | None = None, agent_id: str | None = None) -> dict[str, Any]:
+        """Pending area (pre-task pool): action add/list/promote/dismiss/hold/duplicate. Promote creates intake task with provenance; nothing auto-promotes."""
+        from workflow_app.pending import add_pending, list_pending, decide_pending
+        with _engine(cfg) as engine:
+            if action == "add": return add_pending(engine, body or "", source=source, author=agent_id, project_id=project_id, actor=agent_id or "plane")
+            if action == "list": return {"items": list_pending(engine, project_id=project_id)}
+            if pending_id is None: raise ValueError("pending_area decision needs pending_id")
+            return decide_pending(engine, pending_id, decision or action, actor=agent_id or "human", duplicate_of=duplicate_of, project_id=project_id)
 
     @tool()
     def heartbeat(
         agent_id: str | None = None,
         held: bool | None = None,
+        handoff: str | None = None,
+        successor_note: str | None = None,
     ) -> dict[str, Any]:
-        """Record a heartbeat (any registered agent). The response carries node_paused: when your node is paused, finish the current step, write handoff state, report held=true, and drop to the IDLE ladder cap."""
+        """Heartbeat; shutdown: finish atomic step, clear cron, heartbeat(held=true,handoff=...,successor_note=<plane>) records handoff, sets node pause, removes registry row."""
         with _engine(cfg) as engine:
-            return _heartbeat(engine, agent_id, held=held)
+            return _heartbeat(engine, agent_id, held=held, handoff=handoff, successor_note=successor_note)
 
     @tool()
     def node_pause(

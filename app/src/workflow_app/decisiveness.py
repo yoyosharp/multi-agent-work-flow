@@ -19,10 +19,10 @@ slot_resolutions (resolved_by / evidence / confidence, the ledger the
 board shows). Tasks recorded against form v0 carry no slot policy and
 are grandfathered: no check, exactly as granted tasks keep their form.
 
-A-slot shape (2026-12-23, reviewer role): every Qn/Dn/Fn slot carries
-author + filled_by. The reviewer authors Fn slots (record_review
-findings, stamped author=<reviewer>); Qn author is the asker, Dn
-author the proposer/escalator. The author never fills its own slot —
+A-slot shape: every Qn/Dn/Fn slot carries author + filled_by. The
+plane authors Fn slots (its review-subagent's findings, recorded by
+the plane via record_review, stamped author=<plane>); Qn author is
+the asker, Dn author the proposer/escalator. The author never fills its own slot —
 an agent resolve_slot outcome='resolved' on a slot it authored is
 refused by name. The human override fills any slot anytime (board
 slot submit / fill_decision), stamped filled_by='human' and audited;
@@ -143,8 +143,8 @@ def slot_author(
 
     Earliest author wins: slot_attempts / slot_resolutions author
     stamps, and for Fn the finding's author inside reviews.findings
-    (the reviewer who recorded it). Legacy rows carry NULL author —
-    no author, no author-fill refusal (grandfathered).
+    (the plane that recorded its review-subagent's findings). Legacy
+    rows carry NULL author — no author, no author-fill refusal (grandfathered).
     """
     for table, order in (("slot_attempts", "attempt_id"),
                          ("slot_resolutions", "resolution_id")):
@@ -185,7 +185,7 @@ def resolve_slot(
     agent_id: str | None = None,
 ) -> dict[str, Any]:
     """Record a slot attempt / self-resolution / escalation
-    (worker+plane; reviewer authors/escalates Fn only).
+    (worker+plane only; there is no reviewer role).
 
     outcome='failed': this role attempted and could not resolve — the
     structured attempt row the escalation check reads.
@@ -197,7 +197,7 @@ def resolve_slot(
     inbox entry to the plane naming the slot.
     """
     use_actor(agent_id or "plane")
-    role = require_role(engine, agent_id, "worker", "plane", "reviewer")
+    role = require_role(engine, agent_id, "worker", "plane")
     if slot_type not in SLOT_TYPES:
         raise ValueError(f"slot_type must be one of {SLOT_TYPES}, got {slot_type!r}")
     if outcome not in OUTCOMES:
@@ -218,18 +218,6 @@ def resolve_slot(
     if task is None:
         raise ValueError(f"no such task: {task_id!r}")
     require_not_parked(task)
-    if role == "reviewer" and slot_type != "F":
-        raise ValueError(
-            "a reviewer authors Fn slots only — Qn/Dn slots belong to "
-            "the worker/plane seats; ask via ask_qa or record findings "
-            "with record_review"
-        )
-    if role == "reviewer" and outcome == "resolved":
-        raise ValueError(
-            "a reviewer never fills an Fn slot — Fn fill belongs to "
-            "the worker/plane/human seats (the author never fills its "
-            "own slot); escalate it or leave it for adjudication"
-        )
     author = slot_author(engine, task_id, slot_type, slot_ref)
     if outcome == "resolved" and author and agent_id and author == agent_id:
         raise ValueError(

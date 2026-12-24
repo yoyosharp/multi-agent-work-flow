@@ -96,11 +96,6 @@ def _plane(engine, pid: int) -> str:
     return row["agent_id"]
 
 
-def _reviewer(engine, pid: int, task_id: str | None = None) -> str:
-    return declare_role(engine, "reviewer", pid=pid, harness="test",
-                        task_id=task_id)["agent_id"]
-
-
 def _claim_charter(engine, task_id: str, worker_id: str, tokens=None) -> dict:
     return claim(engine, task_id, "charter", tokens or ["impl"],
                  "charter evidence", agent_id=worker_id)
@@ -411,23 +406,39 @@ def test_record_review_records_verdict_and_notifies_plane():
     try:
         _insert_task(engine, task_id)
         plane_id = _plane(engine, 99112)
-        worker_id = _reviewer(engine, 99113, task_id)
-        slot = request_review(engine, task_id, "section-3-1", agent_id=plane_id)
+        worker_id = _worker(engine, 99113, task_id)
+        # There is no reviewer role to declare.
+        with pytest.raises(RoleError, match="review-subagent"):
+            declare_role(engine, "reviewer", pid=99116, harness="test",
+                         task_id=task_id)
+        slot = request_review(engine, task_id, "section-3-1", agent_id=plane_id,
+                              base_commit="aaa111", head_commit="bbb222")
+        assert slot["actor"] == "review-subagent"
+        # A worker recording is the wrong seat: record_review is plane-called.
+        with pytest.raises(RoleError):
+            record_review(engine, slot["review_id"], "PASS", [],
+                          agent_id=worker_id, run_id="phase4-run")
         row = record_review(engine, slot["review_id"], "PASS",
                             [{"finding": "F1", "verdict": "FIX"}],
-                            agent_id=worker_id)
+                            agent_id=plane_id, run_id="phase4-run")
         assert row["verdict"] == "PASS"
         assert row["findings"] == [{"finding": "F1", "verdict": "FIX",
-                                     "author": worker_id, "filled_by": None}]
-        assert row["filled_by"] == worker_id
+                                     "author": "review-subagent:phase4-run",
+                                     "filled_by": None}]
+        assert row["filled_by"] == plane_id
         notice = engine.fetchone(
-            """SELECT notice_type, recipient_role FROM notices
-               WHERE task_id = %s AND notice_type = 'review_recorded'""",
+            """SELECT notice_type, recipient_role, body FROM notices
+               WHERE task_id = %s AND notice_type = 'review_recorded'
+                 AND recipient_role = 'plane'""",
             (task_id,),
         )
-        assert notice is not None and notice["recipient_role"] == "plane"
+        assert notice is not None
+        body = json.loads(notice["body"])
+        assert body["recorder"] == plane_id and body["run_id"] == "phase4-run"
+        assert body["actor"] == "review-subagent"
         with pytest.raises(ValueError, match="already recorded"):
-            record_review(engine, slot["review_id"], "FAIL", agent_id=worker_id)
+            record_review(engine, slot["review_id"], "FAIL",
+                          agent_id=plane_id, run_id="phase4-run-2")
     finally:
         _cleanup_task(engine, task_id)
         for agent_id in (plane_id, worker_id):
@@ -444,15 +455,23 @@ def test_record_review_refuses_bad_verdict_and_findings():
     try:
         _insert_task(engine, task_id)
         plane_id = _plane(engine, 99114)
-        worker_id = _reviewer(engine, 99115, task_id)
-        slot = request_review(engine, task_id, "section-3-1", agent_id=plane_id)
+        worker_id = _worker(engine, 99115, task_id)
+        slot = request_review(engine, task_id, "section-3-1", agent_id=plane_id,
+                              base_commit="aaa111", head_commit="bbb222")
         with pytest.raises(ValueError, match="verdict must be one of"):
-            record_review(engine, slot["review_id"], "MAYBE", agent_id=worker_id)
+            record_review(engine, slot["review_id"], "MAYBE",
+                          agent_id=plane_id, run_id="phase4-bad")
         with pytest.raises(ValueError, match="list of objects"):
             record_review(engine, slot["review_id"], "PASS",
-                          findings=["not-a-dict"], agent_id=worker_id)
+                          findings=["not-a-dict"],
+                          agent_id=plane_id, run_id="phase4-bad")
         with pytest.raises(ValueError, match="no such review slot"):
-            record_review(engine, 999999999, "PASS", agent_id=worker_id)
+            record_review(engine, 999999999, "PASS",
+                          agent_id=plane_id, run_id="phase4-bad")
+        # The worker seat is refused before any verdict validation lands.
+        with pytest.raises(RoleError):
+            record_review(engine, slot["review_id"], "PASS",
+                          agent_id=worker_id, run_id="phase4-bad")
     finally:
         _cleanup_task(engine, task_id)
         for agent_id in (plane_id, worker_id):

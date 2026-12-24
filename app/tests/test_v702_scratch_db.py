@@ -33,10 +33,11 @@ SCRATCH_DB = "workflow_v702_test"
 
 
 def _scratch_dsn() -> str:
-    base = load_config().db_dsn
-    if "/" in base:
-        return base.rsplit("/", 1)[0] + "/" + SCRATCH_DB
-    return base + "/" + SCRATCH_DB
+    # _replace_db preserves a socket DSN's ?host=<dir> query — a plain
+    # rsplit("/") would eat the socket path and point at a dead socket.
+    from workflow_app.selftest import _replace_db
+
+    return _replace_db(load_config().db_dsn, SCRATCH_DB)
 
 
 def _db_available() -> bool:

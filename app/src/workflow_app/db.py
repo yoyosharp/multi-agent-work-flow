@@ -137,7 +137,7 @@ AUDIT_MUTATING_TABLES = frozenset({
     "transitions", "tasks", "claims", "notices", "inbox", "qa",
     "reviews", "artifacts", "agents", "decisions", "defect_ledger",
     "guard_policy", "routing_table", "config", "app_meta",
-    "scenarios",  # build table (not in the DBML), mutating set
+    "scenarios", "pending_items",  # build table (not in the DBML), mutating set
     "token_usage", "token_ingest_state", "slot_attempts", "slot_resolutions",
 })
 AUDIT_APPEND_ONLY_TABLES = frozenset({

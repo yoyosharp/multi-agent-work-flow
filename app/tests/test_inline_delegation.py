@@ -188,7 +188,7 @@ def test_templates_batch_tick_and_inline():
     by_name = {r["name"]: r["template"] for r in seeds["agent_roles"]}
     assert "Batch tick" in by_name["plane"]
     assert "group by task" in by_name["plane"]
-    assert "delegate verification to reviewer/scoper" in by_name["plane"]
+    assert "delegate verification to your review-subagent" in by_name["plane"]
     assert "release_claim" in by_name["plane"]
     assert "Artifacts inline only" in by_name["worker"]
     up = (APP_DIR / "migrations"
@@ -207,19 +207,41 @@ def test_migration_0037_idempotent(engine):
             / "0037_inline_artifacts_delegation_batch_templates.down.sql").read_text()
     original = {r["name"]: r["template"] for r in engine.fetchall(
         "SELECT name, template FROM agent_roles")}
+    assert "reviewer" not in original
     try:
+        # On the current (review-subagent-worded) seed text, down/up are
+        # guarded no-ops and must not duplicate the paragraphs.
         engine.execute(down)
+        engine.execute(up)
+        engine.execute(up)
+        current = {r["name"]: r["template"] for r in engine.fetchall(
+            "SELECT name, template FROM agent_roles")}
+        assert current["plane"].count("Batch tick") == 1
+        assert current["worker"].count("Artifacts inline only") == 1
+        # Against a pre-0037 baseline the migration appends exactly its
+        # paragraphs, idempotently, and down removes exactly them.
+        engine.execute("UPDATE agent_roles SET template = 'plane baseline' "
+                       "WHERE name = 'plane'")
+        engine.execute("UPDATE agent_roles SET template = 'worker baseline' "
+                       "WHERE name = 'worker'")
         engine.execute(up)
         after = {r["name"]: r["template"] for r in engine.fetchall(
             "SELECT name, template FROM agent_roles")}
+        assert after["plane"].startswith("plane baseline")
+        assert "Batch tick" in after["plane"]
+        assert after["worker"].startswith("worker baseline")
+        assert "Artifacts inline only" in after["worker"]
         engine.execute(up)
         assert {r["name"]: r["template"] for r in engine.fetchall(
             "SELECT name, template FROM agent_roles")} == after
-        assert "Batch tick" in after["plane"]
-        assert "Artifacts inline only" in after["worker"]
         engine.execute(down)
-        assert "Batch tick" not in engine.fetchone(
-            "SELECT template FROM agent_roles WHERE name = 'plane'")["template"]
+        rolled = {r["name"]: r["template"] for r in engine.fetchall(
+            "SELECT name, template FROM agent_roles")}
+        assert rolled["plane"] == "plane baseline"
+        assert rolled["worker"] == "worker baseline"
+        engine.execute(down)
+        assert {r["name"]: r["template"] for r in engine.fetchall(
+            "SELECT name, template FROM agent_roles")} == rolled
     finally:
         for name, template in original.items():
             engine.execute(

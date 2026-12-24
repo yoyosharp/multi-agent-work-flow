@@ -43,7 +43,7 @@ from workflow_app.db import (
 )
 from workflow_app.notices import emit_notice
 from workflow_app.stale import touch_task
-from workflow_app.roles import _ladder_value, require_role
+from workflow_app.roles import REVIEWER_ROLE_REFUSAL, _ladder_value, require_role
 
 # Release states (design §5.4).
 DECISION_STATUSES = ("HELD", "RELEASED", "CONSUMED")
@@ -60,14 +60,18 @@ WAIVE_GATE_PREFIX = "waive:"
 # plane-side state — a worker-facing directive that anchors the duty to a
 # phase the worker cannot claim (plan-review) made the worker claim that
 # phase to discharge it. Worker-claimable phases are the execution phases;
-# review/approval/terminal phases belong to reviewer/plane/human seats.
-DIRECTIVE_EXECUTOR_ROLES = ("plane", "worker", "reviewer", "scoper",
-                            "helper", "human")
+# review/approval/terminal phases belong to the plane (its
+# review-subagent) / human seats. A directive executor may name
+# 'review-subagent': it resolves to the plane (the subagent has no
+# inbox of its own; the plane dispatches it and calls record_review).
+# executor='reviewer' is refused by name — there is no reviewer role.
+DIRECTIVE_EXECUTOR_ROLES = ("plane", "worker", "review-subagent",
+                            "scoper", "helper", "human")
 WORKER_CLAIMABLE_PHASES = frozenset({
     "intake", "charter", "plan", "impl", "fix", "unit-test",
     "manual-test", "review-pass-1", "fix-handling",
 })
-REVIEWER_PHASES = frozenset({
+REVIEW_PHASES = frozenset({
     "plan-review", "section-3-1", "test-result-review", "final-review",
     "review-pass-1",
 })
@@ -193,11 +197,24 @@ def _resolve_directive_executor(
     """
     if executor is not None and str(executor).strip():
         label = str(executor).strip()
+        if label.lower() == "reviewer":
+            raise ValueError(
+                "directive executor 'reviewer' is refused: "
+                + REVIEWER_ROLE_REFUSAL
+                + " — name executor='review-subagent' (resolves to the "
+                "plane) or executor='plane'")
+        if label.lower() == "review-subagent":
+            return "plane", "review-subagent"
         if label.lower() in DIRECTIVE_EXECUTOR_ROLES:
             return label.lower(), label.lower()
         agent = engine.fetchone(
             "SELECT role FROM agents WHERE agent_id = %s", (label,))
         if agent is not None and agent.get("role"):
+            if str(agent["role"]).lower() == "reviewer":
+                raise ValueError(
+                    f"directive executor {label!r} is a legacy reviewer "
+                    "row: " + REVIEWER_ROLE_REFUSAL
+                    + " — name executor='review-subagent' or 'plane'")
             return str(agent["role"]).lower(), label
         raise ValueError(
             f"directive executor {label!r} is not a role "
@@ -206,11 +223,21 @@ def _resolve_directive_executor(
             + _directive_example(task["task_id"], gate, verdict))
     if routed_to:
         return "worker", routed_to
+    if re.match(r"\s*(?:executor\s*[:=]\s*)?reviewer\s*(?::|—|-)\s+",
+                directive, re.IGNORECASE):
+        raise ValueError(
+            "directive executor 'reviewer' is refused: "
+            + REVIEWER_ROLE_REFUSAL
+            + " — prefix the directive 'review-subagent:' (resolves to "
+            "the plane) or 'plane:'")
     match = re.match(
-        r"\s*(?:executor\s*[:=]\s*)?(plane|worker|reviewer|scoper|helper|human)"
+        r"\s*(?:executor\s*[:=]\s*)?(plane|worker|review-subagent|scoper|helper|human)"
         r"\s*(?::|—|-)\s+", directive, re.IGNORECASE)
     if match:
-        return match.group(1).lower(), match.group(1).lower()
+        named = match.group(1).lower()
+        if named == "review-subagent":
+            return "plane", "review-subagent"
+        return named, named
     raise ValueError(
         "directive executor is unnamed — a directive riding a gate "
         "decision must name who executes it (executor='<role or "
@@ -353,7 +380,7 @@ def _validate_directive(
                 "the worker duty in a worker-claimable phase "
                 f"{sorted(WORKER_CLAIMABLE_PHASES)} (executor='worker'), "
                 "or address the pointer duty to its owner "
-                "(executor='plane' / 'reviewer') so it never lands in "
+                "(executor='plane' / 'review-subagent') so it never lands in "
                 "the worker inbox; example: "
                 + _directive_example(task["task_id"], gate, verdict))
         future = [p for p in anchored if p != task.get("phase")]
@@ -362,19 +389,19 @@ def _validate_directive(
                 f"directive phase(s) {future} are not the task's "
                 f"current pointer {task.get('phase')!r}; the plane "
                 "must transition before the worker can claim there")
-    elif role == "reviewer":
-        off_seat = [p for p in anchored if p not in REVIEWER_PHASES]
+    elif label == "review-subagent":
+        off_seat = [p for p in anchored if p not in REVIEW_PHASES]
         if off_seat:
             raise ValueError(
-                f"directive anchors a reviewer duty to phase(s) "
-                f"{off_seat} outside the reviewer seat "
-                f"{sorted(REVIEWER_PHASES)} — the reviewer is "
-                "slot-bound to a review phase and never claims; "
+                f"directive anchors a review-subagent duty to phase(s) "
+                f"{off_seat} outside the review seat "
+                f"{sorted(REVIEW_PHASES)} — the review-subagent is the "
+                "plane's subagent for a review phase and never claims; "
                 "address execution duties to executor='worker' and "
                 "pointer duties to executor='plane'")
     warnings.extend(_validate_directive_artifact_state(
         engine, task, form, text))
-    recipient = role if role in ("worker", "reviewer", "plane",
+    recipient = role if role in ("worker", "plane",
                                   "scoper", "helper") else "plane"
     return {
         "directive": text,
@@ -553,7 +580,7 @@ def fill_decision(
     decision, scoped to ONE named executor. Validation refuses an
     unnamed executor, a worker duty anchored to a phase the worker
     cannot claim (the plane pointer stays plane-side — decision 208),
-    a reviewer duty outside the review seat, and a stale artifact-state
+    a review-subagent duty outside the review seat, and a stale artifact-state
     claim (already-inline / already-submitted). The gate_decision inbox
     entry goes to the executor's role only; without a directive it
     keeps the legacy worker recipient. Warnings (partial staleness,

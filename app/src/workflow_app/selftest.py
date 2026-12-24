@@ -8,7 +8,7 @@ suite blocks the version transition — draft Layer 4 brief):
   (``workflow_selftest``), never on the live DB — the suite includes the
   migration-chain test, which drops and re-creates the schema, so running
   it against a live DB would destroy live state.
-- MCP contract: the tool list equals the decided list (35 tools, each with
+- MCP contract: the tool list equals the decided list (36 tools, each with
   an inputSchema), and the role-instruction + assembled-instruction
   resources serve for every role (and for a task).
 - eval: the scenario suite (the pre-live form validation).
@@ -43,7 +43,7 @@ from workflow_app.seeds import apply_seeds
 
 # The decided MCP tool list (design §3, 31 tools; v7.0.5 adds
 # resolve_slot for the decisiveness protocol, node_pause for the
-# clean node wind-down, ack_notice for the notice/wake-gate fix, release_claim for claim release/re-token — 35 tools). The contract check
+# clean node wind-down, ack_notice for the notice/wake-gate fix, release_claim for claim release/re-token — 36 tools). The contract check
 # asserts the server serves exactly this set — a missing or extra tool is
 # a contract break, not a silent drift.
 EXPECTED_TOOLS = [
@@ -68,6 +68,7 @@ EXPECTED_TOOLS = [
     "log_work",
     "metrics",
     "node_pause",
+    "pending_area",
     "prepare_delivery",
     "ratify",
     "record_review",
@@ -94,11 +95,10 @@ SCRATCH_DB = "workflow_selftest"
 # so growth is visible in the selftest summary before it is paid on
 # every boot + compaction reload.
 TEMPLATE_BUDGET_CHARS = {
-    "plane": 10600,
-    "worker": 7300,
-    "reviewer": 5100,
-    "helper": 1500,
-    "scoper": 2000,
+    "plane": 11500,
+    "worker": 8500,
+        "helper": 1700,
+    "scoper": 2100,
 }
 
 
@@ -303,7 +303,7 @@ async def _mcp_contract_async(config: Config) -> dict[str, Any]:
             failures.append(
                 "unknown-parameter probe: health_check accepted "
                 f"selftest_unknown_param ({probe_text!r})")
-        for role in ("plane", "worker", "helper", "scoper", "reviewer"):
+        for role in ("plane", "worker", "helper", "scoper"):
             res = await client.read_resource(f"workflow://instructions/{role}")
             text = res.contents[0].text if res.contents else ""
             if not text.strip():
