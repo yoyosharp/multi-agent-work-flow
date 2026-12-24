@@ -475,13 +475,9 @@ def spawn(
     registers (register_agent).
 
     Worker spawn keeps no-fix-worker + the holding-claim duplicate
-    block. Reviewer spawn is slot-bound, not claim-bound: it skips both
-    checks (review normally happens while the impl worker is live), the
-    duplicate check is keyed by review_id, and the spawn notice carries
-    review_id. A human board/CLI reviewer spawn creates the review slot
-    when none is pending for the phase, so the human path is one
-    action; a plane reviewer spawn binds the pending slot from
-    request_review (or an explicit review_id) and refuses without one.
+    block. There is no reviewer workflow role: role='reviewer' is
+    refused. Review runs as the plane's harness-native review-subagent
+    (request_review -> dispatch -> record_review), never as spawn().
     """
     use_actor(agent_id or ("human" if human_spawn else "plane"))
     require_role(engine, agent_id, "plane")
@@ -493,12 +489,25 @@ def spawn(
     else:
         require_agent_not_paused(engine, agent_id, "spawn")
     if role not in ROLES:
+        if role == "reviewer":
+            raise RoleError(
+                "unknown role: 'reviewer' (expected one of "
+                f"{', '.join(ROLES)}) — reviewer role removed: use "
+                "request_review(task_id=..., phase=..., base_commit=..., "
+                "head_commit=...), dispatch your harness-native "
+                "review-subagent, then record_review(..., run_id=..., "
+                "agent_id=...)"
+            )
         raise RoleError(f"unknown role: {role!r} (expected one of {', '.join(ROLES)})")
     task = _task_or_raise(engine, task_id)
     _check_plane_scope(engine, agent_id, task)
     require_not_parked(task)
     if role == "reviewer":
-        raise RoleError("reviewer role removed — review is a plane review-subagent: request_review(task_id=..., phase=..., base_commit=..., head_commit=...) then plane spawns review-subagent and record_review plane-called with run_id")
+        raise RoleError(
+            "reviewer role removed — review is the plane's harness-native "
+            "review-subagent: request_review(...), dispatch the subagent, "
+            "then record_review(..., run_id=..., agent_id=...)"
+        )
     form = _recorded_form(engine, task)
     if _phase_entry(form, phase) is None:
         raise ValueError(
@@ -998,7 +1007,7 @@ def ratify(
         }
     else:
         checks["phase_matches_task"] = {"ok": True}
-    form = _latest_form(engine, task["form_id"])
+    form = _recorded_form(engine, task)
     artifacts = _required_artifacts_exist(engine, claim["task_id"], form, claim["phase"])
     checks["artifacts_exist"] = {
         "ok": artifacts["ok"],
@@ -1533,14 +1542,14 @@ def request_review(
     step_id: str | None = None,
     previous_review_id: int | None = None,
 ) -> dict[str, Any]:
-    """Reserve a review slot and notify the reviewer (plane-only).
+    """Reserve a review-subagent assignment (plane-only).
 
     Workers never dispatch plan-review, §3.1, or test-result-review — the
     plane-only role check enforces that. The slot is a reviews row with a
-    NULL verdict and author = the requesting plane; the reviewer (the
-    reviewer role, slot-bound, no claim) records the verdict through
-    record_review. The notice goes to recipient_role='reviewer' and
-    carries review_id. Spawning the reviewer process is spawn's job.
+    NULL verdict and author = the requesting plane. The plane dispatches
+    its harness-native review-subagent, then records the returned verdict
+    with record_review and the subagent run_id. A review_subagent_assignment
+    notice goes to the plane and carries review_id/anchors.
     """
     use_actor(agent_id or "plane")
     require_role(engine, agent_id, "plane")

@@ -81,7 +81,11 @@ def seed_scenarios(engine: Engine, seeds_dir: Path) -> int:
         engine.execute(
             """INSERT INTO scenarios (scenario_id, form_id, form_version, description, moves, created_at)
                VALUES (%s, %s, %s, %s, %s, %s)
-               ON CONFLICT (scenario_id) DO NOTHING""",
+               ON CONFLICT (scenario_id) DO UPDATE SET
+                   form_id = EXCLUDED.form_id,
+                   form_version = EXCLUDED.form_version,
+                   description = EXCLUDED.description,
+                   moves = EXCLUDED.moves""",
             (
                 scenario["scenario_id"],
                 scenario["form_id"],

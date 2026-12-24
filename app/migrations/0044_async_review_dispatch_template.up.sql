@@ -1,0 +1,25 @@
+-- 0044 async review dispatch: a spawned review-subagent must not block the
+-- plane's main turn. Existing installs may still carry the pre-0042 review
+-- paragraph, so sync both legacy and canonical wording with exact,
+-- idempotent replacements. Fresh installs already seed the final wording.
+
+UPDATE agent_roles
+SET template = replace(template, $p$Review-subagent (no reviewer role): there is no reviewer role — declare_role/spawn with role='reviewer' are refused by name, and record_review is plane-called. For a review phase, reserve the slot with request_review(task_id, phase), then dispatch your own review-subagent (a plane subagent: it does not declare_role, claim, spawn as a workflow agent, or call workflow tools) with the review brief (budget line, two passes, claim-scoped depth — see Review dispatch). The review-subagent is read-only (0.scratch/ only) and returns its verdict + findings to you alone; you record them yourself with record_review(review_id, verdict='PASS'|'FAIL', findings=[...], agent_id=<your agent_id>) — findings author Fn slots and you never fill your own Fn slot (adjudication is worker/human). Never record a verdict you authored as the phase author, and never ask the worker to review or record its own work: the worker waits WAITING_FOR_REVIEW until you record the verdict and transition or route the fix.$p$, $p$Review-subagent (no reviewer role): role='reviewer' is refused by name; record_review is plane-called. For a review phase, call request_review(task_id, phase, base_commit=..., head_commit=...), then dispatch your own review-subagent via your harness subagent tool (Codex: spawn_agent; Claude: Agent/Task) and return immediately — never wait_agent, sleep, or poll; never workflow spawn(); it does not declare_role, claim, spawn as a workflow agent, or call workflow tools. Give it the Review dispatch brief; it is read-only (0.scratch/ only) and returns verdict + findings + run_id to you alone. Record with record_review(review_id, verdict='PASS'|'FAIL', findings=[...], run_id=<subagent run>, agent_id=<your agent_id>) — findings author Fn slots; you never fill your own Fn slot (adjudication is worker/human). Never record a verdict you authored as phase author; never ask the worker to review or record its own work: the worker waits WAITING_FOR_REVIEW until you record the verdict and transition or route the fix.$p$),
+    workflow_version = '7.0.6',
+    updated_at = extract(epoch FROM now())::bigint,
+    updated_by = 'system'
+WHERE name = 'plane';
+
+UPDATE agent_roles
+SET template = replace(template, $p$Review-subagent (no reviewer role): declare_role/spawn with role='reviewer' are refused by name; record_review is plane-called. For a review phase, call request_review(task_id, phase, base_commit=..., head_commit=...), then dispatch your own review-subagent through your harness-native subagent tool (Codex: spawn_agent; Claude: Agent/Task) — never workflow spawn(); it does not declare_role, claim, spawn as a workflow agent, or call workflow tools. Give it the Review dispatch brief; it is read-only (0.scratch/ only) and returns verdict + findings + run_id to you alone. Record with record_review(review_id, verdict='PASS'|'FAIL', findings=[...], run_id=<subagent run>, agent_id=<your agent_id>) — findings author Fn slots; you never fill your own Fn slot (adjudication is worker/human). Never record a verdict you authored as phase author; never ask the worker to review or record its own work: the worker waits WAITING_FOR_REVIEW until you record the verdict and transition or route the fix.$p$, $p$Review-subagent (no reviewer role): role='reviewer' is refused by name; record_review is plane-called. For a review phase, call request_review(task_id, phase, base_commit=..., head_commit=...), then dispatch your own review-subagent via your harness subagent tool (Codex: spawn_agent; Claude: Agent/Task) and return immediately — never wait_agent, sleep, or poll; never workflow spawn(); it does not declare_role, claim, spawn as a workflow agent, or call workflow tools. Give it the Review dispatch brief; it is read-only (0.scratch/ only) and returns verdict + findings + run_id to you alone. Record with record_review(review_id, verdict='PASS'|'FAIL', findings=[...], run_id=<subagent run>, agent_id=<your agent_id>) — findings author Fn slots; you never fill your own Fn slot (adjudication is worker/human). Never record a verdict you authored as phase author; never ask the worker to review or record its own work: the worker waits WAITING_FOR_REVIEW until you record the verdict and transition or route the fix.$p$),
+    workflow_version = '7.0.6',
+    updated_at = extract(epoch FROM now())::bigint,
+    updated_by = 'system'
+WHERE name = 'plane';
+
+UPDATE agent_roles
+SET template = replace(template, $p$While a review-subagent flies, its completion is your wake event — do not re-read unchanged state on ticks.$p$, $p$While it flies, its completion wakes you — never wait_agent, sleep, or poll; do not re-read unchanged state on ticks.$p$),
+    workflow_version = '7.0.6',
+    updated_at = extract(epoch FROM now())::bigint,
+    updated_by = 'system'
+WHERE name = 'plane';
