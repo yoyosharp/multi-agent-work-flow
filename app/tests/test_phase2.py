@@ -375,6 +375,7 @@ def test_mcp_server_in_process() -> None:
                 "ratify",
                 "record_review",
                 "register_agent",
+                "release_claim",
                 "release_decision",
                 "request_review",
                 "resolve_slot",

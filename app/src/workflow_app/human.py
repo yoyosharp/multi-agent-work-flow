@@ -42,7 +42,7 @@ from workflow_app.db import (
 )
 from workflow_app.notices import emit_notice
 from workflow_app.stale import touch_task
-from workflow_app.roles import require_role
+from workflow_app.roles import _ladder_value, require_role
 
 # Release states (design §5.4).
 DECISION_STATUSES = ("HELD", "RELEASED", "CONSUMED")
@@ -311,8 +311,14 @@ def fill_decision(
     expires_at: str | None = None,
     release: bool = False,
     agent_id: str | None = None,
+    routed_to: str | None = None,
 ) -> dict[str, Any]:
     """Fill a human gate decision (plane-only on the MCP side).
+
+    routed_to (fix-routing): the worker agent_id the fix is routed to.
+    Its heartbeat must be fresh — routing to a dead worker is refused
+    by name (2026-12-24: decision routed to a session dead since the
+    pause wind-down; a different session fixed under the wrong claim).
 
     The decision is recorded HELD, and the worker is notified with a HELD
     inbox entry (message_type "gate_decision") — the worker reads it only
@@ -325,6 +331,25 @@ def fill_decision(
     require_role(engine, agent_id, "plane")
     task = _task_or_raise(engine, task_id)
     _validate_gate_and_verdict(engine, task, gate, verdict)
+    if routed_to is not None:
+        stale_after = _ladder_value(engine, "stale_after", 30)
+        agent = engine.fetchone(
+            "SELECT last_heartbeat FROM agents WHERE agent_id = %s",
+            (routed_to,))
+        fresh = (
+            agent is not None and agent.get("last_heartbeat") is not None
+            and (now_epoch() - agent["last_heartbeat"]) / 60 <= stale_after
+        )
+        if not fresh:
+            raise ValueError(
+                f"routed_to worker {routed_to!r} has no fresh heartbeat "
+                f"(dead, unknown, or stale over {stale_after} min) — "
+                "routing a fix to a dead worker stalls the task. Legal "
+                "routes: route to a live worker "
+                "(fill_decision(gate='fix-routing', verdict='routed', "
+                "routed_to='<live worker agent_id>', release=True)), or "
+                "spawn(role='worker', task_id='<task>', phase='<fix phase>') "
+                "a fresh worker first, then route to it once declared")
     expiry = _parse_expires_at(expires_at)
     with engine.transaction():
         row = engine.fetchone(
@@ -341,7 +366,8 @@ def fill_decision(
                VALUES (%s, %s, 'worker', 'gate_decision', %s, 'HELD', %s)""",
             (task_id, decided_by or "human",
              json.dumps({"decision_id": row["decision_id"], "gate": gate,
-                         "verdict": verdict}), now_epoch()),
+                         "verdict": verdict, "routed_to": routed_to}),
+             now_epoch()),
         )
         # A human decision action is a touch (design §5.8): it stamps
         # last_action_at and resumes a parked task.

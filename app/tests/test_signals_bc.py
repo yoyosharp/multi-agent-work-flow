@@ -306,7 +306,7 @@ def test_unknown_param_refused_by_name_all_tools(engine) -> None:
         server = build_server(Config(db_dsn=load_config().db_dsn))
         async with Client(server) as client:
             tools = await client.list_tools()
-            assert len(tools.tools) == 34
+            assert len(tools.tools) == 35
             for tool in tools.tools:
                 result = await client.call_tool(
                     tool.name, {"bogus_param_xyz": 1})

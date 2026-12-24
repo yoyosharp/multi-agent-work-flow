@@ -157,7 +157,7 @@ def test_bugfix_task_runs_to_delivered():
         ratified = ratify(engine, claim_result["claim_id"])
         assert ratified["ratified"] is True
         submit_artifact(engine, TASK_ID, "brief-impl.md",
-                        content_ref="/tmp/brief-impl.md", agent_id=worker_charter)
+                        content_ref="# brief\nimpl brief text", agent_id=worker_charter)
         checked = closecheck(engine, TASK_ID, _evidence(
             "make charter-check", ["docs/brief.md"],
             "docs/brief.md", "the brief\n"))

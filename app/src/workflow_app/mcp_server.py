@@ -61,6 +61,9 @@ from workflow_app.plane import (
     ratify as _ratify,
 )
 from workflow_app.plane import (
+    release_claim as _release_claim,
+)
+from workflow_app.plane import (
     request_review as _request_review,
 )
 from workflow_app.plane import (
@@ -188,7 +191,8 @@ TOOL_EXAMPLES = {
     "fill_decision": "fill_decision(task_id='<task>', gate='charter', verdict='APPROVE', release=True)",
     "release_decision": "release_decision(decision_id=7)",
     "claim": "claim(task_id='<task>', phase='<current phase>', reason='<evidence>', agent_id='<your agent_id>')",
-    "submit_artifact": "submit_artifact(task_id='<task>', name='plan.md', content_ref='.history/<task>/plan.md', agent_id='<your agent_id>')",
+    "submit_artifact": "submit_artifact(task_id='<task>', name='plan.md', content_ref='# Plan\\n<full document text>', agent_id='<your agent_id>')",
+    "release_claim": "release_claim(claim_id=42)  # re-token: release_claim(claim_id=42, resource_tokens=['src/'])",
     "log_work": "log_work(task_id='<task>', entry='<what changed>', agent_id='<your agent_id>')",
     "send_inbox": "send_inbox(task_id='<task>', recipient_role='plane', message_type='status', body={'text': '...'}, agent_id='<your agent_id>')",
     "ask_qa": "ask_qa(task_id='<task>', question='<question>', agent_id='<your agent_id>', slot_ref='Q1')",
@@ -293,6 +297,20 @@ def validate_tool_example(
             f"{sorted(missing)}")
     return failures
 
+# Refusal -> legal route backstop (trap 10, 2026-12-24).
+_LEGAL_ROUTES = (
+    ("already holds", "plane release_claim(claim_id=<id>) or re-token "
+     "release_claim(claim_id=<id>, resource_tokens=[...]), then claim again"),
+    ("cannot move backward", "forward transition; reopen DONE->IN_PROGRESS "
+     "evidence=<CR>; delegation fix-handling->adjudication "
+     "evidence=<delegation order>"),
+    ("no-fix-worker", "route fix to the live worker via fill_decision "
+     "gate='fix-routing' routed_to=<worker>, or spawn reviewer seat"),
+    ("no holding claim", "claim the task's current phase first "
+     "(plane transitions the phase pointer first)"),
+    ("inline only", "submit full document text inline as content_ref"),
+)
+
 F = TypeVar("F", bound=Callable[..., Any])
 
 
@@ -323,6 +341,14 @@ def _surface_errors(
             example = TOOL_EXAMPLES.get(fn.__name__)
             if example and "example:" not in message.lower():
                 message = f"{message} | correct use — example: {example}"
+            # Trap 10: a refusal must name the legal route, not only the
+            # correct call shape. Domain refusals carry their route; this
+            # backstop covers the known deadlock shapes if one slips.
+            if "legal route" not in message.lower():
+                for marker, route in _LEGAL_ROUTES:
+                    if marker in message.lower():
+                        message = f"{message} | legal route: {route}"
+                        break
             raise error_type(message) from exc
 
     return wrapper  # type: ignore[return-value]
@@ -708,11 +734,12 @@ def build_server(config: Config | None = None) -> MCPServer:
         phase: str,
         agent_id: str | None = None,
         review_id: int | None = None,
+        worker_id: str | None = None,
     ) -> dict[str, Any]:
-        """Spawn an agent for a task phase (plane-only). Worker spawn keeps no-fix-worker. Reviewer spawn is slot-bound (no claim): it skips no-fix-worker/holding checks, binds the pending review slot from request_review (or review_id), and the duplicate check is keyed by review_id."""
+        """Spawn an agent for a task phase (plane-only). Worker spawn keeps no-fix-worker. Reviewer spawn is slot-bound (no claim): it skips no-fix-worker/holding checks, binds the pending review slot from request_review (or review_id), and the duplicate check is keyed by review_id. worker_id names the intended worker: a dead/unknown named worker returns a warning (spawn is the remedy)."""
         with _engine(cfg) as engine:
             return _spawn(engine, role, task_id, phase, agent_id,
-                          review_id=review_id)
+                          review_id=review_id, worker_id=worker_id)
 
     @tool()
     def ratify(
@@ -722,6 +749,18 @@ def build_server(config: Config | None = None) -> MCPServer:
         """Mechanical ratification of a claim (plane-only). Fail-closed; the previous phase's stored close-evidence is re-verified mechanically."""
         with _engine(cfg) as engine:
             return _ratify(engine, claim_id, agent_id)
+
+    @tool()
+    def release_claim(
+        claim_id: int,
+        resource_tokens: list[str] | None = None,
+        reason: str | list[str] | dict[str, Any] | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Release or re-token a holding claim (plane-only, audited). No resource_tokens: claim RELEASED. With resource_tokens: tokens replaced in place (delegated-fix worktree route). Worker is notified via claim_change."""
+        with _engine(cfg) as engine:
+            return _release_claim(engine, claim_id, resource_tokens,
+                                  _text(reason), agent_id)
 
     @tool()
     def closecheck(
@@ -742,7 +781,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         to_status: str | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Move a task to its next phase (plane-only). The status is set to the target phase's declared status (decision #14); to_status alone cancels the task."""
+        """Move a task to its next phase (plane-only). The status is set to the target phase's declared status (decision #14); to_status alone cancels the task. Backward: reopen DONE->IN_PROGRESS (evidence=CR) and delegation fix-handling->adjudication (evidence=delegation order); other backward moves refuse naming the legal routes."""
         with _engine(cfg) as engine:
             return _transition(engine, task_id, phase, _text(evidence), to_status, agent_id)
 
@@ -776,13 +815,15 @@ def build_server(config: Config | None = None) -> MCPServer:
         expires_at: str | list[str] | dict[str, Any] | None = None,
         release: bool = False,
         agent_id: str | None = None,
+        routed_to: str | None = None,
     ) -> dict[str, Any]:
-        """Fill a human gate decision (plane-only on the MCP side; the board calls it as an unregistered caller). The decision starts HELD; with release=True it is filled AND released in one step (the board's Submit)."""
+        """Fill a human gate decision (plane-only on the MCP side; the board calls it as an unregistered caller). The decision starts HELD; with release=True it is filled AND released in one step (the board's Submit). routed_to (fix-routing) names the worker agent_id: a dead/stale routed_to is refused by name."""
         with _engine(cfg) as engine:
             return _fill_decision(engine, task_id, gate, verdict,
                                   decided_by=_text(decided_by),
                                   expires_at=_text(expires_at),
-                                  release=release, agent_id=agent_id)
+                                  release=release, agent_id=agent_id,
+                                  routed_to=routed_to)
 
     @tool()
     def release_decision(
@@ -814,7 +855,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         content_ref: str | list[str] | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Submit a document artifact for a phase (worker-only). The worker must hold a claim for the task + phase. Commit-list artifacts (impl-commits, fix-commits, TEST_-commits) take the SHAs as a list or as a JSON array string. An artifact over the configured size budget (artifact_budget_chars) still records; the result carries a warning naming size vs budget — trim and resubmit, or keep only when evidence load requires it."""
+        """Submit a document artifact for a phase (worker-only). Document artifacts are inline only: content_ref is the full multiline document text, never a file path (worktree files are wiped at delivery). The worker must hold a claim for the task + phase. Commit-list artifacts (impl-commits, fix-commits, TEST_-commits) take the SHAs as a list or as a JSON array string. An artifact over the configured size budget (artifact_budget_chars) still records; the result carries a warning naming size vs budget — trim and resubmit, or keep only when evidence load requires it."""
         # The MCP SDK pre-parses a JSON-looking string into a list for any
         # field whose annotation is not exactly `str` (pre_parse_json), so
         # a commit list sent as '["abc123"]' arrives as ['abc123'] — accept

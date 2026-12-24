@@ -314,7 +314,12 @@ def claim(
             else:
                 denied_reason = (
                     f"claim {holding['claim_id']} by {holding['worker_id']} already "
-                    f"holds task {task_id!r} phase {phase!r} ({holding['status']})"
+                    f"holds task {task_id!r} phase {phase!r} ({holding['status']}) "
+                    "— legal route: the plane releases or re-tokens it with "
+                    f"release_claim(claim_id={holding['claim_id']}) / "
+                    f"release_claim(claim_id={holding['claim_id']}, "
+                    "resource_tokens=['<worktree path>/']), then claim again; "
+                    "do not work around the guard or claim another phase"
                 )
         if denied_reason is None:
             for other in engine.fetchall(
@@ -647,6 +652,10 @@ def submit_artifact(
     task's current-phase claim (imported tasks resumed past a phase;
     commit lists are not imported).
 
+    Document artifacts are inline only: content_ref is the full
+    multiline document text, never a file path (commit lists stay
+    JSON SHA arrays).
+
     Size budget (2026-12-21): an artifact over the configured
     artifact_budget_chars still records; the result carries a warning
     naming size vs budget with the trim instruction. Never a refusal —
@@ -677,7 +686,7 @@ def submit_artifact(
             f"not {effective_phase!r}"
         )
     if content_ref is None or not str(content_ref).strip():
-        raise ValueError("submit_artifact needs a content_ref — example: submit_artifact(task_id='<task>', name='plan.md', content_ref='.history/<task>/plan.md', agent_id='<your agent_id>')")
+        raise ValueError("submit_artifact needs inline content — example: submit_artifact(task_id='<task>', name='plan.md', content_ref='# Plan\\n<full document text>', agent_id='<your agent_id>')")
     if name in COMMIT_LIST_ARTIFACTS:
         try:
             shas = json.loads(content_ref)
@@ -693,11 +702,22 @@ def submit_artifact(
                 f"artifact {name!r} takes a JSON array of commit SHAs as "
                 "content_ref"
             )
-    else:
-        # Shared resources (design §2.5, item 8): an absolute path under
-        # the repo is stored repo-relative so it resolves from another
-        # node; an absolute path outside the repo is refused.
-        content_ref = _normalise_content_ref(engine, task, content_ref, agent_id)
+    # Document artifacts are inline only (2026-12-24): a file-path
+    # content_ref points at a local file (often the worktree, wiped at
+    # delivery) and dies with it. Inline = multiline document text
+    # stored in the DB. Commit lists above stay JSON SHA arrays.
+    # Checked after the holding-claim check below would hide the route
+    # behind a claim refusal, so path-like refs refuse here by name.
+    elif "\n" not in str(content_ref):
+        raise ValueError(
+            f"document artifact {name!r} is inline only — content_ref "
+            f"{str(content_ref)[:80]!r} looks like a file path / single "
+            "line, not document text; a local file (worktree/.history) "
+            "is wiped at delivery and cannot resolve on another node. "
+            "Legal route: submit the full text inline — example: "
+            f"submit_artifact(task_id={task_id!r}, name={name!r}, "
+            "content_ref='# <title>\\n<full document text>', "
+            "agent_id='<your agent_id>')")
     holding = _holding_claim(engine, task_id, effective_phase)
     backfill = False
     if holding is None or holding.get("worker_id") != agent_id:

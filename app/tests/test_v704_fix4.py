@@ -304,7 +304,7 @@ def test_mcp_tool_count_still_31_and_descriptions(engine):
 
         async with Client(server) as client:
             tools = {t.name: t for t in (await client.list_tools()).tools}
-            assert len(tools) == 34
+            assert len(tools) == 35
             assert "PENDING by default" in (tools["get_inbox"].description or "")
             assert "addressed to your role" in (tools["ack_decision"].description or "")
             props = tools["get_inbox"].input_schema["properties"]

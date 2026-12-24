@@ -36,6 +36,9 @@ carve-out does not apply):
      never from env or self-declaration.
      Out-of-repo paths are outside the workflow's jurisdiction: allow
      (rule 1 still applies).
+  4b. Artifact files (worker, worktree): plan/brief/review/report-shaped
+     .md outside src/test dirs is denied — artifacts are inline DB rows
+     via submit_artifact, never worktree files (wiped at delivery).
   4. Claim-row domain (worker only, best effort): when the holding claim's
      resource tokens contain path tokens, a code write must sit under one
      of them. Free-text domains with no path tokens fall back to rule 3.
@@ -691,6 +694,26 @@ def guard_check(
                 return deny("rule-3", "no task slug: run declare-role worker <slug> or run from the task worktree")
             worktree = resolve_worktree(project_root, slug)
             if _under(target_abs, worktree):
+                # Rule 4b: artifact-shaped .md in the worktree (outside
+                # src/test) is a workaround file — denied by name.
+                rel_parts = os.path.relpath(target_abs, worktree).replace("\\", "/").split("/")
+                base = rel_parts[-1].lower()
+                if base.endswith(".md") and not (
+                    {"src", "test", "tests"} & {s.lower() for s in rel_parts[:-1]}
+                ) and any(k in base for k in (
+                    "plan", "brief", "review", "report", "intake",
+                    "evidence", "manual-test", "process", "business-flow",
+                )):
+                    return deny(
+                        "rule-4b",
+                        f"artifact file in worktree blocked: {display} — "
+                        "artifacts are inline DB rows, never worktree files "
+                        "(wiped at delivery). Legal route: "
+                        "submit_artifact(task_id='<task>', name='<artifact>', "
+                        "content_ref='# <title>\\n<full document text>', "
+                        "agent_id='<your agent_id>'); scratch notes go to "
+                        "0.scratch/")
+
                 # Rule 4: the holding claim's path tokens, best effort.
                 tokens = _holding_tokens(
                     engine, task_id or slug, agent_id, worktree=worktree, slug=slug

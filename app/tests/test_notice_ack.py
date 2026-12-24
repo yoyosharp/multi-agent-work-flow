@@ -180,7 +180,7 @@ def test_mcp_tool_count_34_and_ack_notice_description(engine):
 
         async with Client(server) as client:
             tools = {t.name: t for t in (await client.list_tools()).tools}
-            assert len(tools) == 34
+            assert len(tools) == 35
             assert "ack_notice" in tools
             assert "wake-gate" in (tools["ack_notice"].description or "")
             props = tools["ack_notice"].input_schema["properties"]

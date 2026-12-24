@@ -260,6 +260,9 @@ def test_migrations_roll_forward_and_back() -> None:
         assert "0034_reviewer_role" in applied_migrations(engine)
         assert "0035_spawn_retry" in applied_migrations(engine)
         assert "0036_signals_tick_slim_templates" in applied_migrations(engine)
+        assert "0037_inline_artifacts_delegation_batch_templates" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR,
+                           "0037_inline_artifacts_delegation_batch_templates")
         rollback_migration(engine, MIGRATIONS_DIR,
                            "0036_signals_tick_slim_templates")
         rollback_migration(engine, MIGRATIONS_DIR, "0035_spawn_retry")
@@ -312,6 +315,7 @@ def test_migrations_roll_forward_and_back() -> None:
             "0032_codex_thread_id_capture",
             "0033_close_evidence_deadlock", "0034_reviewer_role",
             "0035_spawn_retry", "0036_signals_tick_slim_templates",
+            "0037_inline_artifacts_delegation_batch_templates",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)
