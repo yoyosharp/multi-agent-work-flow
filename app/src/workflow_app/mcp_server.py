@@ -188,7 +188,7 @@ TOOL_EXAMPLES = {
     "transition": "transition(task_id='<task>', phase='review')  # cancel: transition(task_id='<task>', to_status='CANCEL', evidence='<human order>')",
     "request_review": "request_review(task_id='<task>', phase='review')",
     "prepare_delivery": "prepare_delivery(task_id='<task>')  # task must be DONE",
-    "fill_decision": "fill_decision(task_id='<task>', gate='charter', verdict='APPROVE', release=True)",
+    "fill_decision": "fill_decision(task_id='<task>', gate='plan-approval', verdict='APPROVE', directive='worker: claim impl and submit impl-commits', executor='worker', release=True)",
     "release_decision": "release_decision(decision_id=7)",
     "claim": "claim(task_id='<task>', phase='<current phase>', reason='<evidence>', agent_id='<your agent_id>')",
     "submit_artifact": "submit_artifact(task_id='<task>', name='plan.md', content_ref='# Plan\\n<full document text>', agent_id='<your agent_id>')",
@@ -816,14 +816,20 @@ def build_server(config: Config | None = None) -> MCPServer:
         release: bool = False,
         agent_id: str | None = None,
         routed_to: str | None = None,
+        directive: str | list[str] | dict[str, Any] | None = None,
+        executor: str | None = None,
+        directive_phase: str | None = None,
     ) -> dict[str, Any]:
-        """Fill a human gate decision (plane-only on the MCP side; the board calls it as an unregistered caller). The decision starts HELD; with release=True it is filled AND released in one step (the board's Submit). routed_to (fix-routing) names the worker agent_id: a dead/stale routed_to is refused by name."""
+        """Fill a human gate decision (plane-only on the MCP side; the board calls it as an unregistered caller). The decision starts HELD; with release=True it is filled AND released in one step (the board's Submit). routed_to (fix-routing) names the worker agent_id: a dead/stale routed_to is refused by name. directive is an optional duty riding the decision, scoped to one named executor (role or agent_id; routed_to counts): unnamed executor, a worker duty anchored to a phase the worker cannot claim (the plane phase pointer stays plane-side, never in the worker instruction), a reviewer duty outside the review seat, and a stale artifact-state claim are refused by name; the inbox entry goes to the executor's role only."""
         with _engine(cfg) as engine:
             return _fill_decision(engine, task_id, gate, verdict,
                                   decided_by=_text(decided_by),
                                   expires_at=_text(expires_at),
                                   release=release, agent_id=agent_id,
-                                  routed_to=routed_to)
+                                  routed_to=routed_to,
+                                  directive=_text(directive),
+                                  executor=executor,
+                                  directive_phase=directive_phase)
 
     @tool()
     def release_decision(

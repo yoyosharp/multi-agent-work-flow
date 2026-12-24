@@ -33,6 +33,7 @@ waiver's own address, validated against the review row, not the form.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from workflow_app.audit import record_audit
@@ -53,6 +54,23 @@ NON_FORM_GATES = ("human-order",)
 
 # A waiver decision's gate: "waive:<review_id>:<finding>".
 WAIVE_GATE_PREFIX = "waive:"
+
+# Directive scoping (2026-12-24, decision 208): a directive riding a gate
+# decision is a duty for ONE named executor. The plane's phase pointer is
+# plane-side state — a worker-facing directive that anchors the duty to a
+# phase the worker cannot claim (plan-review) made the worker claim that
+# phase to discharge it. Worker-claimable phases are the execution phases;
+# review/approval/terminal phases belong to reviewer/plane/human seats.
+DIRECTIVE_EXECUTOR_ROLES = ("plane", "worker", "reviewer", "scoper",
+                            "helper", "human")
+WORKER_CLAIMABLE_PHASES = frozenset({
+    "intake", "charter", "plan", "impl", "fix", "unit-test",
+    "manual-test", "review-pass-1", "fix-handling",
+})
+REVIEWER_PHASES = frozenset({
+    "plan-review", "section-3-1", "test-result-review", "final-review",
+    "review-pass-1",
+})
 
 
 def _serialise(row: dict[str, Any]) -> dict[str, Any]:
@@ -153,6 +171,219 @@ def defer_covered(engine: Engine, task_id: str, review_id: int, finding_ref: str
         (task_id, f"{WAIVE_GATE_PREFIX}{review_id}:{finding_ref}"),
     )
     return row is not None
+
+def _directive_example(task_id: str, gate: str, verdict: str) -> str:
+    return (
+        f"fill_decision(task_id={task_id!r}, gate={gate!r}, "
+        f"verdict={verdict!r}, directive='worker: <duty in a "
+        "worker-claimable phase>', executor='worker', release=True)")
+
+
+def _resolve_directive_executor(
+    engine: Engine, task: dict[str, Any], gate: str, verdict: str,
+    directive: str, executor: str | None, routed_to: str | None,
+) -> tuple[str, str]:
+    """(executor_role, executor_label) for a directive — never unnamed.
+
+    Executor comes from the explicit executor param (a role name or an
+    agent_id), else routed_to (the fix-routing worker), else an explicit
+    role prefix in the directive text ("worker: ...", "executor=plane").
+    A duty-bound agent executes directive text literally; an unnamed
+    executor means every reader assumes the duty is theirs.
+    """
+    if executor is not None and str(executor).strip():
+        label = str(executor).strip()
+        if label.lower() in DIRECTIVE_EXECUTOR_ROLES:
+            return label.lower(), label.lower()
+        agent = engine.fetchone(
+            "SELECT role FROM agents WHERE agent_id = %s", (label,))
+        if agent is not None and agent.get("role"):
+            return str(agent["role"]).lower(), label
+        raise ValueError(
+            f"directive executor {label!r} is not a role "
+            f"{DIRECTIVE_EXECUTOR_ROLES} or a declared agent_id — name "
+            "the executor explicitly; example: "
+            + _directive_example(task["task_id"], gate, verdict))
+    if routed_to:
+        return "worker", routed_to
+    match = re.match(
+        r"\s*(?:executor\s*[:=]\s*)?(plane|worker|reviewer|scoper|helper|human)"
+        r"\s*(?::|—|-)\s+", directive, re.IGNORECASE)
+    if match:
+        return match.group(1).lower(), match.group(1).lower()
+    raise ValueError(
+        "directive executor is unnamed — a directive riding a gate "
+        "decision must name who executes it (executor='<role or "
+        "agent_id>', routed_to='<worker agent_id>', or a 'worker: ...' "
+        "prefix); an unnamed duty is executed literally by whichever "
+        "agent reads it. Example: "
+        + _directive_example(task["task_id"], gate, verdict))
+
+
+def _directive_phase_mentions(form: dict[str, Any], directive: str) -> list[str]:
+    """Form phases named in the directive text (hyphen or space form)."""
+    mentions: list[str] = []
+    for entry in form.get("phases") or []:
+        phase = entry.get("phase")
+        if not phase or phase in mentions:
+            continue
+        variants = {phase, phase.replace("-", " ")}
+        if any(re.search(r"(?<![\w-])" + re.escape(v) + r"(?![\w-])",
+                         directive, re.IGNORECASE) for v in variants):
+            mentions.append(phase)
+    return mentions
+
+
+def _validate_directive_artifact_state(
+    engine: Engine, task: dict[str, Any], form: dict[str, Any],
+    directive: str,
+) -> list[str]:
+    """Refuse a directive whose artifact-state claim is already stale.
+
+    Decision 208 directed "re-submit INLINE" for artifacts converted to
+    inline 49 minutes earlier. Clear stale claims refuse (the duty is
+    already discharged — re-read state and fill the verdict without the
+    directive); partial staleness warns.
+    """
+    warnings: list[str] = []
+    lower = directive.lower()
+    wants_inline = bool(re.search(
+        r"(re-?submit|convert|replace|update|rewrite).{0,80}?\binline\b"
+        r"|\binline\b.{0,80}?(re-?submit|convert|replace|update|rewrite)",
+        lower))
+    claims_path = bool(re.search(
+        r"path-ref|file[- ]path|not inline|still (a )?path", lower))
+    claims_missing = bool(re.search(
+        r"\b(missing|not submitted|absent|no artifact)\b", lower))
+    if not (wants_inline or claims_path or claims_missing):
+        return warnings
+    declared = [a.get("name") for a in form.get("artifacts") or []
+                if a.get("name") and a.get("kind") == "document"]
+    named = [name for name in declared
+             if re.search(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])",
+                          directive, re.IGNORECASE)]
+    rows = engine.fetchall(
+        """SELECT name, content_ref FROM artifacts WHERE task_id = %s
+           ORDER BY artifact_id""", (task["task_id"],))
+    latest: dict[str, str] = {}
+    for row in rows:
+        latest[row["name"]] = str(row.get("content_ref") or "")
+    targets = named or [name for name in declared if name in latest]
+    if claims_missing and named:
+        present = [name for name in named if latest.get(name)]
+        if len(present) == len(named):
+            raise ValueError(
+                f"directive artifact state is stale: {present} already "
+                "submitted — re-read current artifact state and fill the "
+                "verdict without the stale directive (or name the duty "
+                "that actually remains, with its executor)")
+        if present:
+            warnings.append(
+                f"directive claims missing artifacts but {present} "
+                "already submitted; only the rest remain")
+    if wants_inline or claims_path:
+        inline = [name for name in targets
+                  if "\n" in latest.get(name, "")]
+        path_ref = [name for name in targets
+                    if latest.get(name) and "\n" not in latest[name]
+                    and not latest[name].lstrip().startswith("[")]
+        if targets and inline and not path_ref:
+            raise ValueError(
+                f"directive artifact state is stale: {inline} already "
+                "inline in the DB — the re-submit-inline duty is already "
+                "discharged; re-read current artifact state and fill the "
+                "verdict without the stale directive")
+        if inline and path_ref:
+            warnings.append(
+                f"directive is partly stale: {inline} already inline; "
+                f"only {path_ref} still path-ref")
+        if not targets:
+            warnings.append(
+                "directive claims artifact state but no document "
+                "artifact rows exist to verify it against")
+    return warnings
+
+
+def _validate_directive(
+    engine: Engine, task: dict[str, Any], gate: str, verdict: str,
+    directive: str | None, executor: str | None,
+    directive_phase: str | None, routed_to: str | None,
+) -> dict[str, Any] | None:
+    """Validate + scope a gate-decision directive; None when no directive.
+
+    Returns {directive, executor, executor_role, directive_phase,
+    recipient_role, warnings}. The inbox entry goes to the executor's
+    role only — a plane/human duty never lands in the worker inbox, and
+    a worker directive may not carry the plane's phase pointer.
+    """
+    if directive is None or not str(directive).strip():
+        if executor is not None or directive_phase is not None:
+            raise ValueError(
+                "executor/directive_phase without a directive — pass "
+                "directive='<executor duty>' or drop them; example: "
+                + _directive_example(task["task_id"], gate, verdict))
+        return None
+    text = str(directive).strip()
+    role, label = _resolve_directive_executor(
+        engine, task, gate, verdict, text, executor, routed_to)
+    form = _recorded_form(engine, task)
+    form_phases = [e.get("phase") for e in form.get("phases") or []]
+    warnings: list[str] = []
+    anchored = list(_directive_phase_mentions(form, text))
+    if directive_phase is not None:
+        if directive_phase not in form_phases:
+            raise ValueError(
+                f"directive_phase {directive_phase!r} is not a phase of "
+                f"form {task['form_id']!r} {form_phases} — name the "
+                "executor's claimable phase, or keep the plane pointer "
+                "plane-side and omit directive_phase")
+        if directive_phase not in anchored:
+            anchored.append(directive_phase)
+    if role == "worker":
+        unclaimable = [p for p in anchored
+                       if p not in WORKER_CLAIMABLE_PHASES]
+        if unclaimable:
+            raise ValueError(
+                f"directive anchors a worker duty to phase(s) "
+                f"{unclaimable} the worker cannot claim — the phase "
+                "pointer is plane-side state and must not ride the "
+                "worker-facing instruction (decision 208: the worker "
+                "claimed plan-review to discharge exactly such a "
+                "directive). Legal routes: rewrite the directive as "
+                "the worker duty in a worker-claimable phase "
+                f"{sorted(WORKER_CLAIMABLE_PHASES)} (executor='worker'), "
+                "or address the pointer duty to its owner "
+                "(executor='plane' / 'reviewer') so it never lands in "
+                "the worker inbox; example: "
+                + _directive_example(task["task_id"], gate, verdict))
+        future = [p for p in anchored if p != task.get("phase")]
+        if future:
+            warnings.append(
+                f"directive phase(s) {future} are not the task's "
+                f"current pointer {task.get('phase')!r}; the plane "
+                "must transition before the worker can claim there")
+    elif role == "reviewer":
+        off_seat = [p for p in anchored if p not in REVIEWER_PHASES]
+        if off_seat:
+            raise ValueError(
+                f"directive anchors a reviewer duty to phase(s) "
+                f"{off_seat} outside the reviewer seat "
+                f"{sorted(REVIEWER_PHASES)} — the reviewer is "
+                "slot-bound to a review phase and never claims; "
+                "address execution duties to executor='worker' and "
+                "pointer duties to executor='plane'")
+    warnings.extend(_validate_directive_artifact_state(
+        engine, task, form, text))
+    recipient = role if role in ("worker", "reviewer", "plane",
+                                  "scoper", "helper") else "plane"
+    return {
+        "directive": text,
+        "executor": label,
+        "executor_role": role,
+        "directive_phase": directive_phase,
+        "recipient_role": recipient,
+        "warnings": warnings,
+    }
 
 
 def _validate_gate_and_verdict(
@@ -312,8 +543,21 @@ def fill_decision(
     release: bool = False,
     agent_id: str | None = None,
     routed_to: str | None = None,
+    directive: str | None = None,
+    executor: str | None = None,
+    directive_phase: str | None = None,
 ) -> dict[str, Any]:
     """Fill a human gate decision (plane-only on the MCP side).
+
+    directive/executor/directive_phase: an optional duty riding the
+    decision, scoped to ONE named executor. Validation refuses an
+    unnamed executor, a worker duty anchored to a phase the worker
+    cannot claim (the plane pointer stays plane-side — decision 208),
+    a reviewer duty outside the review seat, and a stale artifact-state
+    claim (already-inline / already-submitted). The gate_decision inbox
+    entry goes to the executor's role only; without a directive it
+    keeps the legacy worker recipient. Warnings (partial staleness,
+    future claimable phase) return to the caller, never to the inbox.
 
     routed_to (fix-routing): the worker agent_id the fix is routed to.
     Its heartbeat must be fresh — routing to a dead worker is refused
@@ -331,6 +575,8 @@ def fill_decision(
     require_role(engine, agent_id, "plane")
     task = _task_or_raise(engine, task_id)
     _validate_gate_and_verdict(engine, task, gate, verdict)
+    scoped = _validate_directive(engine, task, gate, verdict, directive,
+                                  executor, directive_phase, routed_to)
     if routed_to is not None:
         stale_after = _ladder_value(engine, "stale_after", 30)
         agent = engine.fetchone(
@@ -361,13 +607,22 @@ def fill_decision(
              task.get("phase"), decided_by or "human", now_epoch()),
         )
         assert row is not None
+        recipient_role = scoped["recipient_role"] if scoped else "worker"
+        body: dict[str, Any] = {"decision_id": row["decision_id"],
+                                "gate": gate, "verdict": verdict,
+                                "routed_to": routed_to}
+        if scoped:
+            # Executor-scoped: the duty + its owner only. No task phase
+            # pointer rides a worker-facing directive.
+            body.update({"directive": scoped["directive"],
+                         "executor": scoped["executor"],
+                         "executor_role": scoped["executor_role"],
+                         "directive_phase": scoped["directive_phase"]})
         engine.execute(
             """INSERT INTO inbox (task_id, sender, recipient_role, message_type, body, status, created_at)
-               VALUES (%s, %s, 'worker', 'gate_decision', %s, 'HELD', %s)""",
-            (task_id, decided_by or "human",
-             json.dumps({"decision_id": row["decision_id"], "gate": gate,
-                         "verdict": verdict, "routed_to": routed_to}),
-             now_epoch()),
+               VALUES (%s, %s, %s, 'gate_decision', %s, 'HELD', %s)""",
+            (task_id, decided_by or "human", recipient_role,
+             json.dumps(body), now_epoch()),
         )
         # A human decision action is a touch (design §5.8): it stamps
         # last_action_at and resumes a parked task.
@@ -378,8 +633,17 @@ def fill_decision(
             # The raw row (expires_at as epoch seconds) — _release_row
             # compares it against now_epoch() and returns the serialised
             # row itself.
-            return _release_row(engine, row, agent_id)
-    return _serialise(row)
+            result = _release_row(engine, row, agent_id)
+        else:
+            result = _serialise(row)
+    if scoped:
+        result.update({"directive": scoped["directive"],
+                       "executor": scoped["executor"],
+                       "executor_role": scoped["executor_role"],
+                       "directive_phase": scoped["directive_phase"],
+                       "recipient_role": scoped["recipient_role"],
+                       "warnings": scoped["warnings"]})
+    return result
 
 
 def release_decision(

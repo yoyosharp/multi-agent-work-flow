@@ -89,13 +89,14 @@ SCRATCH_DB = "workflow_selftest"
 # Role-template size budget (C12): warn, never refuse — like the
 # artifact budget. Chars are measured on seeds/agent_roles.json (the
 # fresh-install text; migration 0036 carries the same transforms to
-# existing DBs). Budgets sit just above the slimmed 2026-12-23 sizes
+# existing DBs; 0038 directive/blocked-surface paragraphs raised
+# plane/worker/reviewer). Budgets sit just above current sizes
 # so growth is visible in the selftest summary before it is paid on
 # every boot + compaction reload.
 TEMPLATE_BUDGET_CHARS = {
-    "plane": 9900,
-    "worker": 6800,
-    "reviewer": 4800,
+    "plane": 10600,
+    "worker": 7300,
+    "reviewer": 5100,
     "helper": 1500,
     "scoper": 2000,
 }
