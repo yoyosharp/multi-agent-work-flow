@@ -139,35 +139,44 @@ def test_bugfix_task_runs_to_delivered():
         _ensure_project(engine)
         plane_id = _role(engine, "plane", pid=91000, project_id=PROJECT)
 
-        # create: PLANNED at charter (the bugfix form's first phase).
+        # create: PLANNED at intake (bugfix form v2 first phase).
         task = create_task(engine, "bugfix",
                            "the login returns 500 on an expired token",
                            PROJECT, task_id=TASK_ID, agent_id=plane_id)
-        assert task["status"] == "PLANNED" and task["phase"] == "charter"
+        assert task["status"] == "PLANNED" and task["phase"] == "intake"
+        assert task["form_version"] == 2
         worker_charter = _role(engine, "worker", pid=91001, task_id=TASK_ID)
         worker_impl = _role(engine, "worker", pid=91002, task_id=TASK_ID)
-        reviewer = _role(engine, "reviewer", pid=91003, task_id=TASK_ID)
         worker_section = _role(engine, "worker", pid=91005, task_id=TASK_ID)
         worker_final = _role(engine, "worker", pid=91004, task_id=TASK_ID)
 
-        # charter: brief, closecheck, charter-gate decision, move to impl.
+        # intake: claim, closecheck, charter-gate decision, move to charter
+        # (intake carries the charter-gate in v2; intake.md is optional).
+        _work_phase(engine, TASK_ID, "intake", worker_charter, ["docs"],
+                    _evidence("make intake-check", ["docs/intake.md"],
+                              "docs/intake.md", "the intake\n"))
+        _decide(engine, TASK_ID, "charter-gate", "proceed")
+        moved = transition(engine, TASK_ID, "charter", agent_id=plane_id)
+        assert moved["phase"] == "charter" and moved["status"] == "PLANNED"
+
+        # charter: brief, closecheck, move to impl (charter-gate already
+        # RELEASED at intake).
         claim_result = claim(engine, TASK_ID, "charter", ["docs"],
                              "charter evidence", agent_id=worker_charter)
         assert claim_result["granted"] is True
         ratified = ratify(engine, claim_result["claim_id"])
         assert ratified["ratified"] is True
         submit_artifact(engine, TASK_ID, "brief-impl.md",
-                        content_ref="/tmp/brief-impl.md", agent_id=worker_charter)
+                        content_ref="# brief\nimpl brief text", agent_id=worker_charter)
         checked = closecheck(engine, TASK_ID, _evidence(
             "make charter-check", ["docs/brief.md"],
             "docs/brief.md", "the brief\n"))
         assert checked["passed"] is True
-        _decide(engine, TASK_ID, "charter-gate", "proceed")
         moved = transition(engine, TASK_ID, "impl", agent_id=plane_id)
         assert moved["phase"] == "impl" and moved["status"] == "IN_PROGRESS"
 
-        # impl: commits, closecheck, §3.1 review PASS (with a FIX finding),
-        # move to section-3-1.
+        # impl: commits, closecheck, code-review PASS (with a FIX finding),
+        # move to code-review (WAITING_FOR_REVIEW in v2).
         claim_result = claim(engine, TASK_ID, "impl", ["impl"],
                              "impl evidence", agent_id=worker_impl)
         assert claim_result["granted"] is True
@@ -179,21 +188,25 @@ def test_bugfix_task_runs_to_delivered():
             "make test", ["impl/fix.py"],
             "impl/fix.py", "def fix():\n    return True\n"))
         assert checked["passed"] is True
-        slot = request_review(engine, TASK_ID, "section-3-1",
-                              reviewer=reviewer, agent_id=plane_id)
+        slot = request_review(engine, TASK_ID, "code-review",
+                              agent_id=plane_id,
+                              base_commit="base000", head_commit="abc123")
+        assert slot["actor"] == "review-subagent"
         recorded = record_review(engine, slot["review_id"], "PASS",
                                  [{"finding": "F1", "verdict": "FIX"}],
-                                 agent_id=reviewer)
+                                 agent_id=plane_id, run_id="full-run-1")
         assert recorded["verdict"] == "PASS"
-        moved = transition(engine, TASK_ID, "section-3-1", agent_id=plane_id)
-        assert moved["phase"] == "section-3-1" and moved["status"] == "IN_REVIEW"
+        assert recorded["findings"][0]["author"] == "review-subagent:full-run-1"
+        moved = transition(engine, TASK_ID, "code-review", agent_id=plane_id)
+        assert moved["phase"] == "code-review"
+        assert moved["status"] == "WAITING_FOR_REVIEW"
 
-        # section-3-1: the review is the work; closecheck, move to fix.
-        _work_phase(engine, TASK_ID, "section-3-1", worker_section, ["impl"],
+        # code-review: the review is the work; closecheck, move to fix.
+        _work_phase(engine, TASK_ID, "code-review", worker_section, ["impl"],
                     _evidence("make review-check", ["impl/review-notes.md"],
                               "impl/review-notes.md", "review notes\n"))
         moved = transition(engine, TASK_ID, "fix", agent_id=plane_id)
-        assert moved["phase"] == "fix" and moved["status"] == "IN_REVIEW"
+        assert moved["phase"] == "fix" and moved["status"] == "IN_PROGRESS"
 
         # fix: fix commits, closecheck, move to unit-test (fix-routing has
         # no recorded check; the artifacts check is the gate).
@@ -209,9 +222,10 @@ def test_bugfix_task_runs_to_delivered():
             "impl/fix2.py", "def fix2():\n    return True\n"))
         assert checked["passed"] is True
         moved = transition(engine, TASK_ID, "unit-test", agent_id=plane_id)
-        assert moved["phase"] == "unit-test" and moved["status"] == "IN_REVIEW"
+        assert moved["phase"] == "unit-test" and moved["status"] == "IN_PROGRESS"
 
-        # unit-test: TEST_ commits, closecheck, move to manual-test.
+        # unit-test: TEST_ commits, closecheck, move to test-result-review
+        # (WAITING_FOR_REVIEW in v2; bugfix v2 has this phase).
         claim_result = claim(engine, TASK_ID, "unit-test", ["tests"],
                              "unit-test evidence", agent_id=worker_impl)
         assert claim_result["granted"] is True
@@ -223,27 +237,52 @@ def test_bugfix_task_runs_to_delivered():
             "pytest", ["tests/test_fix.py"],
             "tests/test_fix.py", "def test_fix():\n    assert True\n"))
         assert checked["passed"] is True
-        moved = transition(engine, TASK_ID, "manual-test", agent_id=plane_id)
-        assert moved["phase"] == "manual-test" and moved["status"] == "IN_REVIEW"
+        moved = transition(engine, TASK_ID, "test-result-review",
+                           agent_id=plane_id)
+        assert moved["phase"] == "test-result-review"
+        assert moved["status"] == "WAITING_FOR_REVIEW"
 
-        # manual-test: the human campaigns the manual test; the worker runs
-        # it and closecheck verifies the evidence; move to final-review.
-        _decide(engine, TASK_ID, "manual-test-question", "CAMPAIGN")
-        _work_phase(engine, TASK_ID, "manual-test", worker_impl, ["docs"],
-                    _evidence("manual-test run", []))
+        # test-result-review: review PASS, closecheck, move to smoke-test.
+        slot = request_review(engine, TASK_ID, "test-result-review",
+                              agent_id=plane_id,
+                              base_commit="abc123", head_commit="def456")
+        recorded = record_review(engine, slot["review_id"], "PASS", [],
+                                 agent_id=plane_id, run_id="full-run-2")
+        assert recorded["verdict"] == "PASS"
+        _work_phase(engine, TASK_ID, "test-result-review", worker_section,
+                    ["tests"],
+                    _evidence("make test-review-check",
+                              ["tests/test_fix.py"],
+                              "tests/test_fix.py",
+                              "def test_fix():\n    assert True\n"))
+        moved = transition(engine, TASK_ID, "smoke-test", agent_id=plane_id)
+        assert moved["phase"] == "smoke-test" and moved["status"] == "IN_PROGRESS"
+
+        # smoke-test: the human campaigns the smoke test; the worker runs
+        # it and closecheck verifies the evidence. The manual-testing.md
+        # artifact check reads a PASS/WAIVE verdict decision, so the
+        # campaign verdict is recorded as human-review PASS (a CAMPAIGN
+        # verdict on smoke-test-question alone does not satisfy it in src).
+        _decide(engine, TASK_ID, "smoke-test-question", "CAMPAIGN")
+        _work_phase(engine, TASK_ID, "smoke-test", worker_impl, ["docs"],
+                    _evidence("smoke-test run", []))
+        _decide(engine, TASK_ID, "human-review", "PASS")
         moved = transition(engine, TASK_ID, "final-review", agent_id=plane_id)
-        assert moved["phase"] == "final-review" and moved["status"] == "IN_REVIEW"
+        assert moved["phase"] == "final-review"
+        assert moved["status"] == "WAITING_FOR_REVIEW"
 
-        # final-review: review PASS, closecheck, human-review PASS, DONE.
+        # final-review: review PASS, closecheck, human-review PASS, DONE
+        # (re-scope skipped: no scope drift).
         claim_result = claim(engine, TASK_ID, "final-review", ["docs"],
                              "final-review evidence", agent_id=worker_final)
         assert claim_result["granted"] is True
         ratified = ratify(engine, claim_result["claim_id"])
         assert ratified["ratified"] is True
         slot = request_review(engine, TASK_ID, "final-review",
-                              reviewer=reviewer, agent_id=plane_id)
+                              agent_id=plane_id,
+                              base_commit="abc123", head_commit="def456")
         recorded = record_review(engine, slot["review_id"], "PASS", [],
-                                 agent_id=reviewer)
+                                 agent_id=plane_id, run_id="full-run-3")
         assert recorded["verdict"] == "PASS"
         checked = closecheck(engine, TASK_ID, _evidence("make final-check", []))
         assert checked["passed"] is True

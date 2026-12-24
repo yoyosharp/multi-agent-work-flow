@@ -25,9 +25,8 @@ carve-out does not apply):
   3. Structural boundary (Edit/Write only; reads are not structurally
      blocked except rule 1): 0.scratch/ writable by every role for reports;
      plane — no project writes (its state is in the DB); worker — only its
-     own worktree (.worktree/<slug>/); scoper/reviewer — 0.scratch/ only
-     (reviewer is read-only, slot-bound, no claim; its verdict goes
-     through record_review); helper — denylist: everything except project
+     own worktree (.worktree/<slug>/); scoper — 0.scratch/ only;
+     helper — denylist: everything except project
      files (workflow files explicitly allowed, incl. settings/hooks —
      helper is exempt from the rule-1 guard-files block; the universal
      secrets and destructive-shell rules still apply). Helper is
@@ -36,6 +35,9 @@ carve-out does not apply):
      never from env or self-declaration.
      Out-of-repo paths are outside the workflow's jurisdiction: allow
      (rule 1 still applies).
+  4b. Artifact files (worker, worktree): plan/brief/review/report-shaped
+     .md outside src/test dirs is denied — artifacts are inline DB rows
+     via submit_artifact, never worktree files (wiped at delivery).
   4. Claim-row domain (worker only, best effort): when the holding claim's
      resource tokens contain path tokens, a code write must sit under one
      of them. Free-text domains with no path tokens fall back to rule 3.
@@ -67,6 +69,7 @@ from workflow_app.config import STALE_AFTER
 from workflow_app.db import Engine, now_epoch, parse_json
 from workflow_app.roles import (
     AGENT_DECLARABLE_ROLES,
+    REVIEWER_ROLE_REFUSAL,
     ROLES,
     _ladder_value,
     find_agent_pid as _find_agent_pid_impl,
@@ -406,8 +409,8 @@ def _kill_gate(
 ) -> tuple[bool, str]:
     """Rule 2b. Returns (allowed, reason). A server.sh/server.ps1 stop is
     gated, not denied outright; anything else with a kill word is denied."""
-    if role in ("helper", "scoper", "reviewer"):
-        return False, "helper/scoper/reviewer may not stop servers — server lifecycle belongs to the plane"
+    if role in ("helper", "scoper"):
+        return False, "helper/scoper may not stop servers — server lifecycle belongs to the plane"
     # Parse: <...server.sh|server.ps1> <slug> stop [extra...]
     words = _command_words(command)
     srv_idx = next(
@@ -638,6 +641,13 @@ def guard_check(
                     return deny("rule-1", f"workflow guard files are not editable by agents: {display}")
         return None
 
+    if role not in ROLES:
+        # No reviewer domain (review is the plane's review-subagent) and
+        # no fall-through allow for an unknown role: fail closed.
+        if role == "reviewer":
+            return deny("rule-3", REVIEWER_ROLE_REFUSAL)
+        return deny("rule-3", f"unknown role {role!r} — no write domain (expected one of {', '.join(ROLES)})")
+
     verdict = check_secrets(apath, str(path), tool in ("Edit", "Write"))
     if verdict is not None:
         return verdict
@@ -691,6 +701,26 @@ def guard_check(
                 return deny("rule-3", "no task slug: run declare-role worker <slug> or run from the task worktree")
             worktree = resolve_worktree(project_root, slug)
             if _under(target_abs, worktree):
+                # Rule 4b: artifact-shaped .md in the worktree (outside
+                # src/test) is a workaround file — denied by name.
+                rel_parts = os.path.relpath(target_abs, worktree).replace("\\", "/").split("/")
+                base = rel_parts[-1].lower()
+                if base.endswith(".md") and not (
+                    {"src", "test", "tests"} & {s.lower() for s in rel_parts[:-1]}
+                ) and any(k in base for k in (
+                    "plan", "brief", "review", "report", "intake",
+                    "evidence", "manual-test", "process", "business-flow",
+                )):
+                    return deny(
+                        "rule-4b",
+                        f"artifact file in worktree blocked: {display} — "
+                        "artifacts are inline DB rows, never worktree files "
+                        "(wiped at delivery). Legal route: "
+                        "submit_artifact(task_id='<task>', name='<artifact>', "
+                        "content_ref='# <title>\\n<full document text>', "
+                        "agent_id='<your agent_id>'); scratch notes go to "
+                        "0.scratch/")
+
                 # Rule 4: the holding claim's path tokens, best effort.
                 tokens = _holding_tokens(
                     engine, task_id or slug, agent_id, worktree=worktree, slug=slug
@@ -711,8 +741,6 @@ def guard_check(
             return deny("rule-3", f"plane may write only under 0.scratch/ (its state is in the DB): {display}")
         if role == "scoper":
             return deny("rule-3", f"scoper may write only under 0.scratch/ (its intake goes through the app): {display}")
-        if role == "reviewer":
-            return deny("rule-3", f"reviewer is read-only and may write only under 0.scratch/ (verdict via record_review): {display}")
         if role == "helper":
             # Denylist: everything except project files. Workflow-owned
             # paths and files are allowed (settings/hooks included — see

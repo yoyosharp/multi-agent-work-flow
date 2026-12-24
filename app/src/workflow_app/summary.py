@@ -216,7 +216,7 @@ def compose_summary(engine: Engine, project_id: str | None = None) -> list[dict[
             "next_action": _next_action(engine, task),
             "report_link": f"/tasks/{task['task_id']}",
         }
-        if task["status"] == "IN_REVIEW":
+        if task["status"] in ("IN_REVIEW", "WAITING_FOR_REVIEW"):
             entry["review_trace"] = _review_trace(engine, task["task_id"])
         out.append(entry)
     return out

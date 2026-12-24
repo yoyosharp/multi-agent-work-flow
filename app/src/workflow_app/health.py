@@ -103,12 +103,12 @@ def _scoped(declared: str | None) -> tuple[str, str, list[Any]]:
 def status(engine: Engine, agent_id: str | None = None) -> dict[str, Any]:
     """Live counts: tasks by status, agents by role, pending notices, HELD
     decisions, HELD inbox entries. Plane: scoped to the declared
-    project (project_id names the scope; None = global). Worker/
-    reviewer: own declared task + NULL-task global rows (task_id
+    project (project_id names the scope; None = global). Worker:
+    own declared task + NULL-task global rows (task_id
     names the scope). Helper: exempt, global."""
-    # Plane: project scope (unchanged). Worker/reviewer: own declared
+    # Plane: project scope (unchanged). Worker: own declared
     # task + NULL-task global rows only. Helper: exempt (global).
-    require_role(engine, agent_id, "plane", "worker", "reviewer", "helper")
+    require_role(engine, agent_id, "plane", "worker", "helper")
     scope = caller_scope(engine, agent_id)
     declared = caller_project_id(engine, agent_id)
     if scope["role"] in TASK_SCOPED_ROLES:
@@ -149,7 +149,7 @@ def status(engine: Engine, agent_id: str | None = None) -> dict[str, Any]:
     )
     # Per-agent heartbeat age (B7): the plane tick reads worker
     # liveness from status, never from transcript mtime. Agent scope:
-    # worker/reviewer rows carry a task, not a project, so a declared
+    # worker rows carry a task, not a project, so a declared
     # plane sees its project agents plus agents on its project's tasks.
     if scope["role"] in TASK_SCOPED_ROLES:
         agent_where, agent_params = task_where, params

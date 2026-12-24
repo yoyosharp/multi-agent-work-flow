@@ -314,7 +314,12 @@ def claim(
             else:
                 denied_reason = (
                     f"claim {holding['claim_id']} by {holding['worker_id']} already "
-                    f"holds task {task_id!r} phase {phase!r} ({holding['status']})"
+                    f"holds task {task_id!r} phase {phase!r} ({holding['status']}) "
+                    "— legal route: the plane releases or re-tokens it with "
+                    f"release_claim(claim_id={holding['claim_id']}) / "
+                    f"release_claim(claim_id={holding['claim_id']}, "
+                    "resource_tokens=['<worktree path>/']), then claim again; "
+                    "do not work around the guard or claim another phase"
                 )
         if denied_reason is None:
             for other in engine.fetchall(
@@ -647,6 +652,10 @@ def submit_artifact(
     task's current-phase claim (imported tasks resumed past a phase;
     commit lists are not imported).
 
+    Document artifacts are inline only: content_ref is the full
+    multiline document text, never a file path (commit lists stay
+    JSON SHA arrays).
+
     Size budget (2026-12-21): an artifact over the configured
     artifact_budget_chars still records; the result carries a warning
     naming size vs budget with the trim instruction. Never a refusal —
@@ -677,7 +686,7 @@ def submit_artifact(
             f"not {effective_phase!r}"
         )
     if content_ref is None or not str(content_ref).strip():
-        raise ValueError("submit_artifact needs a content_ref — example: submit_artifact(task_id='<task>', name='plan.md', content_ref='.history/<task>/plan.md', agent_id='<your agent_id>')")
+        raise ValueError("submit_artifact needs inline content — example: submit_artifact(task_id='<task>', name='plan.md', content_ref='# Plan\\n<full document text>', agent_id='<your agent_id>')")
     if name in COMMIT_LIST_ARTIFACTS:
         try:
             shas = json.loads(content_ref)
@@ -693,11 +702,22 @@ def submit_artifact(
                 f"artifact {name!r} takes a JSON array of commit SHAs as "
                 "content_ref"
             )
-    else:
-        # Shared resources (design §2.5, item 8): an absolute path under
-        # the repo is stored repo-relative so it resolves from another
-        # node; an absolute path outside the repo is refused.
-        content_ref = _normalise_content_ref(engine, task, content_ref, agent_id)
+    # Document artifacts are inline only (2026-12-24): a file-path
+    # content_ref points at a local file (often the worktree, wiped at
+    # delivery) and dies with it. Inline = multiline document text
+    # stored in the DB. Commit lists above stay JSON SHA arrays.
+    # Checked after the holding-claim check below would hide the route
+    # behind a claim refusal, so path-like refs refuse here by name.
+    elif "\n" not in str(content_ref):
+        raise ValueError(
+            f"document artifact {name!r} is inline only — content_ref "
+            f"{str(content_ref)[:80]!r} looks like a file path / single "
+            "line, not document text; a local file (worktree/.history) "
+            "is wiped at delivery and cannot resolve on another node. "
+            "Legal route: submit the full text inline — example: "
+            f"submit_artifact(task_id={task_id!r}, name={name!r}, "
+            "content_ref='# <title>\\n<full document text>', "
+            "agent_id='<your agent_id>')")
     holding = _holding_claim(engine, task_id, effective_phase)
     backfill = False
     if holding is None or holding.get("worker_id") != agent_id:
@@ -764,6 +784,8 @@ def submit_artifact(
                 (existing["artifact_id"],),
             )
         assert row is not None
+        if task.get("form_version",0) >= 2 and effective_phase in ("plan","impl","fix","unit-test","smoke-test"):
+            engine.execute("UPDATE tasks SET status='WAITING_FOR_REVIEW' WHERE task_id=%s", (task_id,))
         touch_task(engine, task_id, agent_id or "worker")
         record_audit(engine, "artifact", str(row["artifact_id"]),
                      f"backfill:{name}" if backfill else f"submit:{name}",
@@ -897,8 +919,11 @@ def record_review(
     verdict: str,
     findings: list[dict[str, Any]] | None = None,
     agent_id: str | None = None,
+    run_id: str | None = None,
+    base_commit: str | None = None,
+    head_commit: str | None = None,
 ) -> dict[str, Any]:
-    """Record a review verdict (reviewer-only, slot-bound, no claim).
+    """Record review-subagent verdict (plane-called, provenance run_id).
 
     The slot is reserved by request_review (plane) or a human spawn;
     the verdict is recorded once, by a reviewer-role agent. Refusals:
@@ -913,8 +938,8 @@ def record_review(
     override always fills, audited). The plane is notified
     (notice_type "review_recorded", naming the recorder).
     """
-    use_actor(agent_id or "reviewer")
-    require_role(engine, agent_id, "reviewer")
+    use_actor(agent_id or "plane")
+    require_role(engine, agent_id, "plane")
     if verdict not in REVIEW_VERDICTS:
         raise ValueError(
             f"verdict must be one of {', '.join(REVIEW_VERDICTS)}, got {verdict!r}"
@@ -926,7 +951,7 @@ def record_review(
         raise ValueError("findings must be a list of objects — example: findings=[{'severity': 'major', 'text': '...'}], or [] for none")
     review = engine.fetchone(
         """SELECT review_id, task_id, phase, reviewer, verdict, findings,
-                  author, filled_by
+                  author, filled_by, base_commit, head_commit, step_id, run_id
            FROM reviews WHERE review_id = %s""",
         (review_id,),
     )
@@ -938,48 +963,26 @@ def record_review(
             f"review {review_id} already recorded a verdict "
             f"({review['verdict']!r}); a review is recorded once"
         )
-    bound = review.get("reviewer")
-    if bound and agent_id and bound != agent_id:
-        raise ValueError(
-            f"review slot {review_id} is bound to reviewer {bound!r}, not "
-            f"{agent_id!r} — only the bound reviewer records it; ask the "
-            "plane to request a fresh review slot if the seat changed"
-        )
-    if agent_id and review.get("author") == agent_id:
-        raise ValueError(
-            f"author conflict: {agent_id!r} authored review slot "
-            f"{review_id} and may not fill it — the correct seat is a "
-            "reviewer who did not author the slot or the phase"
-        )
-    if agent_id:
-        authored = engine.fetchone(
-            """SELECT claim_id, status FROM claims
-               WHERE task_id = %s AND phase = %s AND worker_id = %s
-                 AND status NOT IN ('DENIED', 'STALE')
-               ORDER BY claim_id LIMIT 1""",
-            (review["task_id"], review["phase"], agent_id),
-        )
-        if authored is not None:
-            raise ValueError(
-                f"author conflict: {agent_id!r} authored claim "
-                f"{authored['claim_id']} on task {review['task_id']!r} "
-                f"phase {review['phase']!r} and may not record its "
-                "review — the correct seat is a reviewer who did not "
-                "author the phase (spawn(role='reviewer', ...) a fresh "
-                "reviewer)"
-            )
+    task_row = _task_or_raise(engine, review["task_id"])
+    base_commit = base_commit or review.get("base_commit")
+    head_commit = head_commit or review.get("head_commit")
+    if task_row.get("form_version",0) >= 2 and not (base_commit and head_commit):
+        raise ValueError("review-subagent verdict needs diff anchor base_commit/head_commit — request_review(..., base_commit='<base>', head_commit='<head>') or record_review(..., base_commit=..., head_commit=..., run_id='<run>')")
+    if task_row.get("form_version",0) >= 2 and not run_id:
+        raise ValueError("review-subagent verdict needs run_id provenance — record_review(review_id=..., verdict=..., run_id='<subagent run>', agent_id='<plane>')")
     stamped = [
         {**finding,
-         "author": finding.get("author") or agent_id,
+         "author": finding.get("author") or (f"review-subagent:{run_id}" if run_id else agent_id),
          "filled_by": finding.get("filled_by")}
         for finding in findings
     ]
     with engine.transaction():
         engine.execute(
             """UPDATE reviews SET verdict = %s, findings = %s,
-                   reviewer = COALESCE(reviewer, %s), filled_by = %s
+                   reviewer = COALESCE(reviewer, %s), filled_by = %s,
+                   run_id = %s, parent_plane = %s, base_commit = %s, head_commit = %s
                WHERE review_id = %s""",
-            (verdict, json.dumps(stamped), agent_id, agent_id, review_id),
+            (verdict, json.dumps(stamped), f"review-subagent:{run_id}" if run_id else agent_id, agent_id, run_id, agent_id, base_commit, head_commit, review_id),
         )
         engine.execute(
             """INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
@@ -987,12 +990,16 @@ def record_review(
             (review["task_id"], json.dumps({
                 "task_id": review["task_id"], "phase": review["phase"],
                 "review_id": review_id, "verdict": verdict,
-                "recorder": agent_id,
+                "recorder": agent_id, "run_id": run_id, "actor":"review-subagent",
             }), now_epoch()),
         )
-        touch_task(engine, review["task_id"], agent_id or "reviewer")
+        engine.execute(
+            """INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
+               VALUES (%s, 'worker', 'review_recorded', %s, %s)""",
+            (review["task_id"], json.dumps({"task_id":review["task_id"],"phase":review["phase"],"review_id":review_id,"verdict":verdict,"run_id":run_id,"findings":stamped}), now_epoch()))
+        touch_task(engine, review["task_id"], agent_id or "plane")
         record_audit(engine, "review", str(review_id), f"record:{verdict}",
-                     agent_id or "reviewer")
+                     agent_id or "plane")
     row = engine.fetchone(
         """SELECT review_id, task_id, phase, reviewer, verdict, findings,
                   author, filled_by, created_at
@@ -1009,7 +1016,8 @@ def record_review(
 
 
 def heartbeat(engine: Engine, agent_id: str | None = None,
-              held: bool | None = None) -> dict[str, Any]:
+              held: bool | None = None, handoff: str | None = None,
+              successor_note: str | None = None) -> dict[str, Any]:
     """Record a heartbeat (any registered agent).
 
     Updates last_heartbeat to now. An unregistered agent must register
@@ -1056,6 +1064,25 @@ def heartbeat(engine: Engine, agent_id: str | None = None,
     )
     assert row is not None
     state = node_pause_state(engine, row.get("node_id"))
+    if held and (handoff or successor_note):
+        # Shutdown sequence: handoff (+ plane successor note) recorded,
+        # node pause flag set, agent removes itself from registry.
+        # Cron clearing is agent-side before this call (template).
+        from workflow_app.pause import set_node_paused
+        body = {"agent_id": agent_id, "role": row.get("role"), "task_id": row.get("task_id"),
+                "handoff": handoff, "successor_note": successor_note if row.get("role")=="plane" else None}
+        with engine.transaction():
+            engine.execute("""INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
+                              VALUES (%s,'plane','agent_shutdown',%s,%s)""",
+                           (row.get("task_id"), json.dumps(body), now))
+            if row.get("task_id"):
+                engine.execute("INSERT INTO worklog (task_id, agent_id, entry, created_at) VALUES (%s,%s,%s,%s)",
+                               (row["task_id"], agent_id, f"SHUTDOWN HANDOFF: {handoff or ''} {successor_note or ''}".strip(), now))
+            if row.get("node_id"):
+                set_node_paused(engine, row["node_id"], True, agent_id)
+            engine.execute("DELETE FROM agents WHERE agent_id=%s", (agent_id,))
+        return {**_serialise(row), "node_paused": True, "shutdown": True, "registry_removed": True,
+                "handoff_recorded": True, "successor_note_recorded": bool(successor_note and row.get("role")=="plane")}
     return {**_serialise(row), "node_paused": state["paused"],
             "paused_at": state["paused_at"], "paused_by": state["paused_by"]}
 
@@ -1078,7 +1105,7 @@ def liveness(
     stale_after = _ladder_value(engine, "stale_after", 30)
     if agent_id is not None:
         agents = engine.fetchall(
-            """SELECT agent_id, role, task_id, last_heartbeat FROM agents
+            """SELECT agent_id, role, task_id, last_heartbeat, node_id FROM agents
                WHERE agent_id = %s""",
             (agent_id,),
         )
@@ -1087,13 +1114,13 @@ def liveness(
     elif task_id is not None:
         _task_or_raise(engine, task_id)
         agents = engine.fetchall(
-            """SELECT agent_id, role, task_id, last_heartbeat FROM agents
+            """SELECT agent_id, role, task_id, last_heartbeat, node_id FROM agents
                WHERE task_id = %s ORDER BY agent_id""",
             (task_id,),
         )
     elif caller_id is not None:
         agents = engine.fetchall(
-            """SELECT agent_id, role, task_id, last_heartbeat FROM agents
+            """SELECT agent_id, role, task_id, last_heartbeat, node_id FROM agents
                WHERE agent_id = %s""",
             (caller_id,),
         )
@@ -1124,6 +1151,14 @@ def liveness(
             (hb_minutes is not None and hb_minutes <= stale_after)
             or (wl_minutes is not None and wl_minutes <= stale_after)
         )
+        pid_dead = False
+        if agent.get("role") == "plane" and caller_id:
+            caller = engine.fetchone("SELECT node_id FROM agents WHERE agent_id=%s", (caller_id,))
+            if caller and agent.get("node_id") and caller.get("node_id") == agent.get("node_id"):
+                try:
+                    pid = int(str(agent["agent_id"]).rsplit(":",1)[-1]); os.kill(pid, 0)
+                except (ValueError, OSError):
+                    pid_dead = True; live = False
         out.append({
             "agent_id": agent["agent_id"],
             "role": agent["role"],
@@ -1137,7 +1172,7 @@ def liveness(
                 epoch_to_iso(wl["at"]) if wl is not None and wl.get("at") is not None else None
             ),
             "worklog_age_minutes": wl_minutes,
-            "live": live,
+            "live": live, "pid_dead": pid_dead,
         })
     return {"stale_after_minutes": stale_after, "agents": out}
 

@@ -464,6 +464,7 @@ def spawn(
     node_id: str | None = None,
     review_id: int | None = None,
     human_spawn: bool = False,
+    worker_id: str | None = None,
 ) -> dict[str, Any]:
     """Spawn an agent for a task phase (plane-only; board/CLI = human).
 
@@ -496,7 +497,9 @@ def spawn(
     task = _task_or_raise(engine, task_id)
     _check_plane_scope(engine, agent_id, task)
     require_not_parked(task)
-    form = _latest_form(engine, task["form_id"])
+    if role == "reviewer":
+        raise RoleError("reviewer role removed — review is a plane review-subagent: request_review(task_id=..., phase=..., base_commit=..., head_commit=...) then plane spawns review-subagent and record_review plane-called with run_id")
+    form = _recorded_form(engine, task)
     if _phase_entry(form, phase) is None:
         raise ValueError(
             f"phase {phase!r} is not in form {task['form_id']!r}'s phases"
@@ -548,7 +551,10 @@ def spawn(
             raise RoleError(
                 f"no-fix-worker: live worker {owner} already owns task {task_id!r}; "
                 "the plane never spawns a fix/replacement worker while a live "
-                "worker owns the task"
+                "worker owns the task — legal routes: route the fix to that "
+                "worker (fill_decision gate='fix-routing', "
+                f"routed_to={owner!r}), request_review(...) for a review-subagent, or release_claim(claim_id=<holding claim>) "
+                "first if the claim itself is the blocker"
             )
         holding = engine.fetchone(
             """SELECT claim_id, worker_id FROM claims WHERE task_id = %s AND phase = %s
@@ -592,7 +598,7 @@ def spawn(
             slot_id = int(row["review_id"])
             engine.execute(
                 """INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
-                   VALUES (%s, 'reviewer', 'review_requested', %s, %s)""",
+                   VALUES (%s, 'plane', 'review_subagent_assignment', %s, %s)""",
                 (task_id, json.dumps({"task_id": task_id, "phase": phase,
                                       "review_id": slot_id}), now_epoch()),
             )
@@ -608,6 +614,8 @@ def spawn(
         }
         if slot_id is not None:
             body["review_id"] = slot_id
+        if worker_id is not None:
+            body["worker_id"] = worker_id
         engine.execute(
             """INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
                VALUES (%s, %s, 'spawn', %s, %s)""",
@@ -626,6 +634,18 @@ def spawn(
     }
     if slot_id is not None:
         result["review_id"] = slot_id
+    if worker_id is not None:
+        result["worker_id"] = worker_id
+        # Routing liveness (2026-12-24): naming a dead worker is a
+        # warning, not a refusal — spawn is the remedy for a dead seat.
+        if not _worker_is_live(
+            engine, worker_id, _ladder_value(engine, "stale_after", 30)
+        ):
+            result["warning"] = (
+                f"named worker {worker_id!r} has no fresh heartbeat "
+                "(dead or unknown) — this spawn creates a new session; "
+                "do not route work to the named worker, route to the "
+                "spawned session once it declares")
     return result
 
 
@@ -664,7 +684,7 @@ def _required_artifacts_for_phase(
                 # must release it explicitly (the release machine, Phase 5).
                 row = engine.fetchone(
                     """SELECT 1 AS ok FROM decisions WHERE task_id = %s
-                       AND (gate = 'manual-test-question' OR verdict = ANY(%s))
+                       AND (gate IN ('manual-test-question','smoke-test-question') OR verdict = ANY(%s))
                        AND status IN ('RELEASED', 'CONSUMED')""",
                     (task_id, ["PASS", "WAIVE"]),
                 )
@@ -1214,6 +1234,7 @@ def transition(
     evidence: str | None = None,
     to_status: str | None = None,
     agent_id: str | None = None,
+    human_order: bool = False,
 ) -> dict[str, Any]:
     """Move a task to its next phase (plane-only) — decision #14.
 
@@ -1231,9 +1252,30 @@ def transition(
     allowed from a terminal status (CANCEL / DELIVERED).
     """
     use_actor(agent_id or "plane")
+    is_cancel = phase is None and to_status == "CANCEL"
+    if is_cancel:
+        # Human order only, overrides all process/gates/claims/pause/park.
+        if not human_order and agent_id != "human":
+            raise ValueError("cancel is human-order only — legal route: human board cancel, or transition(task_id=..., to_status='CANCEL', evidence='<verbatim human order>', human_order=True) relaying the human order; agents surface, never block or self-cancel")
+        if not (evidence or "").strip():
+            raise ValueError("cancelling needs evidence (verbatim human order) — example: transition(task_id='<task>', to_status='CANCEL', evidence='<human order>', human_order=True)")
+        task = _task_or_raise(engine, task_id)
+        if task["status"] == "CANCEL":
+            return task
+        with engine.transaction():
+            engine.execute("UPDATE tasks SET status='CANCEL', updated_at=%s WHERE task_id=%s", (now_epoch(), task_id))
+            engine.execute("UPDATE claims SET status='RELEASED' WHERE task_id=%s AND status IN ('DECLARED','EXECUTING')", (task_id,))
+            engine.execute("UPDATE notices SET is_pending=false WHERE task_id=%s AND notice_type='spawn' AND is_pending", (task_id,))
+            engine.execute("""INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
+                              VALUES (%s,'worker','claim_change',%s,%s)""",
+                           (task_id, json.dumps({"task_id":task_id,"event":"release","reason":"human cancel"}), now_epoch()))
+            engine.execute("""INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
+                              VALUES (%s,'worker','task_cancelled',%s,%s)""",
+                           (task_id, json.dumps({"task_id":task_id,"evidence":evidence,"instruction":"surface cancellation, stop work, do not block"}), now_epoch()))
+            touch_task(engine, task_id, agent_id or "human")
+            record_audit(engine, "task", task_id, f"transition:cancel:human-order:{evidence}", agent_id or "human")
+        return _task_or_raise(engine, task_id)
     require_role(engine, agent_id, "plane")
-    # Node pause: no phase moves on a paused node (finishing-step
-    # writes stay open; the move itself is new work).
     require_agent_not_paused(engine, agent_id, "transition")
     task = _task_or_raise(engine, task_id)
     _check_plane_scope(engine, agent_id, task)
@@ -1308,17 +1350,51 @@ def transition(
     # checks still run on the leaving phase, so nothing is skipped.
     later = [i for i, name in enumerate(names) if name == phase and i > current_index]
     target_index = later[0] if later else names.index(phase)
+    delegation_edge = (
+        task["phase"] == "fix-handling" and phase == "adjudication"
+    )
+    # Form v2 FAIL/backward edges (evidence required, re-routing).
+    fail_edges = {
+        ("plan-review","plan"),("human-approval","plan"),("human-approval","fix"),
+        ("code-review","fix"),("section-3-1","fix"),("fix","code-review"),
+        ("fix","section-3-1"),("unit-test","fix"),("test-result-review","fix"),
+        ("smoke-test","fix"),("manual-test","fix"),("final-review","fix"),
+        ("re-scope","plan"),("re-scope","impl"),
+    }
+    fail_edge = (task["phase"], phase) in fail_edges
     if target_index > current_index:
         pass  # forward move (a skip is allowed; the plane justifies it)
     elif target_index < current_index:
-        # Backward move: only the reopen edge (DONE -> IN_PROGRESS, CR recorded).
-        if not (task["status"] == "DONE" and target_status == "IN_PROGRESS"):
+        # Backward moves: the reopen edge (DONE -> IN_PROGRESS, CR
+        # recorded) and the delegation edge fix-handling -> adjudication
+        # (2026-12-24: a review-only task delegated a fix returns to
+        # adjudication to re-route; evidence = the delegation order).
+        if delegation_edge or fail_edge:
+            if not (evidence or "").strip():
+                raise ValueError(
+                    f"backward/FAIL edge {task['phase']} -> {phase} needs "
+                    "evidence (verdict/finding/drift reference) — legal route: "
+                    f"transition(task_id={task_id!r}, phase={phase!r}, "
+                    "evidence='<verdict or finding reference>'); surface "
+                    "this refusal, never work around it") if fail_edge and not delegation_edge else ValueError(
+                    "delegation edge fix-handling -> adjudication needs "
+                    "evidence (the delegation order) — example: "
+                    f"transition(task_id={task_id!r}, phase='adjudication', "
+                    "evidence='<human delegation order>')")
+        elif not (task["status"] == "DONE" and target_status == "IN_PROGRESS"):
             raise ValueError(
                 f"cannot move backward from phase {task['phase']!r} to "
-                f"{phase!r} (only the reopen edge DONE -> IN_PROGRESS moves "
-                "backward)"
+                f"{phase!r} — legal routes: forward transition to a later "
+                "phase; reopen edge DONE -> IN_PROGRESS with evidence=<CR>; "
+                "delegation edge fix-handling -> adjudication with "
+                "evidence=<delegation order>; review-only task delegated a "
+                "fix: fill_decision(gate='fix-routing', verdict='self-fix', "
+                "release=True), transition to 'fix-handling', worker claims "
+                "fix-handling with worktree resource_tokens; stuck claim: "
+                "release_claim(claim_id=<id>) / re-token with "
+                "resource_tokens=[...]"
             )
-        if not (evidence or "").strip():
+        elif not (evidence or "").strip():
             raise ValueError("reopening a DONE task needs evidence (the CR) — example: transition(task_id='<task>', phase='impl', evidence='<CR reference>')")
     else:
         raise ValueError(f"task {task_id!r} is already at phase {phase!r}")
@@ -1328,6 +1404,8 @@ def transition(
             "legal transition-table path"
         )
     artifacts = _required_artifacts_for_phase(engine, task_id, form, task["phase"])
+    if delegation_edge or fail_edge:
+        artifacts = {"ok": True, "missing": [], "uncheckable": []}
     if not artifacts["ok"]:
         raise ValueError(
             f"cannot leave phase {task['phase']!r}: missing required artifacts: "
@@ -1338,6 +1416,8 @@ def transition(
             )
         )
     gate = _phase_gate_check(engine, task_id, form, task["phase"])
+    if delegation_edge or fail_edge:
+        gate = {"ok": True, "reason": "delegation/FAIL edge"}
     if not gate["ok"]:
         raise ValueError(f"cannot leave phase {task['phase']!r}: {gate['reason']}")
     with engine.transaction():
@@ -1362,6 +1442,82 @@ def transition(
 
 
 # ---------------------------------------------------------------------------
+# release_claim (plane-only release / re-token)
+# ---------------------------------------------------------------------------
+
+
+def release_claim(
+    engine: Engine,
+    claim_id: int,
+    resource_tokens: list[str] | None = None,
+    reason: str | None = None,
+    agent_id: str | None = None,
+) -> dict[str, Any]:
+    """Release or re-token a holding claim (plane-only, audited).
+
+    Without resource_tokens the claim goes RELEASED (the worker's write
+    domain ends; a fresh claim may take the phase). With
+    resource_tokens the holding claim keeps its status and its tokens
+    are replaced in place — the review-only delegated-fix route: a
+    claim taken with no worktree domain is re-tokened to the worktree
+    instead of deadlocking against a DENIED re-claim. Both emit a
+    claim_change notice to the worker.
+    """
+    use_actor(agent_id or "plane")
+    require_role(engine, agent_id, "plane")
+    claim_row = engine.fetchone(
+        """SELECT claim_id, task_id, worker_id, phase, resource_tokens, status
+           FROM claims WHERE claim_id = %s""",
+        (claim_id,),
+    )
+    if claim_row is None:
+        raise ValueError(
+            f"no such claim: {claim_id} — example: "
+            "release_claim(claim_id=42) releases; "
+            "release_claim(claim_id=42, resource_tokens=['src/']) re-tokens")
+    task = _task_or_raise(engine, claim_row["task_id"])
+    _check_plane_scope(engine, agent_id, task)
+    if claim_row["status"] not in HOLDING_CLAIM_STATUSES:
+        raise ValueError(
+            f"claim {claim_id} is {claim_row['status']!r}, not holding "
+            f"({'/'.join(HOLDING_CLAIM_STATUSES)}) — nothing to release; "
+            "legal route: the worker claims the task's current phase "
+            f"({task['phase']!r}) fresh")
+    tokens = [str(t).strip() for t in (resource_tokens or []) if str(t).strip()]
+    previous = parse_json(claim_row.get("resource_tokens")) or []
+    with engine.transaction():
+        if tokens:
+            engine.execute(
+                "UPDATE claims SET resource_tokens = %s WHERE claim_id = %s",
+                (json.dumps(tokens), claim_id),
+            )
+            action, event, status = "claim:retoken", "token_change", claim_row["status"]
+        else:
+            engine.execute(
+                "UPDATE claims SET status = 'RELEASED' WHERE claim_id = %s",
+                (claim_id,),
+            )
+            action, event, status = "claim:release", "release", "RELEASED"
+        touch_task(engine, claim_row["task_id"], agent_id or "plane")
+        record_audit(engine, "claim", str(claim_id), action,
+                     agent_id or "plane")
+        claim_change_notice(
+            engine, event, task_id=claim_row["task_id"], claim_id=claim_id,
+            worker_id=claim_row["worker_id"], phase=claim_row["phase"],
+            status=status, recipient_role="worker",
+            resource_tokens=tokens or list(previous),
+            previous_tokens=list(previous), reason=reason,
+        )
+    return {
+        "claim_id": claim_id, "task_id": claim_row["task_id"],
+        "worker_id": claim_row["worker_id"], "phase": claim_row["phase"],
+        "status": status,
+        "resource_tokens": tokens or list(previous),
+        "released": not tokens, "retokened": bool(tokens),
+    }
+
+
+# ---------------------------------------------------------------------------
 # request_review
 # ---------------------------------------------------------------------------
 
@@ -1372,6 +1528,10 @@ def request_review(
     phase: str,
     reviewer: str | None = None,
     agent_id: str | None = None,
+    base_commit: str | None = None,
+    head_commit: str | None = None,
+    step_id: str | None = None,
+    previous_review_id: int | None = None,
 ) -> dict[str, Any]:
     """Reserve a review slot and notify the reviewer (plane-only).
 
@@ -1387,30 +1547,37 @@ def request_review(
     task = _task_or_raise(engine, task_id)
     _check_plane_scope(engine, agent_id, task)
     require_not_parked(task)
-    form = _latest_form(engine, task["form_id"])
+    form = _recorded_form(engine, task)
     if _phase_entry(form, phase) is None:
         raise ValueError(
             f"phase {phase!r} is not in form {task['form_id']!r}'s phases"
         )
+    if task.get("form_version",0) >= 2 and not (base_commit and head_commit):
+        raise ValueError("review-subagent assignment needs diff anchor base_commit and head_commit — example: request_review(task_id='<task>', phase='code-review', base_commit='<last reviewed/base sha>', head_commit='<head sha>')")
     with engine.transaction():
         slot = engine.fetchone(
             """INSERT INTO reviews (task_id, phase, reviewer, verdict, findings,
-                                    author, created_at)
-               VALUES (%s, %s, %s, NULL, '[]', %s, %s)
+                                    author, created_at, base_commit, head_commit,
+                                    step_id, previous_review_id)
+               VALUES (%s, %s, %s, NULL, '[]', %s, %s, %s, %s, %s, %s)
                RETURNING review_id""",
-            (task_id, phase, reviewer, agent_id or "plane", now_epoch()),
+            (task_id, phase, reviewer, agent_id or "plane", now_epoch(),
+             base_commit, head_commit, step_id, previous_review_id),
         )
         engine.execute(
             """INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
-               VALUES (%s, 'reviewer', 'review_requested', %s, %s)""",
+               VALUES (%s, 'plane', 'review_subagent_assignment', %s, %s)""",
             (task_id, json.dumps({"task_id": task_id, "phase": phase,
-                                  "review_id": slot["review_id"]}), now_epoch()),
+                                  "review_id": slot["review_id"], "actor":"review-subagent",
+                                  "base_commit":base_commit,"head_commit":head_commit,
+                                  "step_id":step_id}), now_epoch()),
         )
         touch_task(engine, task_id, agent_id or "plane")
         record_audit(engine, "task", task_id, f"request_review:{phase}",
                      agent_id or "plane")
     return {"review_id": slot["review_id"], "task_id": task_id, "phase": phase,
-            "reviewer": reviewer, "verdict": None}
+            "reviewer": reviewer, "actor":"review-subagent", "verdict": None,
+            "base_commit":base_commit,"head_commit":head_commit,"step_id":step_id}
 
 
 # ---------------------------------------------------------------------------

@@ -40,13 +40,15 @@ def heartbeat_loop(
     into live Codex sessions with pending work — Codex has no
     in-session scheduler; Claude agents keep the wake-gate ladder),
     (3) consume this node's pending spawn notices, (4) ON_STALE
-    marking (design §5.8), (5) token-usage collection (byte-capped
+    marking (design §5.8), (5) dead-agent clear (agents rows stale
+    beyond ladder.stale_after, guarded — see stale.clear_dead_agents),
+    (6) token-usage collection (byte-capped
     drain, so a backlog first-ingest cannot block spawns). All future periodic work goes into this same
     loop. Runs until stop_event is set; a DB outage does not kill the
     loop."""
     from workflow_app.adapters import consume_spawn_notices
     from workflow_app.mcp_server import check_mcp_version
-    from workflow_app.stale import mark_stale_tasks
+    from workflow_app.stale import clear_dead_agents, mark_stale_tasks
 
     log = logger or logging.getLogger("workflow_app.daemon")
     gate_open: bool | None = None  # last logged version-gate state
@@ -105,7 +107,16 @@ def heartbeat_loop(
                 use_actor("system")
                 for task_id in mark_stale_tasks(engine):
                     log.info("task parked ON_STALE: %s", task_id)
-                # (5) Token-usage collection from harness transcripts.
+                # (5) Dead-agent clear: delete agents rows stale beyond
+                # ladder.stale_after (guarded: no holding claim, task
+                # not WAITING_FOR_REVIEW, not helper, node not paused;
+                # conditional + idempotent across nodes).
+                try:
+                    for agent_id in clear_dead_agents(engine):
+                        log.info("dead agent cleared: %s", agent_id)
+                except Exception:  # noqa: BLE001 — never kill the loop
+                    log.exception("dead-agent clear failed (loop continues)")
+                # (6) Token-usage collection from harness transcripts.
                 if node_id:
                     try:
                         from workflow_app.tokens import (

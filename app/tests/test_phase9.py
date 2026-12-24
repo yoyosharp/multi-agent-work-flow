@@ -56,10 +56,11 @@ REAL_UNKNOWN = "2026-12-08-real-unknown-1"
 
 
 def _scratch_dsn() -> str:
-    base = load_config().db_dsn
-    if "/" in base:
-        return base.rsplit("/", 1)[0] + "/" + SCRATCH_DB
-    return base + "/" + SCRATCH_DB
+    # _replace_db preserves a socket DSN's ?host=<dir> query — a plain
+    # rsplit("/") would eat the socket path and point at a dead socket.
+    from workflow_app.selftest import _replace_db
+
+    return _replace_db(load_config().db_dsn, SCRATCH_DB)
 
 
 def _create_scratch_db() -> None:
@@ -265,8 +266,6 @@ def test_imported_tasks_continue(scratch) -> None:
     plane = declare_role(engine, "plane", pid=92000, harness="test", project_id=PROJECT)["agent_id"]
     worker = declare_role(engine, "worker", pid=92001, harness="test",
                           task_id=BUGFIX)["agent_id"]
-    reviewer = declare_role(engine, "reviewer", pid=92002, harness="test",
-                            task_id=BUGFIX)["agent_id"]
 
     # The bugfix at impl cannot leave impl yet: the import drops the commit
     # lists (approved decision 3), so impl-commits is missing and the gate
@@ -299,9 +298,9 @@ def test_imported_tasks_continue(scratch) -> None:
     with pytest.raises(ValueError, match="no PASS review"):
         transition(engine, BUGFIX, "section-3-1", agent_id=plane)
     # The §3.1 review passes through the production tools; then it moves.
-    slot = request_review(engine, BUGFIX, "section-3-1", reviewer=reviewer, agent_id=plane)
+    slot = request_review(engine, BUGFIX, "section-3-1", agent_id=plane)
     recorded = record_review(engine, slot["review_id"], "PASS",
-                             [{"finding": "F1", "verdict": "FIX"}], agent_id=reviewer)
+                             [{"finding": "F1", "verdict": "FIX"}], agent_id=plane, run_id="import-review")
     assert recorded["verdict"] == "PASS"
     moved = transition(engine, BUGFIX, "section-3-1", agent_id=plane)
     assert moved["phase"] == "section-3-1" and moved["status"] == "IN_REVIEW"

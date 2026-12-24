@@ -18,6 +18,10 @@ Rules carried over from v6:
   inherit the grant). While a pid is bound, declare_role / register_agent
   for that pid are refused until the human unbinds. The grant is
   human-owned in both directions.
+- There is no reviewer role: review is done by the plane's
+  review-subagent (a plane subagent, not a declared workflow agent) and
+  record_review is plane-called. declare_role / register_agent with
+  role='reviewer' are refused by name (REVIEWER_ROLE_REFUSAL).
 - The node must be registered via install before its agents register (Phase 1
   note: agents.node_id is a FK to nodes.node_id, so the DB enforces it too).
 - A plane claims a project by declaring with project_id; for a running
@@ -52,11 +56,18 @@ from workflow_app import __version__
 from workflow_app.config import HOT, STALE_AFTER
 from workflow_app.db import Engine, now_epoch, use_actor
 
-ROLES = ("plane", "worker", "helper", "scoper", "reviewer")
+ROLES = ("plane", "worker", "helper", "scoper")
 
 # The roles an agent may declare for itself. Helper is not among them:
 # only the human grants it, by binding the session pid (bind_helper).
-AGENT_DECLARABLE_ROLES = ("plane", "worker", "scoper", "reviewer")
+AGENT_DECLARABLE_ROLES = ("plane", "worker", "scoper")
+
+REVIEWER_ROLE_REFUSAL = (
+    "reviewer is not a role: review is done by the plane's "
+    "review-subagent (a plane subagent — it does not declare_role, "
+    "claim, or spawn as a workflow agent) and record_review is "
+    "plane-called"
+)
 
 HELPER_REFUSAL = (
     "helper is human-declarable only: an agent cannot declare or register "
@@ -1099,6 +1110,8 @@ def declare_role(
     """
     if role == "helper":
         raise RoleError(HELPER_REFUSAL)
+    if role == "reviewer":
+        raise RoleError(REVIEWER_ROLE_REFUSAL)
     if role not in ROLES:
         raise RoleError(f"unknown role: {role!r} (expected one of {', '.join(ROLES)})")
     _check_pid(pid)
@@ -1143,6 +1156,8 @@ def register_agent(
     """
     if role == "helper":
         raise RoleError(HELPER_REFUSAL)
+    if role == "reviewer":
+        raise RoleError(REVIEWER_ROLE_REFUSAL)
     _check_pid(pid)
     _check_node(engine, node_id)
     _check_not_bound(engine, pid)
@@ -1153,6 +1168,9 @@ def register_agent(
         raise RoleError(f"unknown role: {role!r} (expected one of {', '.join(ROLES)})")
     if existing is not None and existing["role"] == "helper":
         raise RoleError(HELPER_REFUSAL)
+    if existing is not None and existing["role"] == "reviewer" and role is None:
+        # A legacy reviewer row cannot be refreshed back to life.
+        raise RoleError(REVIEWER_ROLE_REFUSAL)
     effective_role = role or (existing["role"] if existing is not None else "plane")
     return _upsert_agent(engine, agent_id, pid, harness, effective_role, task_id, node_id, project_id,
                          session_id=session_id)
@@ -1167,7 +1185,7 @@ def boot_state(engine: Engine, row: dict[str, Any]) -> dict[str, Any]:
     to register. Agents must not infer version/migration/pending state
     from the events feed or template text (the confabulated-version
     class). Pending counts are scoped like the read tools: plane =
-    declared project (+ global rows), worker/reviewer = declared task
+    declared project (+ global rows), worker = declared task
     (+ global rows), helper/scoper = recipient role only.
     """
     role = str(row.get("role") or "plane")
@@ -1262,6 +1280,8 @@ def require_role(engine: Engine, agent_id: str | None, *roles: str) -> str:
         row = engine.fetchone("SELECT role FROM agents WHERE agent_id = %s", (agent_id,))
         caller_role = row["role"] if row is not None else "plane"
     if caller_role not in roles:
+        if caller_role == "reviewer":
+            raise RoleError(REVIEWER_ROLE_REFUSAL)
         raise RoleError(
             f"role {caller_role!r} may not call this tool (requires one of {', '.join(roles)})"
         )
@@ -1291,7 +1311,7 @@ def caller_project_id(engine: Engine, agent_id: str | None) -> str | None:
 
 # Roles whose reads are task-scoped (own declared task + NULL-task
 # global rows only). Plane keeps project scope; helper is exempt.
-TASK_SCOPED_ROLES = ("worker", "reviewer")
+TASK_SCOPED_ROLES = ("worker",)
 
 
 def caller_scope(engine: Engine, agent_id: str | None) -> dict[str, Any]:
@@ -1299,7 +1319,7 @@ def caller_scope(engine: Engine, agent_id: str | None) -> dict[str, Any]:
 
     Unregistered / no agent_id counts as plane with no declared project
     (bootstrap, unchanged). Helper: role helper, project None (exempt —
-    reads are not narrowed). Worker/reviewer: task_id is the declared
+    reads are not narrowed). Worker: task_id is the declared
     task (None when undeclared — then only NULL-task global rows are
     visible to task-scoped reads, never another task's).
     """

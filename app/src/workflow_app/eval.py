@@ -299,7 +299,7 @@ def run_scenario(engine: Engine, scenario: dict[str, Any], plane_agent: str) -> 
             try:
                 result = transition(
                     engine, task_id, phase=target_phase, evidence=evidence,
-                    to_status=to_status, agent_id=plane_agent,
+                    to_status=to_status, agent_id=plane_agent, human_order=bool(move.get("human_order")),
                 )
             except ValueError as exc:
                 if expect == "refused":

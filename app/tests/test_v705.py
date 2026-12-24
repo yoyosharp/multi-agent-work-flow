@@ -71,14 +71,16 @@ def _agent(engine, role: str, pid: int, task_id: str) -> str:
 
 # --- version + form v1 ------------------------------------------------------
 
-def test_version_is_705():
-    assert __version__ == "7.0.5"
+def test_version_is_706():
+    assert __version__ == "7.0.6"
 
 
 @requires_db
-def test_form_v1_carries_slot_policy(engine):
+def test_latest_form_carries_slot_policy(engine):
     feature = get_form(engine, "feature")
-    assert feature["form_version"] == 1
+    assert feature["form_version"] == 2  # v2 carries the v1 slot policy on
+    v1 = get_form(engine, "feature", 1)
+    assert v1["slot_policy"] == feature["slot_policy"]
     policy = feature["slot_policy"]
     assert policy["Q"]["agent_resolvable_first"] is True
     assert policy["D"]["human_triggers"] == [
@@ -91,9 +93,9 @@ def test_form_v1_carries_slot_policy(engine):
 
 
 @requires_db
-def test_new_task_takes_form_v1(engine):
+def test_new_task_takes_latest_form_v2(engine):
     task = _task(engine, "test-v705-formv1")
-    assert task["form_version"] == 1
+    assert task["form_version"] == 2
 
 
 # --- decisiveness enforcement ------------------------------------------------

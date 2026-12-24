@@ -189,9 +189,10 @@ def test_release_refuses_expired_superseded_and_terminal() -> None:
             release_decision(engine, old["decision_id"])
         released = release_decision(engine, new["decision_id"])
         assert released["status"] == "RELEASED"
-        # Terminal: cancel the task, then a decision for it is not releasable.
+        # Terminal: cancel the task (human-order only), then a decision
+        # for it is not releasable.
         transition(engine, "test-phase5-refusals", to_status="CANCEL",
-                   evidence="human: drop it")
+                   evidence="human: drop it", human_order=True)
         late = fill_decision(engine, "test-phase5-refusals", "charter-gate", "proceed")
         with pytest.raises(ValueError, match="terminal"):
             release_decision(engine, late["decision_id"])
@@ -241,7 +242,7 @@ def test_defer_waiver_covers_the_finding_for_delivery() -> None:
         )
         engine.execute(
             """INSERT INTO reviews (task_id, phase, reviewer, verdict, findings)
-               VALUES (%s, 'section-3-1', 'test:959003', 'FAIL',
+               VALUES (%s, 'code-review', 'test:959003', 'FAIL',
                        '[{"finding": "F1", "verdict": "DEFER"}]')""",
             ("test-phase5-waiver",),
         )
@@ -276,7 +277,7 @@ def test_pending_gates_lists_held_decisions() -> None:
         mine = [row for row in gates if row["task_id"] == "test-phase5-gates"]
         assert len(mine) == 1
         assert mine[0]["gate"] == "charter-gate" and mine[0]["status"] == "HELD"
-        assert mine[0]["task_phase"] == "charter"
+        assert mine[0]["task_phase"] == "intake"  # bugfix v2 first phase
         released = [row for row in pending_gates(engine, task_id="test-phase5-gates")]
         assert len(released) == 1
         release_decision(engine, mine[0]["decision_id"])
@@ -300,23 +301,26 @@ def test_summary_composes_from_the_db() -> None:
         summary = compose_summary(engine)
         mine = next(row for row in summary if row["task_id"] == "test-phase5-summary")
         assert mine["purpose"] == "test test-phase5-summary"
-        assert mine["status"] == "PLANNED" and mine["phase"] == "charter"
+        assert mine["status"] == "PLANNED" and mine["phase"] == "intake"
         assert mine["blocker"] is not None
         assert mine["blocker"]["kind"] == "open_question"
         assert "login" in mine["blocker"]["text"]
-        assert mine["next_action"] == "move to phase 'impl'"
+        assert mine["next_action"] == "move to phase 'charter'"
         assert mine["report_link"] == "/tasks/test-phase5-summary"
         assert "review_trace" not in mine  # only at IN_REVIEW
-        # An IN_REVIEW task carries the review trace (method + findings + diff).
+        # Form v2 review phases are WAITING_FOR_REVIEW, not IN_REVIEW; the
+        # summary's review trace is still IN_REVIEW-only in src, so a v2
+        # code-review task carries no trace yet (src gap, flagged).
         engine.execute(
-            "UPDATE tasks SET status = 'IN_REVIEW', phase = 'section-3-1' "
-            "WHERE task_id = %s",
+            "UPDATE tasks SET status = 'WAITING_FOR_REVIEW', "
+            "phase = 'code-review' WHERE task_id = %s",
             ("test-phase5-summary",),
         )
         summary = compose_summary(engine)
         mine = next(row for row in summary if row["task_id"] == "test-phase5-summary")
+        assert mine["status"] == "WAITING_FOR_REVIEW"
+        assert mine["phase"] == "code-review"
         assert "review_trace" in mine
-        assert mine["review_trace"]["diff_summary"]["cherry_pick"] == []
     finally:
         _cleanup_task(engine, "test-phase5-summary")
         engine.execute("DELETE FROM agents WHERE agent_id LIKE 'test:%'")

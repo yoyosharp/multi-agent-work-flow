@@ -11,7 +11,7 @@ The manifest covers the standalone static files ``init`` installs into a
 project: the hook scripts, the static skill (the minimal boot
 instruction), Claude's declare-set commands (``.claude/commands/``), and
 Codex's declare-set skills (``.agents/skills/*/SKILL.md`` — control-plane,
-worker, reviewer, grill, helper, shutdown). The merged configs (the hook settings in
+worker, grill, helper, shutdown). The merged configs (the hook settings in
 ``.claude/settings.json`` / ``.codex/hooks.json``) are not standalone files
 — the merge functions in ``bootstrap.py`` handle them, and the drift check
 verifies them. The MCP registration is global, not a static file, so it is
@@ -65,13 +65,11 @@ STATIC_FILES: tuple[tuple[str, str, str], ...] = (
     ("boot-instruction.md", ".workflow/boot-instruction.md", "both"),
     ("commands/control-plane.md", ".claude/commands/control-plane.md", "claude"),
     ("commands/worker.md", ".claude/commands/worker.md", "claude"),
-    ("commands/reviewer.md", ".claude/commands/reviewer.md", "claude"),
     ("commands/grill.md", ".claude/commands/grill.md", "claude"),
     ("commands/helper.md", ".claude/commands/helper.md", "claude"),
     ("commands/shutdown.md", ".claude/commands/shutdown.md", "claude"),
     ("codex/skills/control-plane/SKILL.md", ".agents/skills/control-plane/SKILL.md", "codex"),
     ("codex/skills/worker/SKILL.md", ".agents/skills/worker/SKILL.md", "codex"),
-    ("codex/skills/reviewer/SKILL.md", ".agents/skills/reviewer/SKILL.md", "codex"),
     ("codex/skills/grill/SKILL.md", ".agents/skills/grill/SKILL.md", "codex"),
     ("codex/skills/helper/SKILL.md", ".agents/skills/helper/SKILL.md", "codex"),
     ("codex/skills/shutdown/SKILL.md", ".agents/skills/shutdown/SKILL.md", "codex"),

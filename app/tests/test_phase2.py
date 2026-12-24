@@ -205,16 +205,32 @@ def test_list_forms_and_get_form() -> None:
     try:
         forms = list_forms(engine)
         assert [(f["form_id"], f["form_version"]) for f in forms] == [
-            ("bugfix", 0), ("bugfix", 1),
-            ("feature", 0), ("feature", 1),
-            ("snippet-review", 0), ("snippet-review", 1),
+            ("bugfix", 0), ("bugfix", 1), ("bugfix", 2),
+            ("feature", 0), ("feature", 1), ("feature", 2),
+            ("snippet-review", 0), ("snippet-review", 1), ("snippet-review", 2),
         ]
         feature = get_form(engine, "feature")
         assert feature["form_id"] == "feature"
-        assert len(feature["phases"]) == 16
+        assert feature["form_version"] == 2  # latest feature form
+        assert len(feature["phases"]) == 17
+        phase_names = [p["phase"] for p in feature["phases"]]
+        assert "code-review" in phase_names and "section-3-1" not in phase_names
+        assert "smoke-test" in phase_names and "manual-test" not in phase_names
         assert "plan-approval" in [g["gate"] for g in feature["gates"]]
-        bugfix = get_form(engine, "bugfix", 0)
-        assert bugfix["form_id"] == "bugfix"
+        bugfix = get_form(engine, "bugfix")  # latest: v2
+        assert bugfix["form_id"] == "bugfix" and bugfix["form_version"] == 2
+        bugfix_phases = {p["phase"]: p["status"] for p in bugfix["phases"]}
+        assert bugfix["phases"][0]["phase"] == "intake"  # v2 first phase
+        assert bugfix_phases["code-review"] == "WAITING_FOR_REVIEW"
+        assert bugfix_phases["smoke-test"] == "IN_PROGRESS"
+        assert "section-3-1" not in bugfix_phases
+        assert "manual-test" not in bugfix_phases
+        snippet = get_form(engine, "snippet-review")  # latest: v2
+        assert snippet["form_version"] == 2
+        snippet_phases = {p["phase"]: p["status"] for p in snippet["phases"]}
+        assert snippet_phases["review-pass-1"] == "WAITING_FOR_REVIEW"
+        assert snippet_phases["adjudication"] == "IN_PROGRESS"
+        assert "delivery-approval" in snippet_phases
         with pytest.raises(ValueError):
             get_form(engine, "no-such-form")
     finally:
@@ -371,10 +387,12 @@ def test_mcp_server_in_process() -> None:
                 "log_work",
                 "metrics",
                 "node_pause",
+                "pending_area",
                 "prepare_delivery",
                 "ratify",
                 "record_review",
                 "register_agent",
+                "release_claim",
                 "release_decision",
                 "request_review",
                 "resolve_slot",
@@ -405,8 +423,8 @@ def test_mcp_server_in_process() -> None:
             assert tasks.structured_content == {"result": []}
             forms = await client.call_tool("list_forms", {})
             assert [f["form_id"] for f in forms.structured_content["result"]] == [
-                "bugfix", "bugfix", "feature", "feature",
-                "snippet-review", "snippet-review",
+                "bugfix", "bugfix", "bugfix", "feature", "feature", "feature",
+                "snippet-review", "snippet-review", "snippet-review",
             ]
             form = await client.call_tool("get_form", {"form_id": "bugfix"})
             assert form.structured_content["form_id"] == "bugfix"

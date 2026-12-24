@@ -491,10 +491,15 @@ def _park_resume_form(task: dict[str, Any]) -> str:
     if task["status"] == "ON_STALE":
         return (f"<form method=\"post\" action=\"/tasks/{task_id}/resume\">"
                 "<input type=\"submit\" value=\"Resume\"></form>")
+    cancel = ""
+    if task["status"] != "CANCEL":
+        cancel = (f"<form method=\"post\" action=\"/tasks/{task_id}/cancel\">"
+                  "<input name=\"evidence\" placeholder=\"human cancel order\" required>"
+                  "<input type=\"submit\" value=\"Cancel (human order)\"></form>")
     if task["status"] in ("PLANNED", "IN_PROGRESS", "IN_REVIEW", "DONE"):
         return (f"<form method=\"post\" action=\"/tasks/{task_id}/park\">"
-                "<input type=\"submit\" value=\"Park (ON_STALE)\"></form>")
-    return ""
+                "<input type=\"submit\" value=\"Park (ON_STALE)\"></form>") + cancel
+    return cancel
 
 
 def _task_list_html(engine: Engine, query: dict[str, list[str]]) -> str:
@@ -1629,6 +1634,55 @@ def _node_pause_html(engine: Engine, node_id: str | None) -> str:
             f"<th>Held at</th></tr>{rows}</table>")
 
 
+def _pending_inbox_html(engine: Engine) -> str:
+    """Pending inbox (migration 0039): pre-task items awaiting one
+    decision — promote (creates the intake task), hold, dismiss, or
+    duplicate of another item. Minimal: add form + one decide form
+    per open item; the decision logic is pending.decide_pending."""
+    from workflow_app.pending import list_pending
+
+    add_form = (
+        '<form method="post" action="/pending">'
+        '<label>New item <input type="text" name="body" size="60"></label> '
+        '<label>Project <input type="text" name="project_id" size="16"></label> '
+        '<input type="submit" value="Add to pending"></form>'
+    )
+    try:
+        items = list_pending(engine)
+    except Exception as exc:  # noqa: BLE001 — pre-0039 DB: no pending area yet
+        return add_form + f"<p>Pending inbox unavailable: {_escape(exc)}</p>"
+    if not items:
+        return add_form + "<p>No pending items.</p>"
+    parts = [add_form,
+             '<table class="grid"><tr><th>#</th><th>State</th><th>Source</th>'
+             "<th>Author</th><th>Project</th><th>Item</th><th>Added</th>"
+             "<th>Decide</th></tr>"]
+    for item in items:
+        pid = item["pending_id"]
+        parts.append(
+            f"<tr><td>#{pid}</td><td>{_escape(item['state'])}</td>"
+            f"<td>{_escape(item.get('source') or '')}</td>"
+            f"<td>{_escape(item.get('author') or '')}</td>"
+            f"<td>{_escape(item.get('project_id') or '')}</td>"
+            f"<td>{_trunc(item.get('body') or '')}</td>"
+            f"<td>{_escape(item.get('created_at') or '')}</td>"
+            f'<td><form method="post" action="/pending/{pid}/decide">'
+            '<select name="decision">'
+            '<option value="promote">promote</option>'
+            '<option value="hold">hold</option>'
+            '<option value="dismiss">dismiss</option>'
+            '<option value="duplicate">duplicate of</option></select> '
+            f'<input type="text" name="project_id" size="12" '
+            f'value="{_escape(item.get("project_id") or "")}" '
+            'title="project (promote)"> '
+            '<input type="text" name="duplicate_of" size="6" '
+            'title="duplicate of pending #"> '
+            '<input type="submit" value="Decide"></form></td></tr>'
+        )
+    parts.append("</table>")
+    return "\n".join(parts)
+
+
 def _dashboard_html(engine: Engine, query: dict[str, list[str]],
                     node_id: str | None = None) -> str:
     """The Dashboard: the old contents first, as-is, in one page —
@@ -1643,6 +1697,8 @@ def _dashboard_html(engine: Engine, query: dict[str, list[str]],
         _task_list_html(engine, query),
         '<h2 id="gates">Pending gates</h2>',
         _pending_gates_html(engine),
+        '<h2 id="pending">Pending inbox</h2>',
+        _pending_inbox_html(engine),
         '<div id="summary">',
         _summary_html(engine, query),
         "</div>",
@@ -2400,6 +2456,11 @@ class BoardHandler(BaseHTTPRequestHandler):
                 task_id = parsed.path.split("/")[2]
                 park_task(engine, task_id, actor="human")
                 self._redirect(f"/tasks/{task_id}")
+            elif parsed.path.startswith("/tasks/") and parsed.path.endswith("/cancel"):
+                from workflow_app.plane import transition as _transition
+                task_id = parsed.path.split("/")[2]
+                _transition(engine, task_id, to_status="CANCEL", evidence=form.get("evidence","human board cancel"), agent_id="human", human_order=True)
+                self._redirect(f"/tasks/{task_id}")
             elif parsed.path.startswith("/tasks/") and parsed.path.endswith("/resume"):
                 task_id = parsed.path.split("/")[2]
                 resume_task(engine, task_id, actor="human")
@@ -2412,12 +2473,34 @@ class BoardHandler(BaseHTTPRequestHandler):
                 task_id = parsed.path.split("/")[2]
                 phase = form.get("phase", "")
                 role = form.get("role", "worker")
-                if role not in ("worker", "reviewer"):
-                    raise ValueError(f"board spawn role must be worker or reviewer, got {role!r}")
+                if role not in ("worker",):
+                    raise ValueError(f"board spawn role must be worker (review = review-subagent), got {role!r}")
                 spawn_tool(engine, role, task_id, phase,
                            node_id=_this_node_id(self.config),
                            human_spawn=True)
                 self._redirect(f"/tasks/{task_id}")
+            elif parsed.path == "/pending":
+                # Pending inbox add (human action).
+                from workflow_app.pending import add_pending
+
+                add_pending(engine, form.get("body", ""), source="board",
+                            author="human",
+                            project_id=form.get("project_id") or None,
+                            actor="human")
+                self._redirect("/#pending")
+            elif parsed.path.startswith("/pending/") and parsed.path.endswith("/decide"):
+                # Pending inbox decide: promote / hold / dismiss /
+                # duplicate (human action; promote creates the task).
+                from workflow_app.pending import decide_pending
+
+                pending_id = int(parsed.path.split("/")[2])
+                duplicate_of = form.get("duplicate_of") or None
+                decide_pending(
+                    engine, pending_id, form.get("decision", ""),
+                    actor="human",
+                    duplicate_of=int(duplicate_of) if duplicate_of else None,
+                    project_id=form.get("project_id") or None)
+                self._redirect("/#pending")
             elif parsed.path in ("/node/pause", "/node/resume"):
                 # Node pause (human action): wind this node down cleanly
                 # or release it. Human board actions are never refused

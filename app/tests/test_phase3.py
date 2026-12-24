@@ -66,7 +66,7 @@ def _insert_task(engine, task_id: str, form_id: str = "bugfix", status: str = "P
     _ensure_project(engine)
     engine.execute(
         """INSERT INTO tasks (task_id, project_id, form_id, form_version, status, phase, goal)
-           VALUES (%s, %s, %s, 0, %s, %s, %s)""",
+           VALUES (%s, %s, %s, 2, %s, %s, %s)""",
         (task_id, PROJECT, form_id, status, phase, goal),
     )
 
@@ -101,7 +101,8 @@ def test_create_task_creates_planned_at_first_phase():
         task = create_task(engine, "bugfix", "the login returns 500 on an expired token",
                            PROJECT)
         assert task["status"] == "PLANNED"
-        assert task["phase"] == "charter"  # bugfix's first phase
+        assert task["phase"] == "intake"  # bugfix v2 first phase
+        assert task["form_version"] == 2
         assert task["form_id"] == "bugfix"
         assert task["task_id"].startswith("20") and "login-returns-500" in task["task_id"]
     finally:
@@ -292,11 +293,11 @@ def test_ratify_grants_first_phase_and_reverifies_previous_close_evidence():
         result2 = ratify(engine, claim2)
         assert result2["ratified"] is False
         assert "brief-impl.md" in result2["checks"]["artifacts_exist"]["missing"]
-        # Previous phase impl closes on a plane-check gate (section-3-1):
+        # Previous phase impl closes on a plane-check gate (code-review):
         # no gate-command close evidence exists for it, and ratify must
         # not demand any (2026-12-23 deadlock fix).
-        _insert_task(engine, "test-phase3-ratify3", status="IN_REVIEW",
-                     phase="section-3-1")
+        _insert_task(engine, "test-phase3-ratify3",
+                     status="WAITING_FOR_REVIEW", phase="code-review")
         for name, phase in (("brief-impl.md", "charter"), ("impl-commits", "impl")):
             engine.execute(
                 """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref)
@@ -304,7 +305,7 @@ def test_ratify_grants_first_phase_and_reverifies_previous_close_evidence():
                 ("test-phase3-ratify3", name, phase))
         _insert_claim(engine, "test-phase3-ratify3", "impl", "test:99996",
                       status="RELEASED", tokens=["impl"])
-        claim3 = _insert_claim(engine, "test-phase3-ratify3", "section-3-1",
+        claim3 = _insert_claim(engine, "test-phase3-ratify3", "code-review",
                                "test:99996")
         result3 = ratify(engine, claim3)
         assert result3["ratified"] is True
@@ -323,7 +324,7 @@ def test_ratify_grants_first_phase_and_reverifies_previous_close_evidence():
             """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref)
                VALUES (%s, 'close-evidence', 'impl', 'document', false, %s)""",
             ("test-phase3-ratify3", json.dumps(evidence_impl)))
-        claim4 = _insert_claim(engine, "test-phase3-ratify3", "section-3-1",
+        claim4 = _insert_claim(engine, "test-phase3-ratify3", "code-review",
                                "test:99996")
         result4 = ratify(engine, claim4)
         assert result4["ratified"] is True
@@ -426,11 +427,19 @@ def test_transition_moves_phase_and_derives_status():
             transition(engine, "test-phase3-trans", "impl")
         with pytest.raises(ValueError, match="not in form"):
             transition(engine, "test-phase3-trans", "nope-phase")
-        # Cancel is a status-only move; it needs evidence and is terminal.
-        with pytest.raises(ValueError, match="cancelling a task needs evidence"):
+        # Cancel is human-order only: an agent cancel is refused with or
+        # without evidence; the human order needs verbatim evidence.
+        with pytest.raises(ValueError, match="human-order only"):
             transition(engine, "test-phase3-trans", to_status="CANCEL")
+        with pytest.raises(ValueError, match="human-order only"):
+            transition(engine, "test-phase3-trans", to_status="CANCEL",
+                       evidence="agent: drop it")
+        with pytest.raises(ValueError, match="cancelling needs evidence"):
+            transition(engine, "test-phase3-trans", to_status="CANCEL",
+                       human_order=True)
         cancelled = transition(engine, "test-phase3-trans",
-                               to_status="CANCEL", evidence="human: drop it")
+                               to_status="CANCEL", evidence="human: drop it",
+                               human_order=True)
         assert cancelled["status"] == "CANCEL" and cancelled["phase"] == "impl"
         with pytest.raises(ValueError, match="terminal"):
             transition(engine, "test-phase3-trans", "fix")
@@ -493,34 +502,19 @@ def test_transition_refuses_when_task_moved_since_read():
             ("test-phase3-lost-update",))
         assert task["phase"] == "charter" and task["status"] == "PLANNED"
 
-        # --- CANCEL lost update -----------------------------------------
+        # --- CANCEL: human-order only, unconditional override -----------
+        # The human-order cancel path has no guarded UPDATE (it overrides
+        # gates/claims/pause/park), so there is no lost-update race to
+        # exercise; an agent cancel is refused, the human order lands.
         _insert_task(engine, "test-phase3-lost-update-cancel")
-        original_execute = engine.execute
-        raced = {"done": False}
-
-        def _racing_execute_cancel(query, params=None):
-            if (not raced["done"] and "UPDATE tasks SET status = 'CANCEL'" in query
-                    and "IS NOT DISTINCT FROM" in query):
-                raced["done"] = True
-                original_execute(
-                    "UPDATE tasks SET status = 'IN_PROGRESS', updated_at = %s "
-                    "WHERE task_id = %s",
-                    (now_epoch(), "test-phase3-lost-update-cancel"),
-                )
-            return original_execute(query, params)
-
-        engine.execute = _racing_execute_cancel
-        try:
-            with pytest.raises(ValueError, match="moved since this call read it"):
-                transition(engine, "test-phase3-lost-update-cancel",
-                           to_status="CANCEL", evidence="human: drop it")
-        finally:
-            engine.execute = original_execute
-        assert raced["done"], "the race did not trigger — the guard was not exercised"
-        task = engine.fetchone(
-            "SELECT phase, status FROM tasks WHERE task_id = %s",
-            ("test-phase3-lost-update-cancel",))
-        assert task["phase"] == "charter" and task["status"] == "PLANNED"
+        with pytest.raises(ValueError, match="human-order only"):
+            transition(engine, "test-phase3-lost-update-cancel",
+                       to_status="CANCEL", evidence="agent: drop it")
+        cancelled = transition(engine, "test-phase3-lost-update-cancel",
+                               to_status="CANCEL", evidence="human: drop it",
+                               human_order=True)
+        assert cancelled["status"] == "CANCEL"
+        assert cancelled["phase"] == "charter"
     finally:
         _cleanup_task(engine, "test-phase3-lost-update")
         _cleanup_task(engine, "test-phase3-lost-update-cancel")
@@ -566,12 +560,25 @@ def test_migration_0003_phase_statuses_and_renamed_gates():
         for row in forms:
             for entry in json.loads(row["phases"]):
                 assert entry.get("status") in (
-                    "PLANNED", "IN_PROGRESS", "IN_REVIEW", "DONE", "DELIVERED"), (
+                    "PLANNED", "IN_PROGRESS", "IN_REVIEW", "WAITING_FOR_REVIEW",
+                    "DONE", "DELIVERED"), (
                     f"{row['form_id']}/{entry.get('phase')} has no declared status")
         gates = {row["gate"] for row in engine.fetchall(
             "SELECT DISTINCT gate FROM transitions")}
         assert "charter-gate" in gates and "section-3-1" in gates
         assert "charter" not in gates and "impl-close" not in gates
+        # Form v2 (feature): review phases wait WAITING_FOR_REVIEW, and
+        # the transition table carries those moves.
+        waiting = {(row["from_status"], row["to_status"]) for row in engine.fetchall(
+            "SELECT from_status, to_status FROM transitions "
+            "WHERE to_status = 'WAITING_FOR_REVIEW'")}
+        assert ("IN_PROGRESS", "WAITING_FOR_REVIEW") in waiting
+        v2 = next(row for row in forms
+                  if row["form_id"] == "feature"
+                  and any(e.get("phase") == "code-review"
+                          for e in json.loads(row["phases"])))
+        assert {e["phase"]: e["status"] for e in json.loads(v2["phases"])}[
+            "code-review"] == "WAITING_FOR_REVIEW"
     finally:
         engine.close()
 
@@ -581,21 +588,32 @@ def test_request_review_reserves_slot_and_notifies():
     engine = connect(load_config().db_dsn)
     try:
         _insert_task(engine, "test-phase3-review", phase="impl")
-        slot = request_review(engine, "test-phase3-review", "section-3-1",
-                              reviewer="test:99996")
+        slot = request_review(engine, "test-phase3-review", "code-review",
+                              base_commit="aaa111", head_commit="bbb222",
+                              step_id="bugfix-v2-04-code-review")
         assert slot["review_id"] is not None and slot["verdict"] is None
+        # No reviewer seat: the slot is a review-subagent assignment.
+        assert slot["actor"] == "review-subagent"
+        assert slot["base_commit"] == "aaa111" and slot["head_commit"] == "bbb222"
         row = engine.fetchone(
             "SELECT * FROM reviews WHERE review_id = %s", (slot["review_id"],))
-        assert row["phase"] == "section-3-1" and row["verdict"] is None
+        assert row["phase"] == "code-review" and row["verdict"] is None
+        assert row["base_commit"] == "aaa111" and row["head_commit"] == "bbb222"
+        assert row["step_id"] == "bugfix-v2-04-code-review"
         notice = engine.fetchone(
-            "SELECT * FROM notices WHERE task_id = %s AND notice_type = 'review_requested'",
+            "SELECT * FROM notices WHERE task_id = %s "
+            "AND notice_type = 'review_subagent_assignment'",
             ("test-phase3-review",))
-        assert notice is not None and json.loads(notice["body"])["review_id"] == slot["review_id"]
+        assert notice is not None and notice["recipient_role"] == "plane"
+        body = json.loads(notice["body"])
+        assert body["review_id"] == slot["review_id"]
+        assert body["actor"] == "review-subagent"
+        assert body["base_commit"] == "aaa111" and body["head_commit"] == "bbb222"
         with pytest.raises(ValueError, match="not in form"):
             request_review(engine, "test-phase3-review", "nope-phase")
         worker = _worker_agent_id(engine, pid=99997)
         with pytest.raises(RoleError):
-            request_review(engine, "test-phase3-review", "section-3-1",
+            request_review(engine, "test-phase3-review", "code-review",
                            agent_id=worker)
     finally:
         _cleanup_task(engine, "test-phase3-review")
@@ -607,7 +625,8 @@ def test_request_review_reserves_slot_and_notifies():
 def test_prepare_delivery_preflight_and_cherry_pick_list():
     engine = connect(load_config().db_dsn)
     try:
-        _insert_task(engine, "test-phase3-deliver", status="IN_REVIEW", phase="final-review")
+        _insert_task(engine, "test-phase3-deliver",
+                     status="WAITING_FOR_REVIEW", phase="final-review")
         with pytest.raises(ValueError, match="not DONE"):
             prepare_delivery(engine, "test-phase3-deliver")
         engine.execute(
@@ -637,7 +656,7 @@ def test_prepare_delivery_preflight_and_cherry_pick_list():
         # A DEFER finding fails the pre-flight until it is waived/covered.
         engine.execute(
             """INSERT INTO reviews (task_id, phase, reviewer, verdict, findings)
-               VALUES (%s, 'section-3-1', 'test:99998', 'FAIL',
+               VALUES (%s, 'code-review', 'test:99998', 'FAIL',
                        '[{"finding": "F1", "verdict": "DEFER"}]')""",
             ("test-phase3-deliver",))
         with pytest.raises(ValueError, match="deferred item"):
