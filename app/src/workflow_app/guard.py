@@ -517,9 +517,17 @@ def _bash_write_targets(command: str) -> list[str]:
     targets: list[str] = []
     for line in _bash_command_lines(command):
         try:
-            lexer = shlex.shlex(line, posix=True, punctuation_chars=True)
+            posix = os.name != "nt"
+            lexer = shlex.shlex(line, posix=posix, punctuation_chars=True)
             lexer.whitespace_split = True
             tokens = list(lexer)
+            if not posix:
+                tokens = [
+                    token[1:-1]
+                    if len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"')
+                    else token
+                    for token in tokens
+                ]
         except ValueError:
             tokens = _command_words(line)
         # Normalise attached redirects shlex may keep glued (2>file).

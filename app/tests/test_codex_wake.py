@@ -64,10 +64,11 @@ class FakeRunner:
         return subprocess.CompletedProcess(argv, self.returncode, "", "boom")
 
 
-def _declare(engine, pid=990001, harness="codex", session_id="sess-1"):
+def _declare(engine, pid=990001, harness="codex", session_id="sess-1",
+             task_id=None):
     return declare_role(engine, "worker", pid=pid, harness=harness,
                         node_id=NODE, project_id=PROJECT,
-                        session_id=session_id)
+                        session_id=session_id, task_id=task_id)
 
 
 def _notice(engine, notice_type="review_requested"):
@@ -76,6 +77,30 @@ def _notice(engine, notice_type="review_requested"):
         "is_pending, created_at) VALUES (NULL, 'worker', %s, "
         "'{\"mark\": \"codex-wake-test\"}'::jsonb, true, %s)",
         (notice_type, now_epoch()))
+
+
+def _task(engine, suffix):
+    task_id = f"test-codex-wake-task-{suffix}"
+    engine.execute(
+        """INSERT INTO tasks (task_id, project_id, form_id, form_version,
+                              status, phase, goal)
+           SELECT %s, %s, form_id, form_version, 'IN_PROGRESS', 'impl',
+                  'codex-wake-test'
+           FROM forms ORDER BY form_version DESC, form_id LIMIT 1
+           ON CONFLICT (task_id) DO NOTHING""",
+        (task_id, PROJECT),
+    )
+    return task_id
+
+
+def _claim(engine, task_id, worker_id):
+    engine.execute(
+        """INSERT INTO claims (task_id, worker_id, phase, resource_tokens,
+                               status, reason)
+           VALUES (%s, %s, 'impl', '[]'::jsonb, 'EXECUTING',
+                   'codex-wake-test')""",
+        (task_id, worker_id),
+    )
 
 
 @requires_db
@@ -98,21 +123,22 @@ def test_queue_once_per_signature_no_time_requeue(engine):
     assert queue_codex_wakes(engine, NODE, runner=runner,
                              now=now + 86400) == []
     assert len(runner.calls) == 1
-    # Ack one notice: signature change queues exactly once more.
+    # Acking pending work is consumption, not new work: no requeue.
     engine.execute(
         "UPDATE notices SET is_pending = false WHERE notice_id = "
         "(SELECT MAX(notice_id) FROM notices "
         " WHERE body::text LIKE '%codex-wake-test%')")
-    results = queue_codex_wakes(engine, NODE, runner=runner, now=now + 86401)
-    assert [r["queued"] for r in results] == [True]
     assert queue_codex_wakes(engine, NODE, runner=runner,
-                             now=now + 90000) == []
-    assert len(runner.calls) == 2
-    # New pending row: signature change queues again.
+                             now=now + 86401) == []
+    engine.execute("UPDATE notices SET is_pending = false "
+                   "WHERE body::text LIKE '%codex-wake-test%'")
+    assert queue_codex_wakes(engine, NODE, runner=runner,
+                             now=now + 86402) == []
+    # New pending row: high-water mark changes and queues again.
     _notice(engine)
     results = queue_codex_wakes(engine, NODE, runner=runner, now=now + 90001)
     assert [r["queued"] for r in results] == [True]
-    assert len(runner.calls) == 3
+    assert len(runner.calls) == 2
 
 
 @requires_db
@@ -127,6 +153,30 @@ def test_no_queue_cases(engine):
     _declare(engine, pid=990003, session_id=None)
     assert queue_codex_wakes(engine, NODE, runner=runner, now=now) == []
     assert runner.calls == []
+
+
+@requires_db
+def test_executing_claim_wake_is_scoped_to_the_worker(engine):
+    task_id = _task(engine, "claim-scope")
+    try:
+        row = _declare(engine, pid=990008, session_id="sess-scope",
+                       task_id=task_id)
+        runner = FakeRunner()
+        now = now_epoch()
+        # Another worker's EXECUTING claim on the same task is not this
+        # worker's wake signal.
+        _claim(engine, task_id, "codex:other-worker")
+        assert queue_codex_wakes(engine, NODE, runner=runner, now=now) == []
+        # This worker's own EXECUTING claim wakes it once.
+        _claim(engine, task_id, row["agent_id"])
+        results = queue_codex_wakes(engine, NODE, runner=runner, now=now + 1)
+        assert [r["queued"] for r in results] == [True]
+        assert queue_codex_wakes(engine, NODE, runner=runner,
+                                 now=now + 2) == []
+    finally:
+        engine.execute("DELETE FROM claims WHERE task_id = %s", (task_id,))
+        engine.execute("DELETE FROM agents WHERE task_id = %s", (task_id,))
+        engine.execute("DELETE FROM tasks WHERE task_id = %s", (task_id,))
 
 
 @requires_db

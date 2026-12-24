@@ -306,7 +306,9 @@ _LEGAL_ROUTES = (
      "evidence=<CR>; delegation fix-handling->adjudication "
      "evidence=<delegation order>"),
     ("no-fix-worker", "route fix to the live worker via fill_decision "
-     "gate='fix-routing' routed_to=<worker>, or spawn reviewer seat"),
+     "gate='fix-routing' routed_to=<worker>; for review use "
+     "request_review(...), dispatch your harness-native review-subagent, "
+     "then record_review(..., run_id=..., agent_id=...)"),
     ("no holding claim", "claim the task's current phase first "
      "(plane transitions the phase pointer first)"),
     ("inline only", "submit full document text inline as content_ref"),
@@ -582,7 +584,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Live counts: tasks by status, agents by role, pending notices,
-        HELD decisions, HELD inbox entries. Plane: scoped to your declared project. Worker/reviewer: your own declared task plus global (task-less) rows only. Helper: exempt."""
+        HELD decisions, HELD inbox entries. Plane: scoped to your declared project. Worker: your own declared task plus global (task-less) rows only. Helper: exempt."""
         with _engine(cfg) as engine:
             return _status(engine, agent_id)
 
@@ -610,7 +612,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         notice_id: int | None = None,
         agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Pending-only notices, cursor-paginated. Reading does not consume them — ack what you acted on with ack_notice so it leaves the pending set (pending notices pass the wake-gate). List bodies are previews (body_preview/body_truncated/body_bytes); pass notice_id for one row's full body. Pass your agent_id: plane reads are scoped to the declared project; worker/reviewer reads to your own declared task plus global (task-less) rows; helper is exempt."""
+        """Pending-only notices, cursor-paginated. Reading does not consume them — ack what you acted on with ack_notice so it leaves the pending set (pending notices pass the wake-gate). List bodies are previews (body_preview/body_truncated/body_bytes); pass notice_id for one row's full body. Pass your agent_id: plane reads are scoped to the declared project; worker reads to your own declared task plus global (task-less) rows; helper is exempt."""
         with _engine(cfg) as engine:
             return _get_notices(engine, recipient_role, after_id, since, limit, notice_id, agent_id)
 
@@ -624,7 +626,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         inbox_id: int | None = None,
         agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Inbox rows, cursor-paginated, PENDING by default (HELD + RELEASED, not yet acked). CONSUMED history is opt-in: status="CONSUMED" or status="ALL" — never walk it on catch-up; scope catch-up with since=<boot time> and recipient_role=<your role>. List bodies are previews (body_preview/body_truncated/body_bytes); pass inbox_id for one row's full body. Ack what you acted on with ack_decision so it leaves the pending set. Pass your agent_id: plane reads are scoped to the declared project; worker/reviewer reads to your own declared task plus global (task-less) rows; helper is exempt."""
+        """Inbox rows, cursor-paginated, PENDING by default (HELD + RELEASED, not yet acked). CONSUMED history is opt-in: status="CONSUMED" or status="ALL" — never walk it on catch-up; scope catch-up with since=<boot time> and recipient_role=<your role>. List bodies are previews (body_preview/body_truncated/body_bytes); pass inbox_id for one row's full body. Ack what you acted on with ack_decision so it leaves the pending set. Pass your agent_id: plane reads are scoped to the declared project; worker reads to your own declared task plus global (task-less) rows; helper is exempt."""
         with _engine(cfg) as engine:
             return _get_inbox(engine, recipient_role, after_id, since, limit, status, inbox_id, agent_id)
 
@@ -737,7 +739,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         review_id: int | None = None,
         worker_id: str | None = None,
     ) -> dict[str, Any]:
-        """Spawn an agent for a task phase (plane-only). Worker spawn keeps no-fix-worker. Reviewer spawn is slot-bound (no claim): it skips no-fix-worker/holding checks, binds the pending review slot from request_review (or review_id), and the duplicate check is keyed by review_id. worker_id names the intended worker: a dead/unknown named worker returns a warning (spawn is the remedy)."""
+        """Spawn a WORKER for a task phase (plane-only; keeps no-fix-worker). There is no reviewer role: role='reviewer' is refused — use request_review, dispatch your harness-native review-subagent, then call record_review. worker_id names the intended worker: a dead/unknown named worker returns a warning (spawn is the remedy)."""
         with _engine(cfg) as engine:
             return _spawn(engine, role, task_id, phase, agent_id,
                           review_id=review_id, worker_id=worker_id)
@@ -798,7 +800,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         step_id: str | None = None,
         previous_review_id: int | None = None,
     ) -> dict[str, Any]:
-        """Reserve review-subagent assignment (plane-only, diff anchor base/head required form v2). Plane spawns review-subagent; record_review plane-called."""
+        """Reserve review-subagent assignment (plane-only, diff anchor base/head required form v2). Then dispatch your harness-native review-subagent and record_review its verdict (plane-called)."""
         with _engine(cfg) as engine:
             return _request_review(engine, task_id, phase, _text(reviewer), agent_id, base_commit, head_commit, step_id, previous_review_id)
 
