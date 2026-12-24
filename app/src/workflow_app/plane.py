@@ -509,7 +509,8 @@ def spawn(
             "then record_review(..., run_id=..., agent_id=...)"
         )
     form = _recorded_form(engine, task)
-    if _phase_entry(form, phase) is None:
+    entry = _phase_entry(form, phase)
+    if entry is None:
         raise ValueError(
             f"phase {phase!r} is not in form {task['form_id']!r}'s phases"
         )
@@ -1541,6 +1542,7 @@ def request_review(
     head_commit: str | None = None,
     step_id: str | None = None,
     previous_review_id: int | None = None,
+    human_order: bool = False,
 ) -> dict[str, Any]:
     """Reserve a review-subagent assignment (plane-only).
 
@@ -1557,10 +1559,21 @@ def request_review(
     _check_plane_scope(engine, agent_id, task)
     require_not_parked(task)
     form = _recorded_form(engine, task)
-    if _phase_entry(form, phase) is None:
+    entry = _phase_entry(form, phase)
+    if entry is None:
         raise ValueError(
             f"phase {phase!r} is not in form {task['form_id']!r}'s phases"
         )
+    actor = entry.get("actor") or ("review-subagent" if phase in {
+        "plan-review","section-3-1","code-review","test-result-review",
+        "final-review","review-pass-1"} else None)
+    if actor != "review-subagent" and not human_order:
+        raise ValueError(
+            f"phase {phase!r} actor is {actor!r}, not 'review-subagent'; "
+            "request_review on a non-review phase is refused — legal routes: "
+            "request review at a review-subagent phase, or human-ordered "
+            "mid-run review request_review(..., human_order=True) on the "
+            "human's explicit order (audited)")
     if task.get("form_version",0) >= 2 and not (base_commit and head_commit):
         raise ValueError("review-subagent assignment needs diff anchor base_commit and head_commit — example: request_review(task_id='<task>', phase='code-review', base_commit='<last reviewed/base sha>', head_commit='<head sha>')")
     with engine.transaction():
@@ -1582,7 +1595,7 @@ def request_review(
                                   "step_id":step_id}), now_epoch()),
         )
         touch_task(engine, task_id, agent_id or "plane")
-        record_audit(engine, "task", task_id, f"request_review:{phase}",
+        record_audit(engine, "task", task_id, f"request_review:{phase}" + (":human_order" if human_order else ""),
                      agent_id or "plane")
     return {"review_id": slot["review_id"], "task_id": task_id, "phase": phase,
             "reviewer": reviewer, "actor":"review-subagent", "verdict": None,

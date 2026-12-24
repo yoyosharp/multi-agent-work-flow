@@ -37,3 +37,4 @@ Sequence:
    step (`workflow-app shutdown`) once the node is clean, and
    resuming is theirs too (board Resume, `workflow-app pause
    --resume`, or `node_pause` with `paused=false`).
+Slotted instruction: precedence human order > gate decision > form phase/actor > role template > skill pointer. Load pointer only on trigger; missing/conflicting slot => surface exact text, never guess/work around.

@@ -472,7 +472,10 @@ def _artifact_slot_html(task_id: str, index: int, current: int, phase: str,
         note = " — not yet owed" if index > current else " — missing"
         return state, (f'<li>{chip} {_escape(name)}{phase_text}'
                        f'<span class="art-age">{note}</span></li>')
-    extra = ""
+    size = row.get("size_chars")
+    size_chip = (f' <span class="art-size{" art-over" if size and size>8000 else ""}">'
+                 f'{size:,}/8,000 chars</span>') if size is not None else ""
+    extra = size_chip
     if state == ART_FRESH:
         extra = f' <span class="art-age">{_age_text(row.get("updated_at") or row.get("created_at"))}</span>'
     elif state == ART_FILLED and row.get("phase") != phase:
@@ -720,7 +723,8 @@ def _phase_cards(engine: Engine, task: dict[str, Any]) -> str:
     task_id = task["task_id"]
 
     artifacts = engine.fetchall(
-        """SELECT artifact_id, name, phase, kind, created_at, updated_at
+        """SELECT artifact_id, name, phase, kind, created_at, updated_at,
+                  length(COALESCE(content_ref,'')) AS size_chars
            FROM artifacts WHERE task_id = %s ORDER BY artifact_id""",
         (task_id,),
     )
@@ -2479,6 +2483,10 @@ class BoardHandler(BaseHTTPRequestHandler):
                            node_id=_this_node_id(self.config),
                            human_spawn=True)
                 self._redirect(f"/tasks/{task_id}")
+            elif parsed.path.startswith("/agents/") and parsed.path.endswith("/deregister"):
+                from workflow_app.roles import force_deregister
+                force_deregister(engine, parsed.path.split("/")[2], actor="human")
+                self._redirect("/")
             elif parsed.path == "/pending":
                 # Pending inbox add (human action).
                 from workflow_app.pending import add_pending

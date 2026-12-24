@@ -1340,3 +1340,18 @@ def caller_scope(engine: Engine, agent_id: str | None) -> dict[str, Any]:
             else (str(row["project_id"]) if row.get("project_id") else None)
         ),
     }
+
+
+def force_deregister(engine, agent_id, actor="human"):
+    """Human force-remove dead agent (e.g. plane blocking successor 30m).
+    Audited; holding claims released to RELEASED; registry row deleted."""
+    if actor != "human":
+        raise RoleError("force deregister is human-only (CLI/board)")
+    row = engine.fetchone("SELECT agent_id, role FROM agents WHERE agent_id=%s",(agent_id,))
+    if row is None: raise ValueError(f"no such agent: {agent_id!r}")
+    with engine.transaction():
+        engine.execute("UPDATE claims SET status='RELEASED' WHERE worker_id=%s AND status IN ('DECLARED','EXECUTING')",(agent_id,))
+        engine.execute("DELETE FROM agents WHERE agent_id=%s",(agent_id,))
+        from workflow_app.audit import record_audit
+        record_audit(engine,"agent",agent_id,"force_deregister","human")
+    return {"agent_id":agent_id,"role":row["role"],"deregistered":True}

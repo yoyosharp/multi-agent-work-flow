@@ -95,12 +95,20 @@ SCRATCH_DB = "workflow_selftest"
 # so growth is visible in the selftest summary before it is paid on
 # every boot + compaction reload.
 TEMPLATE_BUDGET_CHARS = {
-    "plane": 11500,
-    "worker": 8500,
+    "plane": 11900,
+    "worker": 8800,
         "helper": 1700,
     "scoper": 2100,
 }
 
+
+STATIC_BUDGET_CHARS = 5000
+def static_budget_report(app_dir=None):
+    app_dir = app_dir or Path(__file__).resolve().parent.parent.parent
+    files={}
+    for p in sorted(list((app_dir/"bootstrap/commands").glob("*.md"))+list((app_dir/"bootstrap/codex/skills").glob("*/SKILL.md"))):
+        chars=len(p.read_text(encoding="utf-8")); files[str(p.relative_to(app_dir))]={"chars":chars,"budget":STATIC_BUDGET_CHARS,"over":chars>STATIC_BUDGET_CHARS}
+    return {"files":files,"warnings":[f"static {k} {v['chars']} over {STATIC_BUDGET_CHARS} (warn only)" for k,v in files.items() if v["over"]]}
 
 def template_budget_report(app_dir: Path | None = None) -> dict[str, Any]:
     """Per-role template chars vs budget, with warnings for overruns."""
@@ -342,7 +350,7 @@ async def _mcp_contract_async(config: Config) -> dict[str, Any]:
             engine.close()
     return {
         "tools": len(names),
-        "resources_checked": 9,
+        "resources_checked": 10,
         "failures": failures,
     }
 

@@ -267,6 +267,8 @@ def test_migrations_roll_forward_and_back() -> None:
         assert "0042_agent_role_templates_v706" in applied_migrations(engine)
         assert "0043_feature_v3_plan_review_gate" in applied_migrations(engine)
         assert "0044_async_review_dispatch_template" in applied_migrations(engine)
+        assert "0045_v706_fix1_templates" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0045_v706_fix1_templates")
         rollback_migration(engine, MIGRATIONS_DIR,
                            "0044_async_review_dispatch_template")
         rollback_migration(engine, MIGRATIONS_DIR, "0043_feature_v3_plan_review_gate")
@@ -336,6 +338,7 @@ def test_migrations_roll_forward_and_back() -> None:
             "0042_agent_role_templates_v706",
             "0043_feature_v3_plan_review_gate",
             "0044_async_review_dispatch_template",
+            "0045_v706_fix1_templates",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)

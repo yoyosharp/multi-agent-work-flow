@@ -150,7 +150,7 @@ def test_mcp_contract_check() -> None:
     assert "pending_area" in EXPECTED_TOOLS
     result = _mcp_contract(Config(db_dsn=load_config().db_dsn))
     assert result["tools"] == 36, result
-    assert result["resources_checked"] == 9, result
+    assert result["resources_checked"] == 10, result
     assert result["failures"] == [], result
 
 

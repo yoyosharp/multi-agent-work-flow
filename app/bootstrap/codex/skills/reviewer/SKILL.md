@@ -56,3 +56,4 @@ You are a reviewer on task `$ARGUMENTS`. Boot sequence:
    paused, finish the current step, write handoff state, report held
    with `heartbeat(held=true)`, and drop to IDLE every 30 minutes
    (NOT hourly). On resume, re-read the task state first.
+Slotted instruction: precedence human order > gate decision > form phase/actor > role template > skill pointer. Load pointer only on trigger; missing/conflicting slot => surface exact text, never guess/work around.

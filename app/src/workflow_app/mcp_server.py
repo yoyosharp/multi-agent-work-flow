@@ -552,9 +552,15 @@ def build_server(config: Config | None = None) -> MCPServer:
 
     @resource("workflow://assembled/{role}/{task_id}")
     def assembled_for_task(role: str, task_id: str) -> str:
-        """The assembled instruction for a role on a task."""
+        """The assembled instruction for a role on a task (undeclared caller unscoped)."""
         with _engine(cfg) as engine:
             return compose_assembled_instruction(engine, role, task_id)
+
+    @resource("workflow://assembled/{role}/{task_id}/{agent_id}")
+    def assembled_for_task_scoped(role: str, task_id: str, agent_id: str) -> str:
+        """Assembled instruction, project-scoped to caller's declared project (helper exempt)."""
+        with _engine(cfg) as engine:
+            return compose_assembled_instruction(engine, role, task_id, agent_id)
 
     # -- Read tools ---------------------------------------------------------
     @tool()
@@ -799,10 +805,11 @@ def build_server(config: Config | None = None) -> MCPServer:
         head_commit: str | None = None,
         step_id: str | None = None,
         previous_review_id: int | None = None,
+        human_order: bool = False,
     ) -> dict[str, Any]:
-        """Reserve review-subagent assignment (plane-only, diff anchor base/head required form v2). Then dispatch your harness-native review-subagent and record_review its verdict (plane-called)."""
+        """Reserve review-subagent assignment (plane-only, review-subagent actor phases; human_order=True only on human's explicit mid-run review order, audited). Diff anchor base/head required form v2."""
         with _engine(cfg) as engine:
-            return _request_review(engine, task_id, phase, _text(reviewer), agent_id, base_commit, head_commit, step_id, previous_review_id)
+            return _request_review(engine, task_id, phase, _text(reviewer), agent_id, base_commit, head_commit, step_id, previous_review_id, human_order)
 
     @tool()
     def prepare_delivery(

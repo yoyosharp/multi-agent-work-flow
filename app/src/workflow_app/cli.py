@@ -1069,6 +1069,15 @@ def cmd_unbind_helper(args: argparse.Namespace) -> int:
         engine.close()
 
 
+def cmd_deregister_agent(args):
+    from workflow_app.roles import force_deregister
+    config=load_config(); engine=connect(config.db_dsn)
+    try:
+        print(json.dumps(force_deregister(engine,args.agent_id,actor="human"),indent=2)); return 0
+    except Exception as exc:
+        print(f"deregister-agent: {exc}",file=sys.stderr); return 1
+    finally: engine.close()
+
 def cmd_collect_tokens(args: argparse.Namespace) -> int:
     """Collect token usage from harness transcripts into token_usage
     (manual/backfill form of the daemon heartbeat job). Claude
@@ -1187,6 +1196,9 @@ def build_parser() -> argparse.ArgumentParser:
     bh_p.add_argument("--harness", required=True, choices=["claude", "codex"],
                       help="which harness the session runs")
     bh_p.add_argument("--project-id", required=True, help="project the helper works on")
+    dg_p = sub.add_parser("deregister-agent", help="force-remove dead agent from registry (human only)")
+    dg_p.add_argument("--agent-id", required=True)
+    dg_p.add_argument("--force", action="store_true", required=True)
     uh_p = sub.add_parser("unbind-helper", help="revoke the helper binding for a pid (human only)")
     uh_p.add_argument("--pid", type=int, required=True, help="the bound session pid")
     uh_p.add_argument("--harness", default=None, choices=["claude", "codex"],
@@ -1225,6 +1237,7 @@ def main(argv: list[str] | None = None) -> int:
         "restore": cmd_restore,
         "bind-helper": cmd_bind_helper,
         "unbind-helper": cmd_unbind_helper,
+        "deregister-agent": cmd_deregister_agent,
         "collect-tokens": cmd_collect_tokens,
         "version": cmd_version,
     }[args.command]

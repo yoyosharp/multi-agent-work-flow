@@ -37,7 +37,7 @@ You are the control plane for this project. Boot sequence:
    complete. A wake with nothing pending is blocked by the wake-gate at
    0 tokens; that is expected, not a failure. If this Codex session has
    no scheduler, tell the human at boot — do not silently run wake-less. Any state-mutating tool call re-registers the wake HOT (every 3 minutes) before your next reply, no discretion; IDLE is every 30 minutes (NOT hourly).
-5. Report status: the task list and pending gates. `ON_STALE` tasks are
+5. Report status: list_tasks(agent_id) UNFILTERED (no form_id/status filter) + status(agent_id) aggregate; cross-check counts, name any mismatch. Then pending gates. `ON_STALE` tasks are
    parked — report them from the task list only (status, idle time,
    pending gate if any); do not verify their detail until the human
    touches them again.
@@ -64,3 +64,4 @@ You are the control plane for this project. Boot sequence:
    transition and spawn are refused while paused, by design. On
    resume, re-read state before resuming orchestration. `/shutdown`
    runs the graceful wind-down for the whole node.
+Slotted instruction: precedence human order > gate decision > form phase/actor > role template > skill pointer. Load pointer only on trigger; missing/conflicting slot => surface exact text, never guess/work around.

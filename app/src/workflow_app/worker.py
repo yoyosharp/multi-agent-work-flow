@@ -908,6 +908,32 @@ def ask_qa(
     return _serialise(row)
 
 
+SEVERITY_FAIL = {"blocker", "major"}
+ARTIFACT_DECISION_MODELS = {
+    "plan.md": "completeness, falsifiable criteria, scope/exclusions",
+    "impl-commits": "scope vs charter, root cause/repro or waiver Fn",
+    "fix-commits": "finding addressed, no adjacent drift",
+    "TEST_-commits": "diff-based tests, evidence tail",
+    "review.md": "severity auto-verdict, Fn author!=filler",
+    "manual-testing.md": "smoke evidence or known-shortage waiver Fn",
+    "brief-impl.md": "goal, scope, criteria, risk line",
+}
+
+def derive_review_verdict(findings):
+    """Severity auto-verdict: BLOCKER/MAJOR open -> FAIL; only
+    MINOR/LOW/INFO -> PASS with Fn; contested/waiver Fn must be filled
+    (filled_by settler) before PASS; missing evidence w/o waiver = MAJOR."""
+    reasons=[]
+    for f in findings or []:
+        sev=str(f.get("severity","info")).lower()
+        if f.get("contested") and not f.get("filled_by"):
+            reasons.append("contested Fn unfilled")
+        elif f.get("waiver") and not f.get("filled_by"):
+            reasons.append("known-shortage waiver Fn unfilled")
+        elif sev in SEVERITY_FAIL and not f.get("filled_by"):
+            reasons.append(f"open {sev} finding")
+    return ("FAIL", reasons) if reasons else ("PASS", ["no open blocker/major"])
+
 # ---------------------------------------------------------------------------
 # record_review
 # ---------------------------------------------------------------------------
@@ -970,6 +996,12 @@ def record_review(
         raise ValueError("review-subagent verdict needs diff anchor base_commit/head_commit — request_review(..., base_commit='<base>', head_commit='<head>') or record_review(..., base_commit=..., head_commit=..., run_id='<run>')")
     if task_row.get("form_version",0) >= 2 and not run_id:
         raise ValueError("review-subagent verdict needs run_id provenance — record_review(review_id=..., verdict=..., run_id='<subagent run>', agent_id='<plane>')")
+    derived, reasons = derive_review_verdict(findings)
+    if verdict == "PASS" and derived == "FAIL":
+        raise ValueError(
+            f"severity auto-verdict is {derived} ({'; '.join(reasons)}); "
+            f"recorded verdict {verdict!r} refused — fix findings, contest "
+            "severity via Fn (filled_by settler), or record the derived verdict")
     stamped = [
         {**finding,
          "author": finding.get("author") or (f"review-subagent:{run_id}" if run_id else agent_id),

@@ -200,7 +200,8 @@ def _format_slot_policy(form: dict[str, Any]) -> list[str]:
 
 
 def compose_assembled_instruction(
-    engine: Engine, role: str, task_id: str | None = None
+    engine: Engine, role: str, task_id: str | None = None,
+    agent_id: str | None = None
 ) -> str:
     """Compose the assembled instruction for a role, optionally for a task."""
     template = _template(engine, role)
@@ -214,6 +215,14 @@ def compose_assembled_instruction(
         )
         if task is None:
             raise ValueError(f"no such task: {task_id!r}")
+        from workflow_app.roles import caller_project_id
+        declared = caller_project_id(engine, agent_id)
+        if declared and task.get("project_id") != declared:
+            raise ValueError(
+                f"cross-project read refused: task {task_id!r} is in project "
+                f"{task.get('project_id')!r}, caller declared {declared!r} — "
+                "assembled_for_task is project-scoped; helper exempt, "
+                "undeclared caller unscoped")
         parts += [f"**Task:** {task['task_id']}", f"**Project:** {task['project_id']}", ""]
     parts += ["## 1. Your role — " + role, "", template, ""]
     if task_id is not None:
