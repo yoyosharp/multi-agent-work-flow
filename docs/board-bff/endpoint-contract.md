@@ -1,9 +1,9 @@
-# Board BFF endpoint contract — draft
+# Board BFF endpoint contract — v1 (FROZEN, ruled 2026-12-25)
 
-Status: **DRAFT** (2026-12-21). Ruled inputs: per-node FastAPI + React BFF,
-central DB only, no central application server, each node runs on its host
-resources (v7.1 plan §0/§8). Endpoint shapes, DTO fields, and defaults below
-are proposals until the user rules. Nothing built.
+Status: **FROZEN v1** (ruled 2026-12-25). Ruled inputs: per-node FastAPI +
+React BFF, central DB only, no central application server, each node runs on
+its host resources (v7.1 plan §0/§8). Endpoint shapes, DTO fields, and
+defaults below are ruled v1 (see §7). Nothing built.
 
 ## 1. Principles
 
@@ -25,6 +25,24 @@ are proposals until the user rules. Nothing built.
 - **Area-ready.** DTOs carry `area_id`/`area_type` and task `tracks[]` from
   the start, so the 7.1 multi-track board does not need a contract break.
   Before the track schema lands, the BFF synthesises one implicit track.
+- **Base update 2026-12-24 (v7.0.6, b3b3cfb):** status enum gains
+  WAITING_FOR_REVIEW; pending area is a first-class board surface; cancel is
+  human-order only and overrides all process (audited board command; all
+  other commands deny on a cancelled task); review is review-subagent (no
+  reviewer role/declare endpoints); form v2 `step_id` is distinct from the
+  phase label in DTOs.
+- **Slot shape (base update 2026-12-23, 41eba9f):** A-slots carry `author` +
+  `filled_by`; author never fills own slot, human override anytime. Slot
+  DTOs and the artifact-to-fill area render `author`, `attempts`, and
+  `filled_by` uniformly for Qn/Dn/Fn. Reviewer findings bind to the review
+  slot.
+- **Human surface, not agent surface** (added 2026-12-22 after read-tool
+  project scoping, migration 0030): MCP reads are scoped to the caller's
+  declared project; the board is the human's cross-project view and stays
+  so. Shared services must take an explicit caller context (human vs
+  declared agent) — the BFF must not silently inherit agent scoping, and
+  must never be reachable as a scoping bypass for agents (loopback +
+  CSRF/Host checks are load-bearing here).
 
 ## 2. Transport conventions
 
@@ -91,7 +109,7 @@ invents a friendlier paraphrase that hides the rule that fired.
   intent, reuses it on retry). Default: BFF keeps a short in-memory dedupe
   window (10 min) plus domain state checks (already-released decision,
   live claim, already-paused node) make replays safe. A persistent
-  idempotency table is an open decision (§7).
+  idempotency table is ruled out for v1 (§7).
 - Slot submit carries `base_updated_at` per slot. If a slot changed since
   load, the whole batch is refused `409 stale_slot` with current values —
   never a partial silent overwrite. This is a concurrency guard, not a
@@ -156,12 +174,16 @@ Task list item:
   "status": "IN_PROGRESS", "last_action_at": 1766299000,
   "tracks": [ { "area_id": "…", "area_type": "backend",
                 "form_id": "feature", "form_version": 1,
-                "phase": "impl", "status": "IN_PROGRESS",
+                "phase": "impl", "step_id": "impl", "status": "IN_PROGRESS",
                 "phases": ["charter", "design", "impl", "review", "done"],
                 "worker": { "agent_id": "…", "node_id": "…", "live": true } } ],
   "pending_gates": 0, "open_slots": 2
 }
 ```
+
+`status` may be `WAITING_FOR_REVIEW` (form v2; review is a plane-spawned
+review-subagent, no reviewer role). `step_id` is distinct from the phase label
+and appears in task/step DTOs.
 
 ### `GET /tasks/{task_id}`
 
@@ -176,12 +198,16 @@ Slot shape (Qn/Fn/Dn unified):
 ```json
 {
   "slot_type": "Q", "slot_ref": "Q3", "slot_id": 41,
-  "area_id": "…", "phase": "design", "status": "OPEN",
+  "area_id": "…", "phase": "design", "step_id": "design", "status": "OPEN",
+  "author": "human", "filled_by": null, "attempts": 0,
   "prompt": "…", "value": "", "updated_at": 1766298000
 }
 ```
 
-Fn slots add `review_id` + `finding_ref`; Dn slots add `gate`.
+All Qn/Fn/Dn slots render `author`, `filled_by`, and `attempts` uniformly.
+`author` never fills own slot; a human may override anytime. Fn slots add
+`review_id` + `finding_ref`, and reviewer findings bind to the review slot;
+Dn slots add `gate`.
 
 ### `GET /tasks/{task_id}/artifacts/{artifact_id}/content`
 
@@ -246,6 +272,12 @@ registration panel: per harness — detected, registered, registered entry
 Helper bindings: pid, harness, project, bound_by, live/dead. Human-only
 surface; the FE shows it under Projects as today.
 
+### `GET /pending-area`
+
+First-class read surface for the pre-task pending-area pool: pending items,
+their provenance (source, body, duplicate links), and available actions.
+Nothing is auto-promoted; promotion and dismissal are explicit human commands.
+
 ## 4. Command endpoints
 
 All commands: JSON body, CSRF header, `Idempotency-Key` accepted, actor
@@ -260,6 +292,9 @@ useful result plus the refreshed slice the FE needs (no full reload).
 | `POST /tasks/{id}/park` | `{}` | `{ task_id, status: "ON_STALE" }` | Refused while a claim is live, as today |
 | `POST /tasks/{id}/resume` | `{}` | `{ task_id, status }` | Touch restores phase-derived status |
 | `POST /tasks/{id}/spawn` | `{ area_id?, phase }` | `{ task_id, area_id, phase, notice_id }` | This node only; refused when paused, live worker owns the (task, area), or phase not claimable |
+| `POST /tasks/{id}/cancel` | `{}` | `{ task_id, status: "CANCEL" }` | Audited human-only board command; overrides all process; never self-cancelled; all other commands deny on a cancelled task |
+| `POST /pending-area/{pending_id}/promote` | `{ project_id? }` | `{ task_id, pending_id }` | Explicit human promotion; no auto-promotion |
+| `POST /pending-area/{pending_id}/dismiss` | `{ reason? }` | `{ pending_id, status }` | Explicit human dismissal; no auto-promotion |
 | `POST /node/pause` | `{}` | node pause state (as `/dashboard`) | This node only; human action never refused by pause itself |
 | `POST /node/resume` | `{}` | node pause state | Clears flag + held |
 | `POST /projects:register` | `{ project_id, name?, areas: [{ area_type, path, harness }] }` | `{ project_id, areas: [...] }` | Same init logic as CLI; pre-7.1 maps to one backend area; already-registered-on-this-node refused |
@@ -272,6 +307,8 @@ useful result plus the refreshed slice the FE needs (no full reload).
 Explicitly **not** endpoints: claim, transition, grant, ratify, create_task,
 edit state, delete task, override/skip gate. Those stay plane/human-order
 paths outside the board, exactly as the MCP tool ban list already rules.
+Cancel is the one human-order override: audited, human-only, overrides
+process, and never self-cancelled.
 
 ## 5. Live updates (SSE)
 
@@ -303,17 +340,16 @@ data: {"scopes":["dashboard","task:T-123","gates"],"reason":"slot_answered","at"
 - The FE never constructs URLs by string concatenation outside the
   generated client.
 
-## 7. Open decisions (defaults proposed — user rules)
+## 7. Ruled decisions (v1, 2026-12-25)
 
-1. Persistent idempotency table vs in-memory window + domain checks.
-   *(Proposed: in-memory first; domain checks already make replays safe.)*
-2. SSE source: BFF DB poll (3 s) vs Postgres `LISTEN/NOTIFY` now.
-   *(Proposed: poll first; notify when poll cost is measured, not guessed.)*
-3. Artifact markdown: raw + FE renderer with raw HTML disabled, vs
-   BFF-sanitised HTML. *(Proposed: raw + FE renderer, one renderer to audit.)*
-4. Dashboard as split slices (`/dashboard`, `/tasks`, `/summary`, …) vs one
-   aggregate payload. *(Proposed: split; sections refresh independently.)*
-5. Trace/audit in task detail payload vs lazy `/trace`.
-   *(Proposed: lazy.)*
-6. `areas:add` in the first BFF cut or with the 7.1 track schema.
-   *(Proposed: with track schema; contract reserves the shape now.)*
+1. **Idempotency store — Ruled:** in-memory 10-minute dedupe window plus
+   domain checks; no persistent idempotency table.
+2. **SSE source — Ruled:** BFF DB poll (3 s) first; add Postgres
+   `LISTEN/NOTIFY` only after measured poll cost.
+3. **Artifact markdown — Ruled:** raw markdown plus FE renderer with raw HTML
+   disabled.
+4. **Dashboard shape — Ruled:** split slices; sections refresh independently.
+5. **Trace/audit — Ruled:** lazy `GET /tasks/{id}/trace`; not embedded in task
+   detail.
+6. **`areas:add` timing — Ruled:** lands with the 7.1 track schema; v1
+   reserves the shape.

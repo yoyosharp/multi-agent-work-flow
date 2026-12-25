@@ -1,10 +1,11 @@
-# Board separation plan — draft
+# Board separation plan — v1 (FROZEN, ruled 2026-12-25)
 
-Status: **DRAFT** (2026-12-21). Ruled inputs: per-node FastAPI + React BFF,
-central DB only, no central application server, host-device resources per
-node (v7.1 plan §0/§8). Companion: `board-bff-endpoint-contract-2026-12-21.md`.
-Phases, defaults, and sequencing below are proposals until the user rules.
-Nothing built. Build / version / push remain separate authorisations.
+Status: **FROZEN v1** (ruled 2026-12-25). Ruled inputs: per-node FastAPI +
+React BFF, central DB only, no central application server, host-device
+resources per node (v7.1 plan §0/§8). Companion: ruled endpoint contract v1
+(`docs/board-bff/endpoint-contract.md`). Phases, decisions, and sequencing
+below are ruled v1 (see §7). Nothing built. Build / version / push remain
+separate authorisations.
 
 ## 1. Goal and non-goals
 
@@ -73,8 +74,9 @@ Each phase ends verified; the legacy board stays the default until Phase 7.
 
 - Clean-venv install of pinned `fastapi`/`uvicorn`/`pydantic` on Windows
   shape and work-PC shape (Python 3.12). Record exact versions.
-- Freeze endpoint contract v1 (companion draft, after user rulings on its §7).
-- Decide FE build artefact path: committed static build vs package-time build.
+- Freeze endpoint contract v1 (companion endpoint contract v1; §7 ruled).
+- FE build artefact path ruled: package-time build from in-repo source;
+  committed static build only if tree-distribution install requires it.
 - Exit: install verified or stdlib fallback invoked with the same contract;
   no code depends on an unverified dependency.
 
@@ -174,17 +176,17 @@ Each phase ends verified; the legacy board stays the default until Phase 7.
 | Version skew FE vs BFF across nodes | Same package/version; capabilities handshake; additive-only v1 |
 | Cutover breaks operator's only UI | Legacy flag + one-version soak; rollback is a flag flip |
 
-## 7. Open decisions (defaults proposed — user rules)
+## 7. Ruled decisions (v1, 2026-12-25)
 
-1. Sequencing: board separation before 7.1 track schema, own version step.
-   *(Proposed: yes.)*
-2. FE build artefact: committed static build vs package-time build.
-   *(Proposed: package-time build from in-repo source; committed build only
-   if the tree-distribution install path requires it.)*
-3. Legacy SSR lifetime after cutover. *(Proposed: one soak version behind a
-   flag, removal decided separately.)*
-4. BFF process supervision: boot starts daemon + BFF; board command serves
-   BFF standalone for testing. *(Proposed: yes, mirrors today.)*
-5. Contract §7 items (idempotency store, SSE source, markdown rendering,
-   dashboard slicing, trace laziness, areas:add timing). *(Defaults in the
-   contract draft.)*
+1. **Sequencing — Ruled:** board separation lands before the 7.1 track
+   schema, as its own version step.
+2. **FE build artefact path — Ruled:** package-time build from in-repo source;
+   committed static build only if the tree-distribution install path requires
+   it.
+3. **Legacy SSR lifetime — Ruled:** retained for one soak version behind a
+   flag; removal decided separately.
+4. **BFF process supervision — Ruled:** boot starts daemon + BFF; `board`
+   serves the BFF standalone for testing.
+5. **Contract §7 items — Ruled:** adopt the six endpoint-contract rulings
+   (idempotency store, SSE source, markdown rendering, dashboard slicing,
+   trace laziness, `areas:add` timing) in endpoint-contract v1 §7.
