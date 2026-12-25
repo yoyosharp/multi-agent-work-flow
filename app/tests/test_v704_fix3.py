@@ -273,7 +273,8 @@ def test_charter_channel_text_everywhere():
     seed = json.loads((APP_DIR / "seeds" / "agent_roles.json").read_text())
     plane = next(r for r in seed["agent_roles"] if r["name"] == "plane")
     assert "charter rides in task.goal" in plane["template"]
-    assert "submit_artifact is worker-only" in plane["template"]
+    assert "Intake + charter are plane-owned" in plane["template"]
+    assert "plane-actor phases only" in plane["template"]
     assert "brief-impl.md" in plane["template"]
 
     up = (APP_DIR / "migrations" / "0018_charter_channel_template.up.sql").read_text()
@@ -283,7 +284,7 @@ def test_charter_channel_text_everywhere():
 
     boot = (APP_DIR / "bootstrap" / "commands" / "control-plane.md").read_text()
     assert "charter rides in `task.goal`" in boot
-    assert "worker-only" in boot
+    assert "plane-owned" in boot
 
 
 @requires_db

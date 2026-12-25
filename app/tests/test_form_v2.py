@@ -33,8 +33,10 @@ def test_v2_form_schema_and_render():
     forms=json.loads((APP/"seeds/forms.json").read_text())["forms"]
     v2=[f for f in forms if f["form_id"]=="feature" and f["form_version"]==2][0]
     v3=[f for f in forms if f["form_id"]=="feature" and f["form_version"]==3][0]
+    v4=[f for f in forms if f["form_id"]=="feature" and f["form_version"]==4][0]
     validate_form(v2)
     validate_form(v3)
+    validate_form(v4)
     assert [p["actor"] for p in v2["phases"] if p["phase"]=="code-review"]==["review-subagent"]
     assert len({p["step_id"] for p in v2["phases"]})==len(v2["phases"])
     # v2 stays immutable; the plan-review ordering fix is published as v3.
@@ -50,6 +52,12 @@ def test_v2_form_schema_and_render():
     assert plan_review_gate["type"]=="plane check"
     assert plan_review_gate["verdicts"]==["PASS","FAIL"]
     assert all(p["step_id"].startswith("feature-v3-") for p in v3["phases"])
+    # v3 stays immutable: the intake/charter ownership fix is published as v4.
+    v3_actors={p["phase"]:p["actor"] for p in v3["phases"]}
+    assert v3_actors["intake"]=="worker" and v3_actors["charter"]=="worker"
+    v4_actors={p["phase"]:p["actor"] for p in v4["phases"]}
+    assert v4_actors["intake"]=="plane" and v4_actors["charter"]=="plane"
+    assert all(p["step_id"].startswith("feature-v4-") for p in v4["phases"])
     out=render_step_instruction(v3["phases"][6],{"base_commit":"aaa","head_commit":"bbb"})
     assert "aaa" in out and "skill:review" in out
 
@@ -57,7 +65,7 @@ def test_v2_form_schema_and_render():
 def test_fail_edge_evidence_and_anchor_and_waiting(engine):
     tid=PREFIX+"a"; create_task(engine,"feature","v2test task",PROJECT,task_id=tid)
     task=engine.fetchone("SELECT form_version,phase FROM tasks WHERE task_id=%s",(tid,))
-    assert task["form_version"]==3 and task["phase"]=="intake"
+    assert task["form_version"]==4 and task["phase"]=="intake"
     engine.execute("UPDATE tasks SET phase='final-review',status='WAITING_FOR_REVIEW' WHERE task_id=%s",(tid,))
     with pytest.raises(ValueError,match="evidence"):
         transition(engine,tid,phase="fix")
@@ -68,7 +76,7 @@ def test_fail_edge_evidence_and_anchor_and_waiting(engine):
     assert moved["phase"]=="code-review"
     with pytest.raises(ValueError,match="anchor"):
         request_review(engine,tid,"code-review")
-    slot=request_review(engine,tid,"code-review",base_commit="aaa",head_commit="bbb",step_id="feature-v3-07-code-review")
+    slot=request_review(engine,tid,"code-review",base_commit="aaa",head_commit="bbb",step_id="feature-v4-07-code-review")
     with pytest.raises(ValueError,match="run_id"):
         record_review(engine,slot["review_id"],"FAIL",[{"text":"x"}])
     rec=record_review(engine,slot["review_id"],"FAIL",[{"text":"x"}],run_id="run1")
@@ -80,9 +88,9 @@ def test_fail_edge_evidence_and_anchor_and_waiting(engine):
 def test_plan_review_precedes_human_plan_approval(engine):
     tid=PREFIX+"plan-review-order"
     created=create_task(engine,"feature","v2test review order",PROJECT,task_id=tid)
-    assert created["form_version"]==3
+    assert created["form_version"]==4
     engine.execute("UPDATE tasks SET phase='plan',status='WAITING_FOR_REVIEW' WHERE task_id=%s",(tid,))
-    slot=request_review(engine,tid,"plan-review",base_commit="aaa",head_commit="bbb",step_id="feature-v3-04-plan-review")
+    slot=request_review(engine,tid,"plan-review",base_commit="aaa",head_commit="bbb",step_id="feature-v4-04-plan-review")
     record_review(engine,slot["review_id"],"PASS",[],run_id="plan-review-run")
     moved=transition(engine,tid,phase="plan-review")
     assert moved["phase"]=="plan-review"
@@ -138,7 +146,7 @@ def test_adjudication_returns_work_phase_status(engine):
     a no-op — the leaving transition is the move."""
     tid=PREFIX+"adj"; create_task(engine,"feature","v2test adjudication",PROJECT,task_id=tid)
     engine.execute("UPDATE tasks SET phase='fix',status='WAITING_FOR_REVIEW' WHERE task_id=%s",(tid,))
-    slot=request_review(engine,tid,"code-review",base_commit="aaa",head_commit="bbb",step_id="feature-v3-07-code-review")
+    slot=request_review(engine,tid,"code-review",base_commit="aaa",head_commit="bbb",step_id="feature-v4-07-code-review")
     rec=record_review(engine,slot["review_id"],"PASS",[],run_id="adj-run")
     assert rec["verdict"]=="PASS"
     task=engine.fetchone("SELECT phase,status FROM tasks WHERE task_id=%s",(tid,))
@@ -146,7 +154,7 @@ def test_adjudication_returns_work_phase_status(engine):
     assert task["status"]=="IN_PROGRESS" and task["phase"]=="fix"
     # FIX verdict: same return (routing is the plane's follow-up move)
     engine.execute("UPDATE tasks SET status='WAITING_FOR_REVIEW' WHERE task_id=%s",(tid,))
-    slot2=request_review(engine,tid,"code-review",base_commit="aaa",head_commit="ccc",step_id="feature-v3-07-code-review")
+    slot2=request_review(engine,tid,"code-review",base_commit="aaa",head_commit="ccc",step_id="feature-v4-07-code-review")
     record_review(engine,slot2["review_id"],"FAIL",[{"text":"x","severity":"major"}],run_id="adj-run2")
     assert engine.fetchone("SELECT status FROM tasks WHERE task_id=%s",(tid,))["status"]=="IN_PROGRESS"
     # Gate-release leg: fix-routing released -> back to IN_PROGRESS

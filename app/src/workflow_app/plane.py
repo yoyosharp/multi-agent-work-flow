@@ -514,6 +514,16 @@ def spawn(
         raise ValueError(
             f"phase {phase!r} is not in form {task['form_id']!r}'s phases"
         )
+    if role == "worker":
+        actor = entry.get("actor")
+        if actor == "plane":
+            raise RoleError(
+                f"phase {phase!r} actor is {actor!r}, not 'worker' — "
+                "intake/charter are plane-owned (gather requirement + "
+                "context, prepare the charter and requirements); spawn a "
+                "worker only for a worker-actor phase — the worker reads "
+                "the prepared requirements only"
+            )
     slot_id: int | None = None
     if role == "reviewer":
         if review_id is not None:

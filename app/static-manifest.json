@@ -47,13 +47,13 @@
       "src": "commands/control-plane.md",
       "dest": ".claude/commands/control-plane.md",
       "harness": "claude",
-      "sha256": "4d38a690c925400785da6611ebc483521b5ccadeaee6a540cbf7277da680ef32"
+      "sha256": "2dacde59fcb83ee93afdb9f4a98d12b6281565571162bd1d67bdc35e63df4e51"
     },
     {
       "src": "commands/worker.md",
       "dest": ".claude/commands/worker.md",
       "harness": "claude",
-      "sha256": "fdba23fd3c528389dcae0d1d2a43d2be01115d3eb97b44ac303e42631e946844"
+      "sha256": "da37d088da6d710d617af5a078c3f6ab1176c3555b3239fa0ac0a3ea068f5b01"
     },
     {
       "src": "commands/grill.md",
@@ -77,13 +77,13 @@
       "src": "codex/skills/control-plane/SKILL.md",
       "dest": ".agents/skills/control-plane/SKILL.md",
       "harness": "codex",
-      "sha256": "d15de15131c9e1b327f91bafd89674e3b77f26022d97693083590179c3e04c8a"
+      "sha256": "fa30a534828571e029eddef94ff8fd8c1d5f7f5dd73f16a21ca202a744537d37"
     },
     {
       "src": "codex/skills/worker/SKILL.md",
       "dest": ".agents/skills/worker/SKILL.md",
       "harness": "codex",
-      "sha256": "c6fb522ba90e03d4d65f13e7066df56f8483634f728875beafb8dc89df0666ea"
+      "sha256": "d223321890bfada09ba515a8447d5a00f93d2636b47f880d1a476df7d43f9fe0"
     },
     {
       "src": "codex/skills/grill/SKILL.md",

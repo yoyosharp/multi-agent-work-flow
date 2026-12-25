@@ -32,6 +32,8 @@ ROLE_TOOLS: dict[str, list[str]] = {
         "create_task(form, goal, ...)",
         "transition(task, phase, evidence)",
         "update_task",
+        "submit_artifact(task, name, content) — plane-actor phases only (intake/charter)",
+        "ask_qa(task, question) — plane-actor phases only (requirement gathering)",
         "spawn(worker, task, phase)",
         "ratify(claim)",
         "closecheck(task)",

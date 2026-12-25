@@ -717,8 +717,11 @@ def build_server(config: Config | None = None) -> MCPServer:
         The charter rides in goal: pass the full charter text (goal,
         scope plus exclusions, falsifiable criteria, gates, definition
         of done) as goal — a plain string, or a list of charter lines
-        (stored as JSON text). submit_artifact is worker-only; the
-        chartering worker authors brief-impl.md from this goal.
+        (stored as JSON text). Intake + charter are plane-owned: the
+        plane gathers requirement + context, submits intake.md and
+        brief-impl.md via submit_artifact on plane-actor phases, writes
+        the full charter into goal, then transitions. Workers start at a
+        later phase and read the prepared requirements only.
         """
         with _engine(cfg) as engine:
             return _create_task(engine, form_id, _text(goal) or "", project_id, task_id, agent_id)
@@ -733,9 +736,10 @@ def build_server(config: Config | None = None) -> MCPServer:
 
         The charter rides in goal: replace the full charter text here
         (plain string, or a list of charter lines stored as JSON
-        text). submit_artifact is worker-only; the chartering worker
-        authors brief-impl.md from this goal — the plane never submits
-        artifacts or writes .history/.
+        text). Intake + charter are plane-owned: the plane prepares
+        intake.md and brief-impl.md via submit_artifact on plane-actor
+        phases and writes the charter here; workers start later and read
+        the prepared requirements only. Never write .history/.
         """
         with _engine(cfg) as engine:
             return _update_task(engine, task_id, _text(goal), agent_id)
@@ -760,7 +764,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         review_id: int | None = None,
         worker_id: str | None = None,
     ) -> dict[str, Any]:
-        """Spawn a WORKER for a task phase (plane-only; keeps no-fix-worker). There is no reviewer role: role='reviewer' is refused — use request_review, dispatch your harness-native review-subagent, then call record_review. worker_id names the intended worker: a dead/unknown named worker returns a warning (spawn is the remedy)."""
+        """Spawn a WORKER for a task phase (plane-only; keeps no-fix-worker). The phase's actor must be 'worker': feature intake/charter are plane-owned, so spawn is refused there — the plane gathers requirement + context, prepares the charter/requirements, then spawns the worker for a later worker-actor phase. There is no reviewer role: role='reviewer' is refused — use request_review, dispatch your harness-native review-subagent, then call record_review. worker_id names the intended worker: a dead/unknown named worker returns a warning (spawn is the remedy)."""
         with _engine(cfg) as engine:
             return _spawn(engine, role, task_id, phase, agent_id,
                           review_id=review_id, worker_id=worker_id)
@@ -879,7 +883,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         reason: str | list[str] | dict[str, Any] | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Claim one phase of one task (worker-only). The DECLARE: granted atomically (DECLARED) or DENIED with a reason. Contract: agent_id (from declare_role) is mandatory — omitting it derives the caller as plane and the claim is refused; phase must equal the task's current phase pointer (the plane transitions the task to the phase first); reason is required (the evidence); resource_tokens are your write-domain path tokens (e.g. ["src/feature/"]) — pass at least one, or omit them and the app defaults to a task token (guard rule 3, your worktree, is then the domain)."""
+        """Claim one phase of one task (worker-only, worker-actor phases only). The DECLARE: granted atomically (DECLARED) or DENIED with a reason. Phase-actor refusal: feature intake/charter are plane-owned, so the worker cannot claim them — read the prepared requirements via get_task/get_artifact and claim the later worker-actor phase. Contract: agent_id (from declare_role) is mandatory — omitting it derives the caller as plane and the claim is refused; phase must equal the task's current phase pointer (the plane transitions the task to the phase first); reason is required (the evidence); resource_tokens are your write-domain path tokens (e.g. ["src/feature/"]) — pass at least one, or omit them and the app defaults to a task token (guard rule 3, your worktree, is then the domain)."""
         with _engine(cfg) as engine:
             return _claim(engine, task_id, phase, resource_tokens, _text(reason), agent_id)
 
@@ -891,7 +895,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         content_ref: str | list[str] | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Submit a document artifact for a phase (worker-only). Document artifacts are inline only: content_ref is the full multiline document text, never a file path (worktree files are wiped at delivery). The worker must hold a claim for the task + phase. Commit-list artifacts (impl-commits, fix-commits, TEST_-commits) take the SHAs as a list or as a JSON array string. An artifact over the configured size budget (artifact_budget_chars) still records; the result carries a warning naming size vs budget — trim and resubmit, or keep only when evidence load requires it."""
+        """Submit a document artifact for a phase (worker; plane on plane-actor phases). Document artifacts are inline only: content_ref is the full multiline document text, never a file path (worktree files are wiped at delivery). On a worker-actor phase the worker must hold a claim for the task + phase; on a plane-actor phase (feature intake/charter) the plane submits directly for the current phase — the plane prepares intake.md/brief-impl.md, workers read them only. Commit-list artifacts (impl-commits, fix-commits, TEST_-commits) take the SHAs as a list or as a JSON array string. An artifact over the configured size budget (artifact_budget_chars) still records; the result carries a warning naming size vs budget — trim and resubmit, or keep only when evidence load requires it."""
         # The MCP SDK pre-parses a JSON-looking string into a list for any
         # field whose annotation is not exactly `str` (pre_parse_json), so
         # a commit list sent as '["abc123"]' arrives as ['abc123'] — accept
@@ -932,7 +936,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         slot_ref: str | None = None,
         human_trigger: str | None = None,
     ) -> dict[str, Any]:
-        """Ask a question (worker + reviewer). The entry starts OPEN, answer NULL. Decisiveness (form v1): surfacing a Qn is refused unless worker + plane failed attempts are on record for slot_ref (resolve_slot) or human_trigger='human-only-info'."""
+        """Ask a question (worker + reviewer + plane on plane-owned phases). The entry starts OPEN, answer NULL. Decisiveness (form v1): surfacing a Qn is refused unless worker + plane failed attempts are on record for slot_ref (resolve_slot) or human_trigger='human-only-info'; the plane on a plane-actor phase (feature intake/charter requirement gathering) asks the human directly."""
         with _engine(cfg) as engine:
             return _ask_qa(engine, task_id, question, agent_id,
                            slot_ref=slot_ref, human_trigger=human_trigger)

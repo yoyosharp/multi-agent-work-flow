@@ -4,9 +4,11 @@ Phase 4 ships: claim, submit_artifact, log_work, send_inbox, ask_qa,
 record_review, heartbeat, liveness, ack_decision, ack_notice. The plane stays the
 orchestrator; these tools are the worker's half of the contract.
 
-Role enforcement: claim, submit_artifact, log_work, send_inbox are
-worker-only (require_role); ask_qa is worker + reviewer; record_review
-is reviewer-only (2026-12-23 A0: slot-bound, no claim, author-conflict
+Role enforcement: claim, log_work, send_inbox are worker-only
+(require_role); submit_artifact is worker-only on worker-actor phases and
+plane-allowed on plane-actor phases (feature intake/charter are
+plane-owned); ask_qa is worker + reviewer + plane (plane on plane-owned
+phases); record_review is reviewer-only (2026-12-23 A0: slot-bound, no claim, author-conflict
 refusal — the reviewer authors Fn slots). ack_decision and
 ack_notice are the addressed role's tools: the recipient role acks its
 own inbox rows (fix round 4) and notices — plane escalations and
@@ -144,6 +146,15 @@ def _phase_names(form: dict[str, Any]) -> list[str]:
     return [entry.get("phase") for entry in form.get("phases") or []]
 
 
+def _phase_actor(form: dict[str, Any], phase: str) -> str | None:
+    entry = next(
+        (item for item in form.get("phases") or []
+         if item.get("phase") == phase),
+        None,
+    )
+    return entry.get("actor") if entry is not None else None
+
+
 def _ladder_value(engine: Engine, key: str, default: int) -> int:
     """A ladder constant from the global config, falling back to the default."""
     row = engine.fetchone(
@@ -261,6 +272,14 @@ def claim(
     if phase not in _phase_names(form):
         raise ValueError(
             f"phase {phase!r} is not in form {task['form_id']!r}'s phases"
+        )
+    actor = _phase_actor(form, phase)
+    if actor == "plane":
+        raise ValueError(
+            f"phase {phase!r} actor is {actor!r}, not 'worker' — phase "
+            f"{phase!r} is not worker-claimable; intake/charter are "
+            "plane-owned (gather requirement + context, charter) and the "
+            "worker reads the prepared requirements only"
         )
     if phase != task["phase"]:
         raise ValueError(
@@ -647,7 +666,7 @@ def submit_artifact(
     content_ref: str | None = None,
     agent_id: str | None = None,
 ) -> dict[str, Any]:
-    """Submit a document artifact for a phase (worker-only).
+    """Submit a document artifact for a phase (worker; plane on plane-actor phases).
 
     The artifact must be declared in the task's form; row-kind artifacts
     are recorded by their own tools, not here. The worker must hold a claim
@@ -667,7 +686,6 @@ def submit_artifact(
     evidence-heavy artifacts may legitimately exceed.
     """
     use_actor(agent_id or "worker")
-    require_role(engine, agent_id, "worker")
     task = _task_or_raise(engine, task_id)
     require_not_parked(task)
     form = _form(engine, task["form_id"], task["form_version"])
@@ -702,6 +720,36 @@ def submit_artifact(
             f"artifact {name!r} belongs to phase {art.get('phase')!r}, "
             f"not {effective_phase!r}"
         )
+    phase_actor = _phase_actor(form, effective_phase)
+    plane_owned = phase_actor == "plane"
+    caller_role = require_role(engine, agent_id, "worker", "plane")
+    if plane_owned:
+        if caller_role != "plane":
+            raise ValueError(
+                f"phase {effective_phase!r} actor is 'plane' — workers do "
+                "not submit the plane-owned intake/charter artifacts; read "
+                "the prepared requirements only (get_task / get_artifact)"
+            )
+        if task["phase"] != effective_phase:
+            raise ValueError(
+                f"plane may submit artifact {name!r} for its current phase "
+                f"{task['phase']!r} only, not {effective_phase!r} — the "
+                "plane-owned intake/charter artifacts are prepared before "
+                "the task moves on"
+            )
+    else:
+        if caller_role != "worker":
+            raise RoleError(
+                f"role {caller_role!r} may not submit artifacts for "
+                f"worker-actor phase {effective_phase!r} — only the claimed "
+                "worker submits"
+            )
+        if phase_actor and phase_actor != "worker":
+            raise ValueError(
+                f"phase {effective_phase!r} actor is {phase_actor!r}, not "
+                "'worker' — workers submit artifacts for worker-actor "
+                "phases only; intake/charter belong to the plane"
+            )
     if content_ref is None or not str(content_ref).strip():
         raise ValueError("submit_artifact needs inline content — example: submit_artifact(task_id='<task>', name='plan.md', content_ref='# Plan\\n<full document text>', agent_id='<your agent_id>')")
     if name in COMMIT_LIST_ARTIFACTS:
@@ -735,42 +783,43 @@ def submit_artifact(
             f"submit_artifact(task_id={task_id!r}, name={name!r}, "
             "content_ref='# <title>\\n<full document text>', "
             "agent_id='<your agent_id>')")
-    holding = _holding_claim(engine, task_id, effective_phase)
     backfill = False
-    if holding is None or holding.get("worker_id") != agent_id:
-        # Backfill (importer remediation, first-day fix 2026-12-17): an
-        # imported task resumed past a phase can be missing that phase's
-        # required artifacts (commit lists are not imported), and no one
-        # can claim the old phase to submit them — transition/ratify
-        # would refuse forever. A worker holding the claim on the task's
-        # CURRENT phase may submit a MISSING artifact of an earlier
-        # phase. Existing artifacts are never overwritten this way, and
-        # the artifact must still be submitted with real content, so
-        # DONE criteria are unchanged for non-imported tasks.
-        phase_order = _phase_names(form)
-        existing_artifact = engine.fetchone(
-            "SELECT 1 AS ok FROM artifacts WHERE task_id = %s AND name = %s",
-            (task_id, name),
-        )
-        current_holding = _holding_claim(engine, task_id, task["phase"])
-        if (
-            existing_artifact is None
-            and current_holding is not None
-            and current_holding.get("worker_id") == agent_id
-            and effective_phase in phase_order
-            and task["phase"] in phase_order
-            and phase_order.index(effective_phase)
-            <= phase_order.index(task["phase"])
-        ):
-            backfill = True
-        else:
-            raise ValueError(
-                f"no holding claim for task {task_id!r} phase "
-                f"{effective_phase!r} by this worker — claim the phase "
-                "first (a missing earlier-phase artifact may be "
-                "backfilled by the worker holding the task's current "
-                "phase claim)"
+    if not plane_owned:
+        holding = _holding_claim(engine, task_id, effective_phase)
+        if holding is None or holding.get("worker_id") != agent_id:
+            # Backfill (importer remediation, first-day fix 2026-12-17): an
+            # imported task resumed past a phase can be missing that phase's
+            # required artifacts (commit lists are not imported), and no one
+            # can claim the old phase to submit them — transition/ratify
+            # would refuse forever. A worker holding the claim on the task's
+            # CURRENT phase may submit a MISSING artifact of an earlier
+            # phase. Existing artifacts are never overwritten this way, and
+            # the artifact must still be submitted with real content, so
+            # DONE criteria are unchanged for non-imported tasks.
+            phase_order = _phase_names(form)
+            existing_artifact = engine.fetchone(
+                "SELECT 1 AS ok FROM artifacts WHERE task_id = %s AND name = %s",
+                (task_id, name),
             )
+            current_holding = _holding_claim(engine, task_id, task["phase"])
+            if (
+                existing_artifact is None
+                and current_holding is not None
+                and current_holding.get("worker_id") == agent_id
+                and effective_phase in phase_order
+                and task["phase"] in phase_order
+                and phase_order.index(effective_phase)
+                <= phase_order.index(task["phase"])
+            ):
+                backfill = True
+            else:
+                raise ValueError(
+                    f"no holding claim for task {task_id!r} phase "
+                    f"{effective_phase!r} by this worker — claim the phase "
+                    "first (a missing earlier-phase artifact may be "
+                    "backfilled by the worker holding the task's current "
+                    "phase claim)"
+                )
     with engine.transaction():
         existing = engine.fetchone(
             """SELECT artifact_id FROM artifacts WHERE task_id = %s AND name = %s
@@ -833,10 +882,11 @@ def submit_artifact(
                                        "request_review + record_review, or "
                                        "transition to route; see templates",
                     })
-        touch_task(engine, task_id, agent_id or "worker")
+        actor_id = agent_id or ("plane" if plane_owned else "worker")
+        touch_task(engine, task_id, actor_id)
         record_audit(engine, "artifact", str(row["artifact_id"]),
                      f"backfill:{name}" if backfill else f"submit:{name}",
-                     agent_id or "worker")
+                     actor_id)
     result = _serialise(row)
     warning = _artifact_budget_warning(engine, task, name, content_ref, agent_id)
     if warning is not None:
@@ -921,7 +971,7 @@ def ask_qa(
     engine: Engine, task_id: str, question: str, agent_id: str | None = None,
     slot_ref: str | None = None, human_trigger: str | None = None,
 ) -> dict[str, Any]:
-    """Ask a question (worker + reviewer). The entry starts OPEN, answer
+    """Ask a question (worker + reviewer + plane on plane-owned phases). The entry starts OPEN, answer
     NULL, author = the asking agent (A-slot shape: author/filled_by).
 
     Decisiveness (v7.0.5): on a form-v1 task, surfacing a Qn to the
@@ -932,15 +982,26 @@ def ask_qa(
     text itself is the slot identity.
     """
     use_actor(agent_id or "worker")
-    require_role(engine, agent_id, "worker", "reviewer")
+    caller_role = require_role(engine, agent_id, "worker", "reviewer", "plane")
     task = _task_or_raise(engine, task_id)
     require_not_parked(task)
+    plane_owned = caller_role == "plane"
+    if plane_owned:
+        form = _form(engine, task["form_id"], task["form_version"])
+        actor = _phase_actor(form, task["phase"])
+        if actor != "plane":
+            raise ValueError(
+                f"plane may ask_qa only on a plane-owned phase — phase "
+                f"{task['phase']!r} actor is {actor!r}; the plane owns "
+                "intake/charter requirement gathering"
+            )
     if not (question or "").strip():
         raise ValueError("ask_qa needs a non-empty question — example: ask_qa(task_id='<task>', question='<question>', agent_id='<your agent_id>', slot_ref='Q1')")
-    from workflow_app.decisiveness import check_escalation
+    if not plane_owned:
+        from workflow_app.decisiveness import check_escalation
 
-    check_escalation(engine, task, "Q", slot_ref or question.strip(),
-                     human_trigger)
+        check_escalation(engine, task, "Q", slot_ref or question.strip(),
+                         human_trigger)
     with engine.transaction():
         row = engine.fetchone(
             """INSERT INTO qa (task_id, question, answer, status, phase,

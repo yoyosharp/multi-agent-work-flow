@@ -143,6 +143,10 @@ def test_stale_agent_does_not_block_clean(engine):
 @requires_db
 def test_enforcement_refuses_claim_transition_spawn(engine):
     task = _task(engine, "test-pause-enforce")
+    engine.execute(
+        "UPDATE tasks SET phase = 'plan', status = 'IN_PROGRESS' "
+        "WHERE task_id = %s", (task["task_id"],))
+    task["phase"] = "plan"
     plane_id = _plane(engine)
     worker_id = _worker(engine, task["task_id"])
     set_node_paused(engine, NODE, True, "human")
