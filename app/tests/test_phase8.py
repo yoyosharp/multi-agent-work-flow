@@ -102,7 +102,7 @@ def test_eval_full_run_passes() -> None:
 @requires_db
 def test_duplicate_phase_second_test_result_review_reachable() -> None:
     """The duplicate-phase fix: the feature form's test-result-review occurs
-    twice (after unit-test and again after manual-test). The second
+    twice (after unit-test and again after smoke-test, form v2). The second
     occurrence must be reachable — the old ``names.index`` always resolved
     the first one, so the second was unreachable."""
     engine = connect(load_config().db_dsn)
@@ -113,13 +113,14 @@ def test_duplicate_phase_second_test_result_review_reachable() -> None:
         create_task(engine, "feature", "dup phase check", PROJECT,
                     task_id=task_id, agent_id=plane["agent_id"])
         form = engine.fetchone(
-            "SELECT phases, gates, artifacts FROM forms WHERE form_id = 'feature'"
+            "SELECT phases, gates, artifacts FROM forms WHERE form_id = 'feature' "
+            "ORDER BY form_version DESC LIMIT 1"
         )
         form = {"phases": json.loads(form["phases"]), "gates": json.loads(form["gates"]),
                 "artifacts": json.loads(form["artifacts"])}
         for target in (
-            "plan", "plan-review", "human-approval", "impl", "section-3-1", "fix",
-            "unit-test", "test-result-review", "manual-test", "test-result-review",
+            "plan", "plan-review", "human-approval", "impl", "code-review", "fix",
+            "unit-test", "test-result-review", "smoke-test", "test-result-review",
         ):
             current = engine.fetchone(
                 "SELECT phase FROM tasks WHERE task_id = %s", (task_id,)
@@ -140,15 +141,16 @@ def test_duplicate_phase_second_test_result_review_reachable() -> None:
 
 @requires_db
 def test_mcp_contract_check() -> None:
-    """The MCP contract: exactly the 31 decided tools (each with an object
+    """The MCP contract: exactly the 37 decided tools (each with an object
     inputSchema) and the role + assembled resources serving, including the
     task-scoped assembled resource."""
     from workflow_app.selftest import EXPECTED_TOOLS, _mcp_contract
 
-    assert len(EXPECTED_TOOLS) == 34
+    assert len(EXPECTED_TOOLS) == 37
+    assert "pending_area" in EXPECTED_TOOLS
     result = _mcp_contract(Config(db_dsn=load_config().db_dsn))
-    assert result["tools"] == 34, result
-    assert result["resources_checked"] == 9, result
+    assert result["tools"] == 37, result
+    assert result["resources_checked"] == 10, result
     assert result["failures"] == [], result
 
 

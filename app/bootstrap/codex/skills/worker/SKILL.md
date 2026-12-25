@@ -59,3 +59,4 @@ You are a worker on task `$ARGUMENTS`. Boot sequence:
    state, report held with `heartbeat(held=true)`, and drop to the
    IDLE ladder cap — claim nothing new; claim is refused while
    paused, by design. On resume, re-read the task state first.
+Slotted instruction: precedence human order > gate decision > form phase/actor > role template > skill pointer. Load pointer only on trigger; missing/conflicting slot => surface exact text, never guess/work around.

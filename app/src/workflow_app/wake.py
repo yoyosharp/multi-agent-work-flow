@@ -8,7 +8,8 @@ A wake is needed when a judgment-requiring event is pending for that agent:
   - a pending notice for the role (and the task, for a worker), or
   - a pending inbox entry for the role (and the task) — HELD or
     RELEASED, i.e. not yet acked (CONSUMED never wakes), or
-  - (worker) an EXECUTING claim on its task (there is work to do), or
+  - (worker) an EXECUTING claim on its task held by that worker (or any
+    EXECUTING claim when the caller has no agent_id), or
   - a node-pause change for the agent's node: paused and the agent has
     not reported held (wind down now), or resumed while the agent's
     held report still stands (pick work back up). A held agent on a
@@ -72,11 +73,19 @@ def wake_needed(engine: Engine, role: str, task_id: str | None = None,
         if (inbox or {}).get("n"):
             reasons.append(f"{inbox['n']} pending inbox entr(ies) for task {full_task_id}")
         if role == "worker" and not held_on_paused_node:
-            claim = engine.fetchone(
-                """SELECT COUNT(*) AS n FROM claims
-                   WHERE task_id = %s AND status = 'EXECUTING'""",
-                (full_task_id,),
-            )
+            if agent_id:
+                claim = engine.fetchone(
+                    """SELECT COUNT(*) AS n FROM claims
+                       WHERE task_id = %s AND worker_id = %s
+                         AND status = 'EXECUTING'""",
+                    (full_task_id, agent_id),
+                )
+            else:
+                claim = engine.fetchone(
+                    """SELECT COUNT(*) AS n FROM claims
+                       WHERE task_id = %s AND status = 'EXECUTING'""",
+                    (full_task_id,),
+                )
             if (claim or {}).get("n"):
                 reasons.append(f"EXECUTING claim on task {full_task_id}")
     else:

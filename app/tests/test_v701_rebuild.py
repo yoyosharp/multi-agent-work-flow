@@ -26,14 +26,15 @@ MIGRATIONS_DIR = APP_DIR / "migrations"
 SEEDS_DIR = APP_DIR / "seeds"
 REAL_FIXTURE_DIR = APP_DIR / "tests" / "fixtures" / "history-real"
 SCRATCH_DB = "workflow_rebuild_test"
-APP_VERSION = "7.0.5"
+from workflow_app import __version__ as APP_VERSION  # manifest must match package
 
 
 def _scratch_dsn() -> str:
-    base = load_config().db_dsn
-    if "/" in base:
-        return base.rsplit("/", 1)[0] + "/" + SCRATCH_DB
-    return base + "/" + SCRATCH_DB
+    # _replace_db preserves a socket DSN's ?host=<dir> query — a plain
+    # rsplit("/") would eat the socket path and point at a dead socket.
+    from workflow_app.selftest import _replace_db
+
+    return _replace_db(load_config().db_dsn, SCRATCH_DB)
 
 
 def _create_scratch_db() -> None:
@@ -135,7 +136,8 @@ def test_shipped_manifest_lists_files_with_sha256() -> None:
 
     manifest = build_shipped_manifest()
     assert manifest["app_version"] == APP_VERSION
-    assert len(manifest["files"]) == 19  # + reviewer command/skill
+    assert len(manifest["files"]) == 17  # reviewer command/skill removed
+    assert not any("reviewer" in f["dest"] for f in manifest["files"])
     for entry in manifest["files"]:
         assert entry["sha256"]
         assert (BOOTSTRAP_DIR / entry["src"]).is_file()
@@ -223,7 +225,6 @@ def test_apply_static_files_and_installed_manifest(tmp_path: Path) -> None:
         ".workflow/boot-instruction.md",
         ".claude/commands/control-plane.md",
         ".claude/commands/worker.md",
-        ".claude/commands/reviewer.md",
         ".claude/commands/grill.md",
         ".claude/commands/helper.md",
         ".claude/commands/shutdown.md",
@@ -231,7 +232,7 @@ def test_apply_static_files_and_installed_manifest(tmp_path: Path) -> None:
     # Applying again is a no-op: everything is ok.
     report = apply_static_files(str(project), "claude")
     assert not report["added"] and not report["modified"] and not report["deleted"]
-    assert len(report["ok"]) == 11
+    assert len(report["ok"]) == 10
     # A drifted file is restored, and a stale file (recorded in the
     # installed manifest and still on disk) is removed. A stray file on
     # disk that the manifest never recorded is NOT removed — the app

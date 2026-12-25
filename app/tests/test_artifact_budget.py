@@ -183,7 +183,7 @@ def test_submit_artifact_evidence_may_exceed_warning_only():
 
 
 @requires_db
-def test_submit_artifact_file_ref_stats_and_charter_override(tmp_path: Path):
+def test_submit_artifact_file_ref_refused_and_charter_override(tmp_path: Path):
     engine = connect(load_config().db_dsn)
     task_id, worker_id = "test-artifact-budget-3", None
     try:
@@ -200,8 +200,11 @@ def test_submit_artifact_file_ref_stats_and_charter_override(tmp_path: Path):
                ON CONFLICT (project_id, node_id) DO UPDATE SET repo = EXCLUDED.repo""",
             (PROJECT, NODE, str(repo)),
         )
+        with pytest.raises(ValueError, match="inline only"):
+            submit_artifact(engine, task_id, "brief-impl.md",
+                            content_ref="brief-impl.md", agent_id=worker_id)
         row = submit_artifact(engine, task_id, "brief-impl.md",
-                              content_ref="brief-impl.md",
+                              content_ref="# verdict\n" + "y" * 300,
                               agent_id=worker_id)
         assert row["artifact_size_chars"] == len("# verdict\n" + "y" * 300)
         assert "warning" in row

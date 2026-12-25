@@ -89,19 +89,19 @@ def test_seeds_load() -> None:
     try:
         apply_migrations(engine, MIGRATIONS_DIR)
         seeded = apply_seeds(engine, SEEDS_DIR)
-        assert seeded["forms"] == 6
-        assert seeded["transitions"] == 16
-        assert seeded["agent_roles"] == 5
+        assert seeded["forms"] == 10  # three v0/v1/v2 families + feature v3
+        assert seeded["transitions"] == 34  # + WAITING_FOR_REVIEW + human-order CANCEL edges (form v2)
+        assert seeded["agent_roles"] == 4  # no reviewer role
         assert seeded["config"] == 11
         assert seeded["guard_policy"] == 1
         forms = engine.fetchall("SELECT form_id, form_version FROM forms ORDER BY form_id, form_version")
         assert [(row["form_id"], row["form_version"]) for row in forms] == [
-            ("bugfix", 0), ("bugfix", 1),
-            ("feature", 0), ("feature", 1),
-            ("snippet-review", 0), ("snippet-review", 1),
+            ("bugfix", 0), ("bugfix", 1), ("bugfix", 2),
+            ("feature", 0), ("feature", 1), ("feature", 2), ("feature", 3),
+            ("snippet-review", 0), ("snippet-review", 1), ("snippet-review", 2),
         ]
         roles = engine.fetchall("SELECT name FROM agent_roles ORDER BY name")
-        assert [row["name"] for row in roles] == ["helper", "plane", "reviewer", "scoper", "worker"]
+        assert [row["name"] for row in roles] == ["helper", "plane", "scoper", "worker"]
         transitions = engine.fetchall(
             "SELECT from_status, to_status FROM transitions ORDER BY transition_id"
         )
@@ -154,9 +154,9 @@ def test_seeds_are_idempotent() -> None:
             )["n"],
         }
         assert before == after == {
-            "forms": 6,
-            "transitions": 16,
-            "agent_roles": 5,
+            "forms": 10,
+            "transitions": 34,
+            "agent_roles": 4,
             "config_global": 11,
         }
     finally:
@@ -198,9 +198,11 @@ def test_two_form_versions_can_coexist() -> None:
         rows = engine.fetchall(
             "SELECT form_version FROM forms WHERE form_id = 'feature' ORDER BY form_version"
         )
-        assert [row["form_version"] for row in rows] == [0, 1, 99]
-        engine.execute("DELETE FROM forms WHERE form_id = 'feature' AND form_version = 99")
+        assert [row["form_version"] for row in rows] == [0, 1, 2, 3, 99]
     finally:
+        # Clean up even on failure: a leftover v99 would become the
+        # "latest" feature form for every later test.
+        engine.execute("DELETE FROM forms WHERE form_id = 'feature' AND form_version = 99")
         engine.close()
 
 
@@ -260,6 +262,24 @@ def test_migrations_roll_forward_and_back() -> None:
         assert "0034_reviewer_role" in applied_migrations(engine)
         assert "0035_spawn_retry" in applied_migrations(engine)
         assert "0036_signals_tick_slim_templates" in applied_migrations(engine)
+        assert "0037_inline_artifacts_delegation_batch_templates" in applied_migrations(engine)
+        assert "0039_form_v2_review_subagent" in applied_migrations(engine)
+        assert "0042_agent_role_templates_v706" in applied_migrations(engine)
+        assert "0043_feature_v3_plan_review_gate" in applied_migrations(engine)
+        assert "0044_async_review_dispatch_template" in applied_migrations(engine)
+        assert "0045_v706_fix1_templates" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0045_v706_fix1_templates")
+        rollback_migration(engine, MIGRATIONS_DIR,
+                           "0044_async_review_dispatch_template")
+        rollback_migration(engine, MIGRATIONS_DIR, "0043_feature_v3_plan_review_gate")
+        rollback_migration(engine, MIGRATIONS_DIR, "0042_agent_role_templates_v706")
+        rollback_migration(engine, MIGRATIONS_DIR, "0041_cancel_human_order_forms_v2")
+        rollback_migration(engine, MIGRATIONS_DIR, "0040_v706_shutdown_sequence")
+        rollback_migration(engine, MIGRATIONS_DIR, "0039_form_v2_review_subagent")
+        rollback_migration(engine, MIGRATIONS_DIR,
+                           "0038_directive_scoping_blocked_surface_templates")
+        rollback_migration(engine, MIGRATIONS_DIR,
+                           "0037_inline_artifacts_delegation_batch_templates")
         rollback_migration(engine, MIGRATIONS_DIR,
                            "0036_signals_tick_slim_templates")
         rollback_migration(engine, MIGRATIONS_DIR, "0035_spawn_retry")
@@ -312,6 +332,13 @@ def test_migrations_roll_forward_and_back() -> None:
             "0032_codex_thread_id_capture",
             "0033_close_evidence_deadlock", "0034_reviewer_role",
             "0035_spawn_retry", "0036_signals_tick_slim_templates",
+            "0037_inline_artifacts_delegation_batch_templates",
+            "0038_directive_scoping_blocked_surface_templates",
+            "0039_form_v2_review_subagent", "0040_v706_shutdown_sequence", "0041_cancel_human_order_forms_v2",
+            "0042_agent_role_templates_v706",
+            "0043_feature_v3_plan_review_gate",
+            "0044_async_review_dispatch_template",
+            "0045_v706_fix1_templates",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)

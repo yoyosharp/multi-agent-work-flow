@@ -76,3 +76,28 @@ def test_review_dispatch_skeleton_in_migration_0028():
     for clause in CLAUSES:
         assert clause in up36, clause
         assert clause in down36, clause
+
+
+def test_review_dispatch_is_async_in_seed_and_migration_0044():
+    plane = _templates()["plane"]
+    for clause in (
+        "and return immediately — never wait_agent, sleep, or poll;",
+        "its completion wakes you — never wait_agent, sleep, or poll;",
+    ):
+        assert clause in plane, clause
+    for role in ("worker", "helper", "scoper"):
+        assert "wait_agent" not in _templates()[role], role
+
+    up = (APP_DIR / "migrations"
+          / "0044_async_review_dispatch_template.up.sql").read_text()
+    down = (APP_DIR / "migrations"
+            / "0044_async_review_dispatch_template.down.sql").read_text()
+    assert "there is no reviewer role — declare_role/spawn with role='reviewer'" in up
+    assert "through your harness-native subagent tool" in up
+    assert "return immediately — never wait_agent, sleep, or poll" in up
+    assert "While a review-subagent flies" in up
+    assert "return immediately" in down
+    assert "through your harness-native subagent tool" in down
+    assert "While a review-subagent flies" in down
+    assert "While it flies, its completion wakes you" in down
+    assert "never wait_agent, sleep, or poll" in down

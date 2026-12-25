@@ -22,9 +22,10 @@ Sequence:
    that moment claim / transition / spawn on this node are refused by
    the tools; finishing-step writes stay open. That refusal is the
    mechanism working, not an error to work around.
-4. Wind yourself down: finish the current step, write your handoff
-   state (worklog / inbox), then `heartbeat` with `held=true`. Drop
-   your wake to the IDLE ladder cap (30 min).
+4. Wind yourself down: finish the current atomic step only, write handoff
+   state (worklog / inbox; plane also successor note), clear your wake
+   cron, then `heartbeat(held=true, handoff=..., successor_note=...)` —
+   app sets node pause flag and removes you from registry.
 5. Report the clean state: call `node_pause` with no `paused` value
    and relay the per-agent working / held / stale list to the human.
    Clean means paused with nobody still working — safe to update or
@@ -36,3 +37,4 @@ Sequence:
    step (`workflow-app shutdown`) once the node is clean, and
    resuming is theirs too (board Resume, `workflow-app pause
    --resume`, or `node_pause` with `paused=false`).
+Slotted instruction: precedence human order > gate decision > form phase/actor > role template > skill pointer. Load pointer only on trigger; missing/conflicting slot => surface exact text, never guess/work around.

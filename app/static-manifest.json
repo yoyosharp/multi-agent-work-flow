@@ -1,5 +1,5 @@
 {
-  "app_version": "7.0.5",
+  "app_version": "7.0.6",
   "files": [
     {
       "src": "hooks/domain-guard.sh",
@@ -47,73 +47,61 @@
       "src": "commands/control-plane.md",
       "dest": ".claude/commands/control-plane.md",
       "harness": "claude",
-      "sha256": "7c9948712749a79942416ba6fa0576b5a0319cef483e9a7e9c16d1312839ec0c"
+      "sha256": "4d38a690c925400785da6611ebc483521b5ccadeaee6a540cbf7277da680ef32"
     },
     {
       "src": "commands/worker.md",
       "dest": ".claude/commands/worker.md",
       "harness": "claude",
-      "sha256": "7676822e9c1c005604a89729a1df06b0c51734dad0beba3b06035575ccc8a4bc"
-    },
-    {
-      "src": "commands/reviewer.md",
-      "dest": ".claude/commands/reviewer.md",
-      "harness": "claude",
-      "sha256": "ea8a3df4471dcbd130733bf03f91b82ff84602f2f97cfaf163ad8337475d2fe1"
+      "sha256": "fdba23fd3c528389dcae0d1d2a43d2be01115d3eb97b44ac303e42631e946844"
     },
     {
       "src": "commands/grill.md",
       "dest": ".claude/commands/grill.md",
       "harness": "claude",
-      "sha256": "cec3dda203cca28f74be22d2bd166bcce68aaf781862a44cde83385361135f53"
+      "sha256": "099e8841533c894e9a4a735666723eaeff94288b9608e82548cd234bd7e5a1b0"
     },
     {
       "src": "commands/helper.md",
       "dest": ".claude/commands/helper.md",
       "harness": "claude",
-      "sha256": "51e517026f9179e242758a279d42bd5a118f5679cd9433376d875e0f3dcbf2e5"
+      "sha256": "46acb376f8ddf6db8001fd7cad011c881c444d6d303ac9b344cff9d8f98939e3"
     },
     {
       "src": "commands/shutdown.md",
       "dest": ".claude/commands/shutdown.md",
       "harness": "claude",
-      "sha256": "9bc3b3806e4eb7b7c165deec1d2b0c80e3e3594c6cfd91f7ff7ed8a07f2e843f"
+      "sha256": "d4e01e8753239d1ad7eaaee521e35d21791b28eb95f2e5bfe541757aaf2b1c94"
     },
     {
       "src": "codex/skills/control-plane/SKILL.md",
       "dest": ".agents/skills/control-plane/SKILL.md",
       "harness": "codex",
-      "sha256": "5ea144d201059136e9936ab6ab12f54ff45141b6ffdec68e2d4ebf16b2c5c02a"
+      "sha256": "d15de15131c9e1b327f91bafd89674e3b77f26022d97693083590179c3e04c8a"
     },
     {
       "src": "codex/skills/worker/SKILL.md",
       "dest": ".agents/skills/worker/SKILL.md",
       "harness": "codex",
-      "sha256": "61a777f4952bac7555ada1b79a171ad82dbde16b7ff3dcc76c9360581b99090b"
-    },
-    {
-      "src": "codex/skills/reviewer/SKILL.md",
-      "dest": ".agents/skills/reviewer/SKILL.md",
-      "harness": "codex",
-      "sha256": "4b7cd634a635086ae9ff4633379847672fb545b1d1e9028ef884d74b981b63ce"
+      "sha256": "c6fb522ba90e03d4d65f13e7066df56f8483634f728875beafb8dc89df0666ea"
     },
     {
       "src": "codex/skills/grill/SKILL.md",
       "dest": ".agents/skills/grill/SKILL.md",
       "harness": "codex",
-      "sha256": "3a05cf980edd5ab7b3bd99a2858b5427fbf9a0851d1e649fd6c1879eaeff85e1"
+      "sha256": "9746531c33cc6f6739fb22dc157a21ea30381696b8381a37b0a9f623ce8b98db"
     },
     {
       "src": "codex/skills/helper/SKILL.md",
       "dest": ".agents/skills/helper/SKILL.md",
       "harness": "codex",
-      "sha256": "24bb421e85b573a3c7f5a66baf277c05cd9b597cf70c903fbd7bc535fd571acb"
+      "sha256": "6dd5c0184fe216fb73b294594d4242ac2ef52c63616394387997843bb0373b83"
     },
     {
       "src": "codex/skills/shutdown/SKILL.md",
       "dest": ".agents/skills/shutdown/SKILL.md",
       "harness": "codex",
-      "sha256": "c76b337d8b9ddb911f6b65d88d19757b58a94e9052cd507d01afb3117ffb3132"
+      "sha256": "416fd08e58019e2698cd31f81ff35fceb9c3752f8ff7b5dbad78d81e82a0a691"
     }
   ]
 }

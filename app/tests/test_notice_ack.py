@@ -170,7 +170,7 @@ def test_notice_discipline_in_seeds_and_migration():
 
 
 @requires_db
-def test_mcp_tool_count_34_and_ack_notice_description(engine):
+def test_mcp_tool_count_37_and_ack_notice_description(engine):
     from workflow_app.mcp_server import build_server
 
     server = build_server()
@@ -180,7 +180,8 @@ def test_mcp_tool_count_34_and_ack_notice_description(engine):
 
         async with Client(server) as client:
             tools = {t.name: t for t in (await client.list_tools()).tools}
-            assert len(tools) == 34
+            assert len(tools) == 37
+            assert "pending_area" in tools
             assert "ack_notice" in tools
             assert "wake-gate" in (tools["ack_notice"].description or "")
             props = tools["ack_notice"].input_schema["properties"]

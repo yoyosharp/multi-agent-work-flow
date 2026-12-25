@@ -126,7 +126,6 @@ def installed_locations(harness: str, project_dir: str) -> dict[str, Path]:
             "hooks/wake-gate.ps1": hooks / "wake-gate.ps1",
             "commands/control-plane.md": commands / "control-plane.md",
             "commands/worker.md": commands / "worker.md",
-            "commands/reviewer.md": commands / "reviewer.md",
             "commands/grill.md": commands / "grill.md",
             "commands/helper.md": commands / "helper.md",
             "commands/shutdown.md": commands / "shutdown.md",
@@ -139,7 +138,6 @@ def installed_locations(harness: str, project_dir: str) -> dict[str, Path]:
             "hooks/domain-guard-codex.ps1": hooks / "domain-guard.ps1",
             "codex/skills/control-plane/SKILL.md": skills / "control-plane" / "SKILL.md",
             "codex/skills/worker/SKILL.md": skills / "worker" / "SKILL.md",
-            "codex/skills/reviewer/SKILL.md": skills / "reviewer" / "SKILL.md",
             "codex/skills/grill/SKILL.md": skills / "grill" / "SKILL.md",
             "codex/skills/helper/SKILL.md": skills / "helper" / "SKILL.md",
             "codex/skills/shutdown/SKILL.md": skills / "shutdown" / "SKILL.md",
@@ -696,9 +694,9 @@ def mcp_registration_entry(harness: str) -> Any | None:
 # .agents/skills, ran boot.ps1, and fought the v7 guard). Detection is a
 # warning, never a block; removal is the migrating agent's job per the
 # normalization instruction (move to .v6-attic after import verifies).
-_V7_COMMANDS = {"control-plane.md", "worker.md", "reviewer.md", "grill.md",
+_V7_COMMANDS = {"control-plane.md", "worker.md", "grill.md",
                 "helper.md", "shutdown.md"}
-_V7_CODEX_SKILLS = {"control-plane", "worker", "reviewer", "grill", "helper", "shutdown"}
+_V7_CODEX_SKILLS = {"control-plane", "worker", "grill", "helper", "shutdown"}
 
 
 def detect_pre_v7_leftovers(project_dir: str | Path) -> list[str]:

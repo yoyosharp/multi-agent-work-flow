@@ -38,9 +38,9 @@ def _db_available() -> bool:
 requires_db = pytest.mark.skipif(not _db_available(), reason="no local Postgres")
 
 
-def test_examples_cover_exactly_the_34_tools():
+def test_examples_cover_exactly_the_37_tools():
     assert sorted(TOOL_EXAMPLES) == sorted(EXPECTED_TOOLS)
-    assert len(TOOL_EXAMPLES) == 34
+    assert len(TOOL_EXAMPLES) == 37
     for name, example in TOOL_EXAMPLES.items():
         assert example.startswith(f"{name}("), (name, example)
 
@@ -54,7 +54,8 @@ def test_every_tool_description_carries_its_example():
 
         async with Client(server) as client:
             tools = {t.name: t for t in (await client.list_tools()).tools}
-            assert len(tools) == 34
+            assert len(tools) == 37
+            assert "pending_area" in tools
             for name, tool in tools.items():
                 assert f"Example: {TOOL_EXAMPLES[name]}" in (
                     tool.description or ""

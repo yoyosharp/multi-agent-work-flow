@@ -40,7 +40,7 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from workflow_app import __version__
 from workflow_app.config import Config
@@ -76,7 +76,7 @@ def _dsn_parts(dsn: str) -> dict[str, str]:
     return {
         "user": unquote(parsed.username or ""),
         "password": unquote(parsed.password or ""),
-        "host": parsed.hostname or "localhost",
+        "host": (parse_qs(parsed.query).get("host") or [parsed.hostname or "localhost"])[0],
         "port": str(parsed.port or 5432),
         "dbname": (parsed.path or "").lstrip("/") or "",
     }

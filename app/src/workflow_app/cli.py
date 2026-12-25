@@ -503,6 +503,7 @@ def cmd_migrate(args: argparse.Namespace) -> int:
                 )
                 return 1
             report = apply_static_files(repo, harness)
+            engine.execute("UPDATE projects SET workflow_version = %s WHERE project_id = %s", (config.app_version, project_id))
             print(
                 f"migrate: project {project_id!r} is post-v7 (version {workflow_version}) — "
                 "replaced the static files:"
@@ -895,16 +896,21 @@ def cmd_spawn(args: argparse.Namespace) -> int:
     """Spawn a worker for a task phase (the CLI form of the spawn tool).
 
     The rules half (plane.spawn) validates and records the spawn notice;
-    the harness adapter then spawns the process immediately.
+    the harness adapter then spawns the process immediately. There is no
+    reviewer spawn: review is the plane's review-subagent and
+    record_review is plane-called, so --role reviewer is refused by name.
     """
+    if getattr(args, "role", "worker") == "reviewer":
+        from workflow_app.roles import REVIEWER_ROLE_REFUSAL
+
+        raise ValueError(REVIEWER_ROLE_REFUSAL)
     from workflow_app.adapters import consume_spawn_notices
     from workflow_app.plane import spawn as spawn_tool
 
     config = load_config()
     engine = connect(config.db_dsn)
     try:
-        # CLI spawn is the human path: a reviewer spawn creates the
-        # review slot itself when none is pending.
+        # CLI spawn is the human path (worker only; reviewer refused above).
         result = spawn_tool(engine, args.role, args.task_id, args.phase,
                             agent_id=None, node_id=_read_node_id(config),
                             human_spawn=True)
@@ -1063,6 +1069,15 @@ def cmd_unbind_helper(args: argparse.Namespace) -> int:
         engine.close()
 
 
+def cmd_deregister_agent(args):
+    from workflow_app.roles import force_deregister
+    config=load_config(); engine=connect(config.db_dsn)
+    try:
+        print(json.dumps(force_deregister(engine,args.agent_id,actor="human"),indent=2)); return 0
+    except Exception as exc:
+        print(f"deregister-agent: {exc}",file=sys.stderr); return 1
+    finally: engine.close()
+
 def cmd_collect_tokens(args: argparse.Namespace) -> int:
     """Collect token usage from harness transcripts into token_usage
     (manual/backfill form of the daemon heartbeat job). Claude
@@ -1157,8 +1172,8 @@ def build_parser() -> argparse.ArgumentParser:
     wc_p.add_argument("--task-id", default=None, help="task id (overrides derivation)")
     wc_p.add_argument("--cwd", default=None, help="session cwd")
     wc_p.add_argument("--project-root", default=None, help="project root")
-    sp_p = sub.add_parser("spawn", help="spawn a worker/reviewer for a task phase (human path; reviewer spawn creates a review slot if none pending)")
-    sp_p.add_argument("--role", default="worker", choices=["worker", "reviewer"], help="role to spawn (default: worker)")
+    sp_p = sub.add_parser("spawn", help="spawn a worker for a task phase (human path; --role reviewer is refused — review is the plane's review-subagent, record_review is plane-called)")
+    sp_p.add_argument("--role", default="worker", choices=["worker", "reviewer"], help="role to spawn (default: worker; reviewer is refused by name)")
     sp_p.add_argument("--task-id", required=True, help="task id")
     sp_p.add_argument("--phase", required=True, help="phase to work")
     dc_p = sub.add_parser("drift-check", help="compare the installed static files in a project dir against the shipped manifest")
@@ -1181,6 +1196,9 @@ def build_parser() -> argparse.ArgumentParser:
     bh_p.add_argument("--harness", required=True, choices=["claude", "codex"],
                       help="which harness the session runs")
     bh_p.add_argument("--project-id", required=True, help="project the helper works on")
+    dg_p = sub.add_parser("deregister-agent", help="force-remove dead agent from registry (human only)")
+    dg_p.add_argument("--agent-id", required=True)
+    dg_p.add_argument("--force", action="store_true", required=True)
     uh_p = sub.add_parser("unbind-helper", help="revoke the helper binding for a pid (human only)")
     uh_p.add_argument("--pid", type=int, required=True, help="the bound session pid")
     uh_p.add_argument("--harness", default=None, choices=["claude", "codex"],
@@ -1219,6 +1237,7 @@ def main(argv: list[str] | None = None) -> int:
         "restore": cmd_restore,
         "bind-helper": cmd_bind_helper,
         "unbind-helper": cmd_unbind_helper,
+        "deregister-agent": cmd_deregister_agent,
         "collect-tokens": cmd_collect_tokens,
         "version": cmd_version,
     }[args.command]

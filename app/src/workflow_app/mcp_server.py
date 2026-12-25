@@ -61,6 +61,9 @@ from workflow_app.plane import (
     ratify as _ratify,
 )
 from workflow_app.plane import (
+    release_claim as _release_claim,
+)
+from workflow_app.plane import (
     request_review as _request_review,
 )
 from workflow_app.plane import (
@@ -125,6 +128,9 @@ from workflow_app.human import (
     release_decision as _release_decision,
 )
 from workflow_app.tools import (
+    get_artifact as _get_artifact,
+)
+from workflow_app.tools import (
     get_form as _get_form,
 )
 from workflow_app.tools import (
@@ -170,6 +176,7 @@ TOOL_EXAMPLES = {
     "status": "status(agent_id='<your agent_id>')",
     "metrics": "metrics(agent_id='<your agent_id>')",
     "get_task": "get_task(task_id='2026-12-21-example-task', agent_id='<your agent_id>')",
+    "get_artifact": "get_artifact(task_id='2026-12-21-example-task', name='manual-test-evidence.md', agent_id='<your agent_id>')",
     "get_notices": "get_notices(recipient_role='plane', agent_id='<your agent_id>', limit=20)",
     "get_inbox": "get_inbox(recipient_role='worker', agent_id='<your agent_id>', since='<boot ISO time>')",
     "list_forms": "list_forms()",
@@ -183,17 +190,19 @@ TOOL_EXAMPLES = {
     "ratify": "ratify(claim_id=42)",
     "closecheck": "closecheck(task_id='<task>', evidence={'gate_command': {'command': '<cmd>', 'exit_code': 0, 'output': '<verbatim tail>'}, 'diff': {'files': ['<path>']}, 'excerpts': []})  # recovery for an earlier phase: add phase='<earlier phase>'",
     "transition": "transition(task_id='<task>', phase='review')  # cancel: transition(task_id='<task>', to_status='CANCEL', evidence='<human order>')",
-    "request_review": "request_review(task_id='<task>', phase='review')",
+    "request_review": "request_review(task_id='<task>', phase='code-review', base_commit='<base>', head_commit='<head>')",
     "prepare_delivery": "prepare_delivery(task_id='<task>')  # task must be DONE",
-    "fill_decision": "fill_decision(task_id='<task>', gate='charter', verdict='APPROVE', release=True)",
+    "fill_decision": "fill_decision(task_id='<task>', gate='plan-approval', verdict='APPROVE', directive='worker: claim impl and submit impl-commits', executor='worker', release=True)",
     "release_decision": "release_decision(decision_id=7)",
     "claim": "claim(task_id='<task>', phase='<current phase>', reason='<evidence>', agent_id='<your agent_id>')",
-    "submit_artifact": "submit_artifact(task_id='<task>', name='plan.md', content_ref='.history/<task>/plan.md', agent_id='<your agent_id>')",
+    "submit_artifact": "submit_artifact(task_id='<task>', name='plan.md', content_ref='# Plan\\n<full document text>', agent_id='<your agent_id>')",
+    "release_claim": "release_claim(claim_id=42)  # re-token: release_claim(claim_id=42, resource_tokens=['src/'])",
     "log_work": "log_work(task_id='<task>', entry='<what changed>', agent_id='<your agent_id>')",
     "send_inbox": "send_inbox(task_id='<task>', recipient_role='plane', message_type='status', body={'text': '...'}, agent_id='<your agent_id>')",
     "ask_qa": "ask_qa(task_id='<task>', question='<question>', agent_id='<your agent_id>', slot_ref='Q1')",
     "resolve_slot": "resolve_slot(task_id='<task>', slot_type='Q', slot_ref='Q1', outcome='failed', summary='<what you tried>', agent_id='<your agent_id>')",
-    "record_review": "record_review(review_id=9, verdict='PASS', findings=[], agent_id='<your agent_id>')",
+    "record_review": "record_review(review_id=9, verdict='PASS', findings=[], run_id='<run>', agent_id='<plane>')",
+    "pending_area": "pending_area(action='add', source='idea', body='<text>', agent_id='<plane>')",
     "heartbeat": "heartbeat(agent_id='<your agent_id>')",
     "node_pause": "node_pause()  # read status; node_pause(paused=True) winds the node down",
     "liveness": "liveness(task_id='<task>')",
@@ -293,6 +302,22 @@ def validate_tool_example(
             f"{sorted(missing)}")
     return failures
 
+# Refusal -> legal route backstop (trap 10, 2026-12-24).
+_LEGAL_ROUTES = (
+    ("already holds", "plane release_claim(claim_id=<id>) or re-token "
+     "release_claim(claim_id=<id>, resource_tokens=[...]), then claim again"),
+    ("cannot move backward", "forward transition; reopen DONE->IN_PROGRESS "
+     "evidence=<CR>; delegation fix-handling->adjudication "
+     "evidence=<delegation order>"),
+    ("no-fix-worker", "route fix to the live worker via fill_decision "
+     "gate='fix-routing' routed_to=<worker>; for review use "
+     "request_review(...), dispatch your harness-native review-subagent, "
+     "then record_review(..., run_id=..., agent_id=...)"),
+    ("no holding claim", "claim the task's current phase first "
+     "(plane transitions the phase pointer first)"),
+    ("inline only", "submit full document text inline as content_ref"),
+)
+
 F = TypeVar("F", bound=Callable[..., Any])
 
 
@@ -323,6 +348,14 @@ def _surface_errors(
             example = TOOL_EXAMPLES.get(fn.__name__)
             if example and "example:" not in message.lower():
                 message = f"{message} | correct use — example: {example}"
+            # Trap 10: a refusal must name the legal route, not only the
+            # correct call shape. Domain refusals carry their route; this
+            # backstop covers the known deadlock shapes if one slips.
+            if "legal route" not in message.lower():
+                for marker, route in _LEGAL_ROUTES:
+                    if marker in message.lower():
+                        message = f"{message} | legal route: {route}"
+                        break
             raise error_type(message) from exc
 
     return wrapper  # type: ignore[return-value]
@@ -523,9 +556,15 @@ def build_server(config: Config | None = None) -> MCPServer:
 
     @resource("workflow://assembled/{role}/{task_id}")
     def assembled_for_task(role: str, task_id: str) -> str:
-        """The assembled instruction for a role on a task."""
+        """The assembled instruction for a role on a task (undeclared caller unscoped)."""
         with _engine(cfg) as engine:
             return compose_assembled_instruction(engine, role, task_id)
+
+    @resource("workflow://assembled/{role}/{task_id}/{agent_id}")
+    def assembled_for_task_scoped(role: str, task_id: str, agent_id: str) -> str:
+        """Assembled instruction, project-scoped to caller's declared project (helper exempt)."""
+        with _engine(cfg) as engine:
+            return compose_assembled_instruction(engine, role, task_id, agent_id)
 
     # -- Read tools ---------------------------------------------------------
     @tool()
@@ -555,7 +594,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         agent_id: str | None = None,
     ) -> dict[str, Any]:
         """Live counts: tasks by status, agents by role, pending notices,
-        HELD decisions, HELD inbox entries. Plane: scoped to your declared project. Worker/reviewer: your own declared task plus global (task-less) rows only. Helper: exempt."""
+        HELD decisions, HELD inbox entries. Plane: scoped to your declared project. Worker: your own declared task plus global (task-less) rows only. Helper: exempt."""
         with _engine(cfg) as engine:
             return _status(engine, agent_id)
 
@@ -575,6 +614,17 @@ def build_server(config: Config | None = None) -> MCPServer:
             return _get_task(engine, task_id, agent_id)
 
     @tool()
+    def get_artifact(
+        task_id: str, name: str, agent_id: str | None = None
+    ) -> dict[str, Any]:
+        """Read one artifact's full BODY (latest version) — the evidence-read
+        route for verification-before-adjudication. Cross-project reads refused
+        by name. A missing-artifact refusal is meaningful: never adjudicate a
+        close on narrative alone."""
+        with _engine(cfg) as engine:
+            return _get_artifact(engine, task_id, name, agent_id)
+
+    @tool()
     def get_notices(
         recipient_role: str | None = None,
         after_id: int | None = None,
@@ -583,7 +633,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         notice_id: int | None = None,
         agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Pending-only notices, cursor-paginated. Reading does not consume them — ack what you acted on with ack_notice so it leaves the pending set (pending notices pass the wake-gate). List bodies are previews (body_preview/body_truncated/body_bytes); pass notice_id for one row's full body. Pass your agent_id: plane reads are scoped to the declared project; worker/reviewer reads to your own declared task plus global (task-less) rows; helper is exempt."""
+        """Pending-only notices, cursor-paginated. Reading does not consume them — ack what you acted on with ack_notice so it leaves the pending set (pending notices pass the wake-gate). List bodies are previews (body_preview/body_truncated/body_bytes); pass notice_id for one row's full body. Pass your agent_id: plane reads are scoped to the declared project; worker reads to your own declared task plus global (task-less) rows; helper is exempt."""
         with _engine(cfg) as engine:
             return _get_notices(engine, recipient_role, after_id, since, limit, notice_id, agent_id)
 
@@ -597,7 +647,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         inbox_id: int | None = None,
         agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Inbox rows, cursor-paginated, PENDING by default (HELD + RELEASED, not yet acked). CONSUMED history is opt-in: status="CONSUMED" or status="ALL" — never walk it on catch-up; scope catch-up with since=<boot time> and recipient_role=<your role>. List bodies are previews (body_preview/body_truncated/body_bytes); pass inbox_id for one row's full body. Ack what you acted on with ack_decision so it leaves the pending set. Pass your agent_id: plane reads are scoped to the declared project; worker/reviewer reads to your own declared task plus global (task-less) rows; helper is exempt."""
+        """Inbox rows, cursor-paginated, PENDING by default (HELD + RELEASED, not yet acked). CONSUMED history is opt-in: status="CONSUMED" or status="ALL" — never walk it on catch-up; scope catch-up with since=<boot time> and recipient_role=<your role>. List bodies are previews (body_preview/body_truncated/body_bytes); pass inbox_id for one row's full body. Ack what you acted on with ack_decision so it leaves the pending set. Pass your agent_id: plane reads are scoped to the declared project; worker reads to your own declared task plus global (task-less) rows; helper is exempt."""
         with _engine(cfg) as engine:
             return _get_inbox(engine, recipient_role, after_id, since, limit, status, inbox_id, agent_id)
 
@@ -708,11 +758,12 @@ def build_server(config: Config | None = None) -> MCPServer:
         phase: str,
         agent_id: str | None = None,
         review_id: int | None = None,
+        worker_id: str | None = None,
     ) -> dict[str, Any]:
-        """Spawn an agent for a task phase (plane-only). Worker spawn keeps no-fix-worker. Reviewer spawn is slot-bound (no claim): it skips no-fix-worker/holding checks, binds the pending review slot from request_review (or review_id), and the duplicate check is keyed by review_id."""
+        """Spawn a WORKER for a task phase (plane-only; keeps no-fix-worker). There is no reviewer role: role='reviewer' is refused — use request_review, dispatch your harness-native review-subagent, then call record_review. worker_id names the intended worker: a dead/unknown named worker returns a warning (spawn is the remedy)."""
         with _engine(cfg) as engine:
             return _spawn(engine, role, task_id, phase, agent_id,
-                          review_id=review_id)
+                          review_id=review_id, worker_id=worker_id)
 
     @tool()
     def ratify(
@@ -722,6 +773,18 @@ def build_server(config: Config | None = None) -> MCPServer:
         """Mechanical ratification of a claim (plane-only). Fail-closed; the previous phase's stored close-evidence is re-verified mechanically."""
         with _engine(cfg) as engine:
             return _ratify(engine, claim_id, agent_id)
+
+    @tool()
+    def release_claim(
+        claim_id: int,
+        resource_tokens: list[str] | None = None,
+        reason: str | list[str] | dict[str, Any] | None = None,
+        agent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Release or re-token a holding claim (plane-only, audited). No resource_tokens: claim RELEASED. With resource_tokens: tokens replaced in place (delegated-fix worktree route). Worker is notified via claim_change."""
+        with _engine(cfg) as engine:
+            return _release_claim(engine, claim_id, resource_tokens,
+                                  _text(reason), agent_id)
 
     @tool()
     def closecheck(
@@ -741,10 +804,11 @@ def build_server(config: Config | None = None) -> MCPServer:
         evidence: str | list[str] | dict[str, Any] | None = None,
         to_status: str | None = None,
         agent_id: str | None = None,
+        human_order: bool = False,
     ) -> dict[str, Any]:
-        """Move a task to its next phase (plane-only). The status is set to the target phase's declared status (decision #14); to_status alone cancels the task."""
+        """Move task phase (plane). Cancel: human-order only, overrides gates/claims/pause/park, audited; transition(to_status='CANCEL', evidence='<verbatim human order>', human_order=True). Agents surface, never block."""
         with _engine(cfg) as engine:
-            return _transition(engine, task_id, phase, _text(evidence), to_status, agent_id)
+            return _transition(engine, task_id, phase, _text(evidence), to_status, agent_id, human_order)
 
     @tool()
     def request_review(
@@ -752,10 +816,15 @@ def build_server(config: Config | None = None) -> MCPServer:
         phase: str,
         reviewer: str | list[str] | dict[str, Any] | None = None,
         agent_id: str | None = None,
+        base_commit: str | None = None,
+        head_commit: str | None = None,
+        step_id: str | None = None,
+        previous_review_id: int | None = None,
+        human_order: bool = False,
     ) -> dict[str, Any]:
-        """Reserve a review slot and notify the reviewer (plane-only). The notice goes to recipient_role='reviewer' and carries review_id; then spawn(role='reviewer', ...) binds the slot."""
+        """Reserve review-subagent assignment (plane-only, review-subagent actor phases; human_order=True only on human's explicit mid-run review order, audited). Diff anchor base/head required form v2."""
         with _engine(cfg) as engine:
-            return _request_review(engine, task_id, phase, _text(reviewer), agent_id)
+            return _request_review(engine, task_id, phase, _text(reviewer), agent_id, base_commit, head_commit, step_id, previous_review_id, human_order)
 
     @tool()
     def prepare_delivery(
@@ -776,13 +845,21 @@ def build_server(config: Config | None = None) -> MCPServer:
         expires_at: str | list[str] | dict[str, Any] | None = None,
         release: bool = False,
         agent_id: str | None = None,
+        routed_to: str | None = None,
+        directive: str | list[str] | dict[str, Any] | None = None,
+        executor: str | None = None,
+        directive_phase: str | None = None,
     ) -> dict[str, Any]:
-        """Fill a human gate decision (plane-only on the MCP side; the board calls it as an unregistered caller). The decision starts HELD; with release=True it is filled AND released in one step (the board's Submit)."""
+        """Fill a human gate decision (plane-only on the MCP side; the board calls it as an unregistered caller). The decision starts HELD; with release=True it is filled AND released in one step (the board's Submit). routed_to (fix-routing) names the worker agent_id: a dead/stale routed_to is refused by name. directive is an optional duty riding the decision, scoped to one named executor (role or agent_id; routed_to counts): unnamed executor, a worker duty anchored to a phase the worker cannot claim (the plane phase pointer stays plane-side, never in the worker instruction), a reviewer duty outside the review seat, and a stale artifact-state claim are refused by name; the inbox entry goes to the executor's role only."""
         with _engine(cfg) as engine:
             return _fill_decision(engine, task_id, gate, verdict,
                                   decided_by=_text(decided_by),
                                   expires_at=_text(expires_at),
-                                  release=release, agent_id=agent_id)
+                                  release=release, agent_id=agent_id,
+                                  routed_to=routed_to,
+                                  directive=_text(directive),
+                                  executor=executor,
+                                  directive_phase=directive_phase)
 
     @tool()
     def release_decision(
@@ -814,7 +891,7 @@ def build_server(config: Config | None = None) -> MCPServer:
         content_ref: str | list[str] | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Submit a document artifact for a phase (worker-only). The worker must hold a claim for the task + phase. Commit-list artifacts (impl-commits, fix-commits, TEST_-commits) take the SHAs as a list or as a JSON array string. An artifact over the configured size budget (artifact_budget_chars) still records; the result carries a warning naming size vs budget — trim and resubmit, or keep only when evidence load requires it."""
+        """Submit a document artifact for a phase (worker-only). Document artifacts are inline only: content_ref is the full multiline document text, never a file path (worktree files are wiped at delivery). The worker must hold a claim for the task + phase. Commit-list artifacts (impl-commits, fix-commits, TEST_-commits) take the SHAs as a list or as a JSON array string. An artifact over the configured size budget (artifact_budget_chars) still records; the result carries a warning naming size vs budget — trim and resubmit, or keep only when evidence load requires it."""
         # The MCP SDK pre-parses a JSON-looking string into a list for any
         # field whose annotation is not exactly `str` (pre_parse_json), so
         # a commit list sent as '["abc123"]' arrives as ['abc123'] — accept
@@ -885,19 +962,34 @@ def build_server(config: Config | None = None) -> MCPServer:
         verdict: str,
         findings: list[dict[str, Any]] | None = None,
         agent_id: str | None = None,
+        run_id: str | None = None,
+        base_commit: str | None = None,
+        head_commit: str | None = None,
     ) -> dict[str, Any]:
-        """Record a review verdict (reviewer-only, slot-bound, no claim). Refused for the phase author (author conflict) and for a slot bound to another reviewer. Findings author Fn slots. The verdict is the gate verdict for the review phase."""
+        """Record review-subagent verdict (plane-called, run_id provenance, diff anchor). Findings author Fn as review-subagent:<run>."""
         with _engine(cfg) as engine:
-            return _record_review(engine, review_id, verdict, findings, agent_id)
+            return _record_review(engine, review_id, verdict, findings, agent_id, run_id, base_commit, head_commit)
+
+    @tool()
+    def pending_area(action: str, body: str | None = None, source: str = "idea", pending_id: int | None = None, decision: str | None = None, project_id: str | None = None, duplicate_of: int | None = None, agent_id: str | None = None) -> dict[str, Any]:
+        """Pending area (pre-task pool): action add/list/promote/dismiss/hold/duplicate. Promote creates intake task with provenance; nothing auto-promotes."""
+        from workflow_app.pending import add_pending, list_pending, decide_pending
+        with _engine(cfg) as engine:
+            if action == "add": return add_pending(engine, body or "", source=source, author=agent_id, project_id=project_id, actor=agent_id or "plane")
+            if action == "list": return {"items": list_pending(engine, project_id=project_id)}
+            if pending_id is None: raise ValueError("pending_area decision needs pending_id")
+            return decide_pending(engine, pending_id, decision or action, actor=agent_id or "human", duplicate_of=duplicate_of, project_id=project_id)
 
     @tool()
     def heartbeat(
         agent_id: str | None = None,
         held: bool | None = None,
+        handoff: str | None = None,
+        successor_note: str | None = None,
     ) -> dict[str, Any]:
-        """Record a heartbeat (any registered agent). The response carries node_paused: when your node is paused, finish the current step, write handoff state, report held=true, and drop to the IDLE ladder cap."""
+        """Heartbeat; shutdown: finish atomic step, clear cron, heartbeat(held=true,handoff=...,successor_note=<plane>) records handoff, sets node pause, removes registry row."""
         with _engine(cfg) as engine:
-            return _heartbeat(engine, agent_id, held=held)
+            return _heartbeat(engine, agent_id, held=held, handoff=handoff, successor_note=successor_note)
 
     @tool()
     def node_pause(

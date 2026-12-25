@@ -32,10 +32,11 @@ ROLE_TOOLS: dict[str, list[str]] = {
         "create_task(form, goal, ...)",
         "transition(task, phase, evidence)",
         "update_task",
-        "spawn(role, task, phase)",
+        "spawn(worker, task, phase)",
         "ratify(claim)",
         "closecheck(task)",
         "request_review(task, phase)",
+        "record_review(review_id, verdict, findings) — plane-called after your review-subagent reports; findings author Fn slots",
         "prepare_delivery(task-set)",
         "load_config(source)",
         "ack_decision(inbox entry addressed to the plane)",
@@ -62,14 +63,6 @@ ROLE_TOOLS: dict[str, list[str]] = {
         "update",
         "migrate",
         "guard_check(action, role)",
-    ],
-    "reviewer": [
-        "record_review(review_id, verdict, findings) — reviewer-only; findings author Fn slots",
-        "ask_qa",
-        "resolve_slot(task, F, ref, outcome) — author/escalate Fn slots; never fill your own",
-        "heartbeat(held) — node_paused rides the response; held=true reports wind-down done",
-        "ack_decision(decision)",
-        "ack_notice(notice addressed to the reviewer; bulk by notice_type/before)",
     ],
     "scoper": [
         "— no workflow tools; the scoper reads state and talks to the user —",
@@ -207,7 +200,8 @@ def _format_slot_policy(form: dict[str, Any]) -> list[str]:
 
 
 def compose_assembled_instruction(
-    engine: Engine, role: str, task_id: str | None = None
+    engine: Engine, role: str, task_id: str | None = None,
+    agent_id: str | None = None
 ) -> str:
     """Compose the assembled instruction for a role, optionally for a task."""
     template = _template(engine, role)
@@ -221,6 +215,14 @@ def compose_assembled_instruction(
         )
         if task is None:
             raise ValueError(f"no such task: {task_id!r}")
+        from workflow_app.roles import caller_project_id
+        declared = caller_project_id(engine, agent_id)
+        if declared and task.get("project_id") != declared:
+            raise ValueError(
+                f"cross-project read refused: task {task_id!r} is in project "
+                f"{task.get('project_id')!r}, caller declared {declared!r} — "
+                "assembled_for_task is project-scoped; helper exempt, "
+                "undeclared caller unscoped")
         parts += [f"**Task:** {task['task_id']}", f"**Project:** {task['project_id']}", ""]
     parts += ["## 1. Your role — " + role, "", template, ""]
     if task_id is not None:

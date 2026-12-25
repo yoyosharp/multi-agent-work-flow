@@ -44,12 +44,15 @@ PIPELINE_SLOTS = [
     "human-approval",
     "impl",
     "section-3-1",
+    "code-review",
     "fix",
     "unit-test",
     "test-result-review",
     "manual-test",
+    "smoke-test",
     "test-result-review",
     "final-review",
+    "re-scope",
     "done",
     "delivery-approval",
     "delivered",
@@ -66,7 +69,7 @@ L1_DECISION_STATES = {"HELD", "RELEASED"}
 # status the task holds during that phase). CANCEL is not a phase status
 # — a task reaches it by human order from PLANNED / IN_PROGRESS / IN_REVIEW,
 # not by a phase move.
-PHASE_STATUSES = {"PLANNED", "IN_PROGRESS", "IN_REVIEW", "DONE", "DELIVERED"}
+PHASE_STATUSES = {"PLANNED", "IN_PROGRESS", "IN_REVIEW", "WAITING_FOR_REVIEW", "DONE", "DELIVERED"}
 
 # A predicate looks like "<thing>.<field> = <VALUE>" (e.g. "test_result_review.verdict = PASS").
 _PREDICATE_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*=\s*([A-Z_]+)\s*$")
@@ -215,7 +218,46 @@ def validate_form(form: dict) -> None:
     if not form.get("done_criteria"):
         raise FormValidationError(f"form {form.get('form_id')!r} has no done_criteria")
     validate_slot_policy(form)
+    validate_step_schema(form)
     validate_phase_order(form["phases"])
     validate_phase_statuses(form)
     validate_references(form)
     validate_l1_predicates(form)
+
+
+ACTORS = {"worker", "plane", "human", "review-subagent", "plane+human"}
+
+def validate_step_schema(form):
+    """Form v2 typed step schema: step_id/actor/task/constraints/output/
+    evidence + skill pointers + free-text escape. Absent = grandfathered."""
+    seen=set()
+    for e in form.get("phases",[]):
+        if "step_id" not in e and "actor" not in e: continue
+        sid=e.get("step_id")
+        if not sid or sid in seen: raise FormValidationError(f"step_id missing/duplicate: {sid!r}")
+        seen.add(sid)
+        if e.get("actor") not in ACTORS: raise FormValidationError(f"step {sid}: unknown actor {e.get('actor')!r}")
+        for k in ("task","constraints","output","evidence"):
+            if k not in e: raise FormValidationError(f"step {sid}: missing typed field {k}")
+        for ptr in e.get("skill_pointers",[]):
+            if not str(ptr).startswith("skill:"): raise FormValidationError(f"step {sid}: bad skill pointer {ptr!r}")
+        for var in e.get("variables",[]):
+            if not var.get("name") or var.get("type") not in ("string","number","boolean","enum"):
+                raise FormValidationError(f"step {sid}: bad typed variable {var!r}")
+
+def render_step_instruction(entry, bindings=None):
+    """Golden-render a typed step; ${var} / ${var:default} binding."""
+    bindings=bindings or {}
+    def sub(text):
+        def rep(m):
+            name,default=m.group(1),m.group(2)
+            if name in bindings: return str(bindings[name])
+            if default is not None: return default
+            raise FormValidationError(f"missing required variable {name}")
+        return re.sub(r"\$\{([A-Za-z0-9_]+)(?::([^}]*))?\}",rep,str(text))
+    lines=[f"STEP {entry.get('step_id')} {entry.get('phase')} actor={entry.get('actor')}",
+           f"TASK: {sub(entry.get('task',''))}",f"CONSTRAINTS: {sub(entry.get('constraints',''))}",
+           f"OUTPUT: {sub(entry.get('output',''))}",f"EVIDENCE: {sub(entry.get('evidence',''))}"]
+    if entry.get("skill_pointers"): lines.append("SKILLS: "+", ".join(entry["skill_pointers"]))
+    if entry.get("free_text"): lines.append(f"NOTE: {sub(entry['free_text'])}")
+    return "\n".join(lines)

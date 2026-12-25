@@ -22,20 +22,22 @@ held on a paused node is not queued, resumed while held queues the
 pick-back-up.
 
 Push is event-driven, no backoff ladder (user ruling 2026-12-22):
-queue exactly once per pending-signature change, never re-queue the
-same signature on later heartbeats however much time passes. State
-persists on the agents row (wake_pending_key = signature last
-attempted, wake_queue_count = attempts for that signature,
-wake_last_queued_at = delivery time for that signature, NULL while
-undelivered) so a daemon restart does not re-queue. A failed attempt
-is not delivery: retry next heartbeat, capped at MAX_QUEUE_FAILURES
-consecutive failures per signature, then stop until the signature
-changes.
+queue once per new pending high-water mark or work/pause state change,
+never re-queue the same signature on later heartbeats however much time
+passes. Acknowledgement lowers pending counts but does not create new
+work, so it must not queue another wake. State persists on the agents
+row (wake_pending_key = signature last attempted, wake_queue_count =
+attempts for that signature, wake_last_queued_at = delivery time for
+that signature, NULL while undelivered) so a daemon restart does not
+re-queue. A failed attempt is not delivery: retry next heartbeat, capped
+at MAX_QUEUE_FAILURES consecutive failures per signature, then stop
+until the signature changes.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 import shutil
 import subprocess
 from typing import Any, Callable
@@ -51,9 +53,30 @@ QUEUE_TIMEOUT_SECONDS = 30
 MAX_QUEUE_FAILURES = 5
 
 # Roles that get queued. Helper is human-bound maintenance, never woken.
-WAKE_ROLES = ("plane", "worker", "scoper", "reviewer")
+WAKE_ROLES = ("plane", "worker", "scoper")
 
 Runner = Callable[[list[str]], Any]
+
+_WAKE_KEY_V2_RE = re.compile(
+    r"^v2\|n(\d+)\|i(\d+)\|c(\d+)\|p[01]h[01]$"
+)
+_WAKE_KEY_V1_RE = re.compile(
+    r"^n\d+:(None|\d+)\|i\d+:(None|\d+)\|c([01])\|p[01]h[01]$"
+)
+
+
+def _previous_wake_marks(raw_key: Any) -> tuple[int, int, int]:
+    """Return the last-delivered notice/inbox/claim high-water marks."""
+    key = str(raw_key or "")
+    match = _WAKE_KEY_V2_RE.match(key)
+    if match:
+        return int(match.group(1)), int(match.group(2)), int(match.group(3))
+    match = _WAKE_KEY_V1_RE.match(key)
+    if match:
+        notice = 0 if match.group(1) == "None" else int(match.group(1))
+        inbox = 0 if match.group(2) == "None" else int(match.group(2))
+        return notice, inbox, int(match.group(3))
+    return 0, 0, 0
 
 
 def _config_value(engine: Engine, key: str) -> Any:
@@ -83,10 +106,11 @@ def _codex_binary(engine: Engine) -> str | None:
 def _pending(engine: Engine, agent: dict[str, Any]) -> dict[str, Any]:
     """Pending wake-worthy rows for this agent + pause state.
 
-    Returns counts/max-ids (the pending signature) and whether a wake
-    is needed at all."""
+    Returns the current counts/high-water ids and whether a wake is
+    needed at all. The caller combines the ids with the previously
+    delivered marks so acknowledgements do not retrigger a wake."""
     role = agent["role"]
-    task_id = agent.get("task_id") if role in ("worker", "reviewer") else None
+    task_id = agent.get("task_id") if role == "worker" else None
     project_id = agent.get("project_id")
 
     def scoped(table: str, extra: str) -> dict[str, Any]:
@@ -125,27 +149,31 @@ def _pending(engine: Engine, agent: dict[str, Any]) -> dict[str, Any]:
     pause_wake = (paused and not held) or (not paused and held)
     held_on_paused = paused and held
 
-    claim = False
+    claim_max = 0
     if role == "worker" and task_id and not held_on_paused:
         row = engine.fetchone(
-            "SELECT COUNT(*) AS n FROM claims "
-            "WHERE task_id = %s AND status = 'EXECUTING'",
-            (task_id,),
+            "SELECT MAX(claim_id) AS max_id FROM claims "
+            "WHERE task_id = %s AND worker_id = %s "
+            "AND status = 'EXECUTING'",
+            (task_id, agent["agent_id"]),
         )
-        claim = bool((row or {}).get("n"))
+        claim_max = int((row or {}).get("max_id") or 0)
 
-    needed = bool(notices["n"] or inbox["n"] or claim or pause_wake)
+    needed = bool(notices["n"] or inbox["n"] or claim_max or pause_wake)
     if held_on_paused:
         # Wound down already; only the resume queues (pause_wake is
         # False here by construction, pending rows wait for resume).
         needed = False
-    signature = (
-        f"n{notices['n']}:{notices['max_id']}"
-        f"|i{inbox['n']}:{inbox['max_id']}"
-        f"|c{int(claim)}|p{int(paused)}h{int(held)}"
-    )
-    return {"needed": needed, "signature": signature,
-            "notices": notices["n"], "inbox": inbox["n"]}
+    return {
+        "needed": needed,
+        "notices": notices["n"],
+        "inbox": inbox["n"],
+        "notice_max": int(notices["max_id"] or 0),
+        "inbox_max": int(inbox["max_id"] or 0),
+        "claim_max": claim_max,
+        "paused": paused,
+        "held": held,
+    }
 
 
 def _default_runner(argv: list[str]) -> Any:
@@ -193,7 +221,16 @@ def queue_codex_wakes(
         pending = _pending(engine, agent)
         if not pending["needed"]:
             continue
-        same_signature = agent.get("wake_pending_key") == pending["signature"]
+        prev_notice, prev_inbox, prev_claim = _previous_wake_marks(
+            agent.get("wake_pending_key")
+        )
+        signature = (
+            f"v2|n{max(prev_notice, pending['notice_max'])}"
+            f"|i{max(prev_inbox, pending['inbox_max'])}"
+            f"|c{max(prev_claim, pending['claim_max'])}"
+            f"|p{int(pending['paused'])}h{int(pending['held'])}"
+        )
+        same_signature = agent.get("wake_pending_key") == signature
         attempts = int(agent.get("wake_queue_count") or 0) if same_signature else 0
         if same_signature and agent.get("wake_last_queued_at") is not None:
             continue  # already delivered for this signature; event done
@@ -239,7 +276,7 @@ def queue_codex_wakes(
             "wake_queue_count = %s, wake_pending_key = %s "
             "WHERE agent_id = %s",
             (now if result["queued"] else None, attempts + 1,
-             pending["signature"], agent["agent_id"]),
+             signature, agent["agent_id"]),
         )
         results.append(result)
     return results

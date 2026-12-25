@@ -133,6 +133,7 @@ table.grid .goal-cell {{ color: #475569; max-width: 340px; }}
 .pill-planned {{ color: #475569; border-color: #CBD5E1; background: #F8FAFC; }}
 .pill-in-progress {{ color: #1D4ED8; border-color: #BFDBFE; background: #EFF6FF; }}
 .pill-in-review {{ color: #6D28D9; border-color: #DDD6FE; background: #F5F3FF; }}
+.pill-waiting-for-review {{ color: #92400E; border-color: #FDE68A; background: #FFFBEB; }}
 .pill-done {{ color: #166534; border-color: #BBF7D0; background: #F0FDF4; }}
 .pill-delivered {{ color: #FFFFFF; border-color: #16A34A; background: #16A34A; }}
 .pill-cancel {{ color: #991B1B; border-color: #FECACA; background: #FEF2F2; }}
@@ -251,6 +252,7 @@ html[data-theme="dark"] .chip-on {{ background: #2563EB; border-color: #2563EB; 
 html[data-theme="dark"] .pill-planned {{ color: #94A3B8; border-color: #334155; background: #1E293B; }}
 html[data-theme="dark"] .pill-in-progress {{ color: #DBEAFE; border-color: #1E3A8A; background: #1E3A8A; }}
 html[data-theme="dark"] .pill-in-review {{ color: #FDE68A; border-color: #78350F; background: #78350F; }}
+html[data-theme="dark"] .pill-waiting-for-review {{ color: #FDE68A; border-color: #78350F; background: #451A03; }}
 html[data-theme="dark"] .pill-done {{ color: #BBF7D0; border-color: #14532D; background: #14532D; }}
 html[data-theme="dark"] .pill-cancel {{ color: #FECACA; border-color: #7F1D1D; background: #7F1D1D; }}
 html[data-theme="dark"] .pill-on-stale {{ color: #FDE68A; border-color: #78350F; background: #451A03; }}
@@ -351,8 +353,8 @@ def _migration_warning(engine: Engine) -> str:
     )
 
 
-ALL_STATUSES = ("PLANNED", "IN_PROGRESS", "IN_REVIEW", "DONE",
-                "DELIVERED", "CANCEL", "ON_STALE")
+ALL_STATUSES = ("PLANNED", "IN_PROGRESS", "IN_REVIEW", "WAITING_FOR_REVIEW",
+                "DONE", "DELIVERED", "CANCEL", "ON_STALE")
 DEFAULT_STATUSES = tuple(s for s in ALL_STATUSES if s not in ("DELIVERED", "CANCEL"))
 
 
@@ -472,7 +474,10 @@ def _artifact_slot_html(task_id: str, index: int, current: int, phase: str,
         note = " — not yet owed" if index > current else " — missing"
         return state, (f'<li>{chip} {_escape(name)}{phase_text}'
                        f'<span class="art-age">{note}</span></li>')
-    extra = ""
+    size = row.get("size_chars")
+    size_chip = (f' <span class="art-size{" art-over" if size and size>8000 else ""}">'
+                 f'{size:,}/8,000 chars</span>') if size is not None else ""
+    extra = size_chip
     if state == ART_FRESH:
         extra = f' <span class="art-age">{_age_text(row.get("updated_at") or row.get("created_at"))}</span>'
     elif state == ART_FILLED and row.get("phase") != phase:
@@ -491,10 +496,16 @@ def _park_resume_form(task: dict[str, Any]) -> str:
     if task["status"] == "ON_STALE":
         return (f"<form method=\"post\" action=\"/tasks/{task_id}/resume\">"
                 "<input type=\"submit\" value=\"Resume\"></form>")
-    if task["status"] in ("PLANNED", "IN_PROGRESS", "IN_REVIEW", "DONE"):
+    cancel = ""
+    if task["status"] != "CANCEL":
+        cancel = (f"<form method=\"post\" action=\"/tasks/{task_id}/cancel\">"
+                  "<input name=\"evidence\" placeholder=\"human cancel order\" required>"
+                  "<input type=\"submit\" value=\"Cancel (human order)\"></form>")
+    if task["status"] in ("PLANNED", "IN_PROGRESS", "IN_REVIEW",
+                          "WAITING_FOR_REVIEW", "DONE"):
         return (f"<form method=\"post\" action=\"/tasks/{task_id}/park\">"
-                "<input type=\"submit\" value=\"Park (ON_STALE)\"></form>")
-    return ""
+                "<input type=\"submit\" value=\"Park (ON_STALE)\"></form>") + cancel
+    return cancel
 
 
 def _task_list_html(engine: Engine, query: dict[str, list[str]]) -> str:
@@ -715,7 +726,8 @@ def _phase_cards(engine: Engine, task: dict[str, Any]) -> str:
     task_id = task["task_id"]
 
     artifacts = engine.fetchall(
-        """SELECT artifact_id, name, phase, kind, created_at, updated_at
+        """SELECT artifact_id, name, phase, kind, created_at, updated_at,
+                  length(COALESCE(content_ref,'')) AS size_chars
            FROM artifacts WHERE task_id = %s ORDER BY artifact_id""",
         (task_id,),
     )
@@ -1475,7 +1487,8 @@ def _status_strip_html(engine: Engine) -> str:
     gates = engine.fetchone(
         "SELECT COUNT(*) AS n FROM decisions WHERE status = 'HELD'")
     review = engine.fetchone(
-        "SELECT COUNT(*) AS n FROM tasks WHERE status = 'IN_REVIEW'")
+        "SELECT COUNT(*) AS n FROM tasks WHERE status IN "
+        "('IN_REVIEW', 'WAITING_FOR_REVIEW')")
     gate_n = gates["n"] if gates else 0
     review_n = review["n"] if review else 0
     return (
@@ -1629,6 +1642,55 @@ def _node_pause_html(engine: Engine, node_id: str | None) -> str:
             f"<th>Held at</th></tr>{rows}</table>")
 
 
+def _pending_inbox_html(engine: Engine) -> str:
+    """Pending inbox (migration 0039): pre-task items awaiting one
+    decision — promote (creates the intake task), hold, dismiss, or
+    duplicate of another item. Minimal: add form + one decide form
+    per open item; the decision logic is pending.decide_pending."""
+    from workflow_app.pending import list_pending
+
+    add_form = (
+        '<form method="post" action="/pending">'
+        '<label>New item <input type="text" name="body" size="60"></label> '
+        '<label>Project <input type="text" name="project_id" size="16"></label> '
+        '<input type="submit" value="Add to pending"></form>'
+    )
+    try:
+        items = list_pending(engine)
+    except Exception as exc:  # noqa: BLE001 — pre-0039 DB: no pending area yet
+        return add_form + f"<p>Pending inbox unavailable: {_escape(exc)}</p>"
+    if not items:
+        return add_form + "<p>No pending items.</p>"
+    parts = [add_form,
+             '<table class="grid"><tr><th>#</th><th>State</th><th>Source</th>'
+             "<th>Author</th><th>Project</th><th>Item</th><th>Added</th>"
+             "<th>Decide</th></tr>"]
+    for item in items:
+        pid = item["pending_id"]
+        parts.append(
+            f"<tr><td>#{pid}</td><td>{_escape(item['state'])}</td>"
+            f"<td>{_escape(item.get('source') or '')}</td>"
+            f"<td>{_escape(item.get('author') or '')}</td>"
+            f"<td>{_escape(item.get('project_id') or '')}</td>"
+            f"<td>{_trunc(item.get('body') or '')}</td>"
+            f"<td>{_escape(item.get('created_at') or '')}</td>"
+            f'<td><form method="post" action="/pending/{pid}/decide">'
+            '<select name="decision">'
+            '<option value="promote">promote</option>'
+            '<option value="hold">hold</option>'
+            '<option value="dismiss">dismiss</option>'
+            '<option value="duplicate">duplicate of</option></select> '
+            f'<input type="text" name="project_id" size="12" '
+            f'value="{_escape(item.get("project_id") or "")}" '
+            'title="project (promote)"> '
+            '<input type="text" name="duplicate_of" size="6" '
+            'title="duplicate of pending #"> '
+            '<input type="submit" value="Decide"></form></td></tr>'
+        )
+    parts.append("</table>")
+    return "\n".join(parts)
+
+
 def _dashboard_html(engine: Engine, query: dict[str, list[str]],
                     node_id: str | None = None) -> str:
     """The Dashboard: the old contents first, as-is, in one page —
@@ -1643,6 +1705,8 @@ def _dashboard_html(engine: Engine, query: dict[str, list[str]],
         _task_list_html(engine, query),
         '<h2 id="gates">Pending gates</h2>',
         _pending_gates_html(engine),
+        '<h2 id="pending">Pending inbox</h2>',
+        _pending_inbox_html(engine),
         '<div id="summary">',
         _summary_html(engine, query),
         "</div>",
@@ -2400,6 +2464,11 @@ class BoardHandler(BaseHTTPRequestHandler):
                 task_id = parsed.path.split("/")[2]
                 park_task(engine, task_id, actor="human")
                 self._redirect(f"/tasks/{task_id}")
+            elif parsed.path.startswith("/tasks/") and parsed.path.endswith("/cancel"):
+                from workflow_app.plane import transition as _transition
+                task_id = parsed.path.split("/")[2]
+                _transition(engine, task_id, to_status="CANCEL", evidence=form.get("evidence","human board cancel"), agent_id="human", human_order=True)
+                self._redirect(f"/tasks/{task_id}")
             elif parsed.path.startswith("/tasks/") and parsed.path.endswith("/resume"):
                 task_id = parsed.path.split("/")[2]
                 resume_task(engine, task_id, actor="human")
@@ -2412,12 +2481,38 @@ class BoardHandler(BaseHTTPRequestHandler):
                 task_id = parsed.path.split("/")[2]
                 phase = form.get("phase", "")
                 role = form.get("role", "worker")
-                if role not in ("worker", "reviewer"):
-                    raise ValueError(f"board spawn role must be worker or reviewer, got {role!r}")
+                if role not in ("worker",):
+                    raise ValueError(f"board spawn role must be worker (review = review-subagent), got {role!r}")
                 spawn_tool(engine, role, task_id, phase,
                            node_id=_this_node_id(self.config),
                            human_spawn=True)
                 self._redirect(f"/tasks/{task_id}")
+            elif parsed.path.startswith("/agents/") and parsed.path.endswith("/deregister"):
+                from workflow_app.roles import force_deregister
+                force_deregister(engine, parsed.path.split("/")[2], actor="human")
+                self._redirect("/")
+            elif parsed.path == "/pending":
+                # Pending inbox add (human action).
+                from workflow_app.pending import add_pending
+
+                add_pending(engine, form.get("body", ""), source="board",
+                            author="human",
+                            project_id=form.get("project_id") or None,
+                            actor="human")
+                self._redirect("/#pending")
+            elif parsed.path.startswith("/pending/") and parsed.path.endswith("/decide"):
+                # Pending inbox decide: promote / hold / dismiss /
+                # duplicate (human action; promote creates the task).
+                from workflow_app.pending import decide_pending
+
+                pending_id = int(parsed.path.split("/")[2])
+                duplicate_of = form.get("duplicate_of") or None
+                decide_pending(
+                    engine, pending_id, form.get("decision", ""),
+                    actor="human",
+                    duplicate_of=int(duplicate_of) if duplicate_of else None,
+                    project_id=form.get("project_id") or None)
+                self._redirect("/#pending")
             elif parsed.path in ("/node/pause", "/node/resume"):
                 # Node pause (human action): wind this node down cleanly
                 # or release it. Human board actions are never refused

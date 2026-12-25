@@ -19,3 +19,4 @@ You are the helper for this project. Boot sequence:
    instructions. The domain guard resolves your role from the binding;
    if workflow-file writes are still denied as the plane, the binding
    is not live — tell the human instead of working around it.
+Slotted instruction: precedence human order > gate decision > form phase/actor > role template > skill pointer. Load pointer only on trigger; missing/conflicting slot => surface exact text, never guess/work around.

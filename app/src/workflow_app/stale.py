@@ -28,7 +28,8 @@ from __future__ import annotations
 from typing import Any
 
 from workflow_app.audit import record_audit
-from workflow_app.db import Engine, now_epoch, parse_json, use_actor
+from workflow_app.db import Engine, epoch_to_iso, now_epoch, parse_json, use_actor
+from workflow_app.notices import emit_notice
 
 PARKED_STATUS = "ON_STALE"
 FINAL_STATUSES = ("DELIVERED", "CANCEL")
@@ -74,6 +75,46 @@ def phase_derived_status(engine: Engine, task: dict[str, Any]) -> str:
             if entry.get("phase") == task.get("phase") and entry.get("status"):
                 return str(entry["status"])
     return "IN_PROGRESS"
+
+
+def adjudicated_status_update(
+    engine: Engine, task_id: str, actor: str | None, via: str
+) -> str | None:
+    """Adjudication landed: a WAITING_FOR_REVIEW task returns to its
+    phase-declared status (7.0.6 forms v2/v3).
+
+    Called from record_review (review-subagent verdict) and _release_row
+    (a released human gate decision — the board's Submit) inside the
+    caller's transaction. WAITING_FOR_REVIEW is the *await* state a
+    worker's artifact submit stamps (worker.submit_artifact); once the
+    adjudication is in, that wait is over and the status must say so:
+    a work phase (plan/impl/fix/unit-test/smoke-test) returns to
+    IN_PROGRESS — verdict adjudicated, awaiting the plane's routing/
+    transition. A phase that itself declares WAITING_FOR_REVIEW (the
+    *-review and human-approval phases) is a no-op: the leaving
+    transition is the move that changes it.
+
+    Conditional UPDATE (guarded on the exact status read, the park_task
+    pattern): losing a race is a clean no-op, never an error. Returns
+    the new status when it flipped, None otherwise.
+    """
+    task = _task(engine, task_id)
+    if task is None or task["status"] != "WAITING_FOR_REVIEW":
+        return None
+    derived = phase_derived_status(engine, task)
+    if derived == "WAITING_FOR_REVIEW":
+        return None
+    moved = engine.execute(
+        "UPDATE tasks SET status = %s, last_action_at = %s "
+        "WHERE task_id = %s AND status = 'WAITING_FOR_REVIEW'",
+        (derived, now_epoch(), task_id),
+    )
+    if not moved:
+        return None
+    record_audit(engine, "task", task_id,
+                 f"status:adjudicated:{via}:WAITING_FOR_REVIEW->{derived}",
+                 actor or "system")
+    return derived
 
 
 def _ladder_stale_after_minutes(engine: Engine) -> int:
@@ -251,3 +292,116 @@ def mark_stale_tasks(engine: Engine, now: int | None = None) -> list[str]:
                              "park:on_stale:auto", "system")
                 parked.append(task["task_id"])
     return parked
+
+
+# ---------------------------------------------------------------------------
+# Dead-agent clear — the heartbeat reaper for agents rows.
+#
+# A registered agent whose heartbeat is stale beyond ladder.stale_after
+# (config, minutes, default 30 — the same threshold that defines "live"
+# everywhere else) is dead: its session is gone and the row only
+# misleads liveness reads (a stale plane still reads as registered, a
+# stale worker still shows in status). The heartbeat loop deletes the
+# row, audited, with a notice to the plane so the disappearance is a
+# signal, not something discovered by re-reading state.
+#
+# Four guards, all must hold before a row is cleared:
+# - not the helper: the binding is human-owned (board/CLI pid bind)
+#   and only the human unbinds it — a quiet helper is not a dead one;
+# - node not paused: a paused node's agents are wound down on purpose
+#   and expected to go stale; clearing them would erase the held/stale
+#   picture the human is watching to judge a clean shutdown;
+# - no holding claim (DECLARED / EXECUTING): the claim is live work
+#   ownership — clearing its worker would orphan it. The claim must
+#   be released/revoked/expired by its own path first, then the row
+#   clears on a later pass;
+# - its task is not WAITING_FOR_REVIEW: the seat is expected back for
+#   the review arc (reviewer/author), so the row stays as the anchor
+#   for that wait even while the heartbeat is stale.
+#
+# An agent that never heartbeated (last_heartbeat NULL) is not cleared:
+# there is no staleness evidence, and registration paths that bind
+# without a heartbeat (helper-style) must not be reaped on a guess.
+#
+# Idempotent across nodes: the DELETE re-checks every guard plus the
+# exact heartbeat read, so a heartbeat that lands between the scan and
+# the delete (the agent was only asleep) saves the row, and when two
+# nodes race the same dead row only the winner audits + notifies.
+# ---------------------------------------------------------------------------
+
+WAITING_FOR_REVIEW_STATUS = "WAITING_FOR_REVIEW"
+
+
+def _dead_agent_guards(alias: str = "a") -> str:
+    """The guard predicates shared by the scan and the conditional
+    DELETE, so the two can never drift apart."""
+    return f"""
+        AND ({alias}.role IS NULL OR {alias}.role <> 'helper')
+        AND NOT EXISTS (
+            SELECT 1 FROM nodes n
+            WHERE n.node_id = {alias}.node_id AND n.paused)
+        AND NOT EXISTS (
+            SELECT 1 FROM claims c
+            WHERE c.worker_id = {alias}.agent_id
+              AND c.status = ANY(%s))
+        AND NOT EXISTS (
+            SELECT 1 FROM tasks t
+            WHERE t.task_id = {alias}.task_id
+              AND t.status = %s)
+    """
+
+
+def clear_dead_agents(engine: Engine, now: int | None = None) -> list[str]:
+    """Delete dead agents rows (see the guard list above).
+
+    Returns the agent ids cleared by this pass. Each clear is one
+    transaction: conditional DELETE + audit row + plane notice
+    (notice_type ``agent_cleared``) — all three or none.
+    """
+    use_actor("system")
+    now = now if now is not None else now_epoch()
+    stale_after = _ladder_stale_after_minutes(engine)
+    # Live = heartbeat age <= stale_after (plane._worker_is_live), so
+    # dead is strictly beyond it: last_heartbeat < now - stale_after.
+    threshold = now - stale_after * 60
+    guard_params = [list(HOLDING_CLAIM_STATUSES), WAITING_FOR_REVIEW_STATUS]
+    candidates = engine.fetchall(
+        f"""SELECT a.agent_id, a.role, a.task_id, a.node_id,
+                   a.last_heartbeat
+            FROM agents a
+            WHERE a.last_heartbeat IS NOT NULL
+              AND a.last_heartbeat < %s
+              {_dead_agent_guards()}
+            ORDER BY a.last_heartbeat""",
+        [threshold] + guard_params,
+    )
+    cleared: list[str] = []
+    for agent in candidates:
+        with engine.transaction():
+            deleted = engine.execute(
+                f"""DELETE FROM agents a
+                    WHERE a.agent_id = %s
+                      AND a.last_heartbeat IS NOT DISTINCT FROM %s
+                      AND a.last_heartbeat < %s
+                      {_dead_agent_guards()}""",
+                [agent["agent_id"], agent["last_heartbeat"], threshold]
+                + guard_params,
+            )
+            if not deleted:
+                continue  # revived, guarded since the scan, or raced
+            record_audit(engine, "agent", agent["agent_id"],
+                         "clear:dead", "system")
+            emit_notice(
+                engine, agent.get("task_id"), "plane", "agent_cleared",
+                {
+                    "event": "agent_cleared",
+                    "agent_id": agent["agent_id"],
+                    "role": agent.get("role"),
+                    "task_id": agent.get("task_id"),
+                    "node_id": agent.get("node_id"),
+                    "last_heartbeat": epoch_to_iso(agent["last_heartbeat"]),
+                    "stale_after_minutes": stale_after,
+                },
+            )
+            cleared.append(agent["agent_id"])
+    return cleared

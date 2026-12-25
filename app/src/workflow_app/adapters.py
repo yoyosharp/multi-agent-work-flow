@@ -36,6 +36,7 @@ from typing import Any
 from workflow_app.bootstrap import BOOT_INSTRUCTION
 from workflow_app.db import Engine, now_epoch, parse_json, use_actor
 from workflow_app.roles import (
+    REVIEWER_ROLE_REFUSAL,
     agent_from_cmdline,
     pid_alive,
     proc_cmdline,
@@ -240,7 +241,7 @@ class ClaudeAdapter(Adapter):
     harness = "claude"
 
     def _command(self, prompt: str, cwd: str) -> list[str]:
-        return ["claude", "--print", "--output-format", "stream-json", prompt]
+        return ["claude", "--print", "--verbose", "--output-format", "stream-json", "--allowedTools", "mcp__workflow", "--", prompt]
 
     def spawn(
         self, role: str, task_id: str, phase: str, prompt: str, cwd: str, log_dir: str
@@ -260,8 +261,12 @@ class ClaudeAdapter(Adapter):
             "--resume",
             session_id,
             "--print",
+            "--verbose",
             "--output-format",
             "stream-json",
+            "--allowedTools",
+            "mcp__workflow",
+            "--",
             prompt,
         ]
         proc = _launch(command, cwd, log)
@@ -282,30 +287,12 @@ def build_worker_prompt(
 ) -> str:
     """The spawn prompt: the minimal boot instruction + the assignment.
 
-    Role branch: a reviewer is slot-bound and never claims — its prompt
-    names the review slot and the verdict shape, with no claim
-    instruction (claim is worker-only; telling a reviewer to claim was
-    the wrong-tool-use class baked into the boot prompt).
+    Worker spawn only: there is no reviewer role to spawn — review is
+    the plane's review-subagent (a plane subagent) and record_review
+    is plane-called, so a reviewer prompt is refused by name.
     """
     if role == "reviewer":
-        slot = f" review_id {review_id}" if review_id is not None else ""
-        return (
-            BOOT_INSTRUCTION
-            + f"\n\nYour assignment: role reviewer, task {task_id} (form "
-            f"{form_id}, version {form_version}), phase {phase},{slot}. "
-            "Call declare_role with role 'reviewer' and that task_id. "
-            "Do NOT claim — claim is worker-only and a reviewer holds no "
-            "claim; you are bound to the review slot. Read the task and "
-            "the phase artifacts, verify the anchors within the brief's "
-            "budget, then record the verdict with record_review"
-            + (f"(review_id={review_id}, verdict='PASS'|'FAIL', findings=[...])"
-               if review_id is not None else
-               "(review_id from the review_requested notice, "
-               "verdict='PASS'|'FAIL', findings=[...])")
-            + ". Findings author Fn slots (author = you; you never fill "
-            "them). Mark items not reached NOT-VERIFIED. You are "
-            "read-only: writes only under 0.scratch/."
-        )
+        raise AdapterError(REVIEWER_ROLE_REFUSAL)
     return (
         BOOT_INSTRUCTION
         + f"\n\nYour assignment: role {role}, task {task_id} (form {form_id}, "
@@ -382,10 +369,13 @@ def check_spawn_exec(
     )
     notice_id = None
     if notify:
+        pending_spawn = engine.fetchone("SELECT COUNT(*) AS n FROM notices WHERE notice_type='spawn' AND is_pending")
+        if not pending_spawn or not pending_spawn.get("n"):
+            return {"available": False, "harness": harness, "exec": None, "message": message, "notice_id": None, "skipped": "no pending spawn"}
         use_actor("system")
         for row in engine.fetchall(
             """SELECT notice_id, body FROM notices
-               WHERE notice_type = 'spawn_unavailable' AND is_pending"""
+               WHERE notice_type = 'spawn_unavailable'"""
         ):
             body = parse_json(row.get("body")) or {}
             if isinstance(body, dict) and body.get("harness") == harness \
@@ -557,6 +547,11 @@ def consume_spawn_notices(
             )
 
         attempts = int(notice.get("spawn_attempts") or body.get("attempts") or 0)
+        if role == "reviewer":
+            # Legacy spawn notice: no reviewer role to spawn, and a
+            # retry can never fix that — dead-letter at once, by name.
+            _finish("dead_letter", REVIEWER_ROLE_REFUSAL, attempts)
+            continue
         # Cancel when the target phase has closed.
         task_row = engine.fetchone(
             """SELECT phase, status, form_id, form_version FROM tasks
@@ -614,6 +609,11 @@ def consume_spawn_notices(
                 role, task_id, phase, form_id, form_version,
                 review_id=int(review_id) if review_id is not None else None)
             result = adapter.spawn(role, task_id, phase, prompt, cwd, log_dir)
+            if result.pid:
+                try:
+                    os.kill(int(result.pid), 0)
+                except OSError:
+                    raise AdapterError(f"spawned child pid {result.pid} not alive; spawn not consumed")
             body.update({
                 "pid": result.pid,
                 "session_id": result.session_id,
