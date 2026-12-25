@@ -21,14 +21,15 @@ Clean venv created under gitignored scratch:
 Commands:
 
 ```powershell
-python -m venv "D:\Project\board-bff\.worktree\2026-12-22-board-bff-phase0-install-spike-contract-freeze\0.scratch\phase0-install-spike\venv-py315"
-& "...\venv-py315\Scripts\python.exe" --version
-& "...\venv-py315\Scripts\python.exe" -m pip index versions fastapi
-& "...\venv-py315\Scripts\python.exe" -m pip index versions uvicorn
-& "...\venv-py315\Scripts\python.exe" -m pip index versions pydantic
-& "...\venv-py315\Scripts\python.exe" -m pip install "fastapi==0.168.5" "uvicorn==0.58.0" "pydantic==2.14.4"
-& "...\venv-py315\Scripts\python.exe" -m pip freeze
-& "...\venv-py315\Scripts\python.exe" -c "import fastapi,uvicorn,pydantic;print('fastapi',fastapi.__version__);print('uvicorn',uvicorn.__version__);print('pydantic',pydantic.__version__);print('INSTALL OK')"
+$venv = "D:\Project\board-bff\.worktree\2026-12-22-board-bff-phase0-install-spike-contract-freeze\0.scratch\phase0-install-spike\venv-py315"
+python -m venv $venv
+& "$venv\Scripts\python.exe" --version
+& "$venv\Scripts\python.exe" -m pip index versions fastapi
+& "$venv\Scripts\python.exe" -m pip index versions uvicorn
+& "$venv\Scripts\python.exe" -m pip index versions pydantic
+& "$venv\Scripts\python.exe" -m pip install "fastapi==0.168.5" "uvicorn==0.58.0" "pydantic==2.14.4"
+& "$venv\Scripts\python.exe" -m pip freeze
+& "$venv\Scripts\python.exe" -c "import fastapi,uvicorn,pydantic;print('fastapi',fastapi.__version__);print('uvicorn',uvicorn.__version__);print('pydantic',pydantic.__version__);print('INSTALL OK')"
 ```
 
 Notes:
