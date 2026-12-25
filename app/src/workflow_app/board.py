@@ -133,6 +133,7 @@ table.grid .goal-cell {{ color: #475569; max-width: 340px; }}
 .pill-planned {{ color: #475569; border-color: #CBD5E1; background: #F8FAFC; }}
 .pill-in-progress {{ color: #1D4ED8; border-color: #BFDBFE; background: #EFF6FF; }}
 .pill-in-review {{ color: #6D28D9; border-color: #DDD6FE; background: #F5F3FF; }}
+.pill-waiting-for-review {{ color: #92400E; border-color: #FDE68A; background: #FFFBEB; }}
 .pill-done {{ color: #166534; border-color: #BBF7D0; background: #F0FDF4; }}
 .pill-delivered {{ color: #FFFFFF; border-color: #16A34A; background: #16A34A; }}
 .pill-cancel {{ color: #991B1B; border-color: #FECACA; background: #FEF2F2; }}
@@ -251,6 +252,7 @@ html[data-theme="dark"] .chip-on {{ background: #2563EB; border-color: #2563EB; 
 html[data-theme="dark"] .pill-planned {{ color: #94A3B8; border-color: #334155; background: #1E293B; }}
 html[data-theme="dark"] .pill-in-progress {{ color: #DBEAFE; border-color: #1E3A8A; background: #1E3A8A; }}
 html[data-theme="dark"] .pill-in-review {{ color: #FDE68A; border-color: #78350F; background: #78350F; }}
+html[data-theme="dark"] .pill-waiting-for-review {{ color: #FDE68A; border-color: #78350F; background: #451A03; }}
 html[data-theme="dark"] .pill-done {{ color: #BBF7D0; border-color: #14532D; background: #14532D; }}
 html[data-theme="dark"] .pill-cancel {{ color: #FECACA; border-color: #7F1D1D; background: #7F1D1D; }}
 html[data-theme="dark"] .pill-on-stale {{ color: #FDE68A; border-color: #78350F; background: #451A03; }}
@@ -351,8 +353,8 @@ def _migration_warning(engine: Engine) -> str:
     )
 
 
-ALL_STATUSES = ("PLANNED", "IN_PROGRESS", "IN_REVIEW", "DONE",
-                "DELIVERED", "CANCEL", "ON_STALE")
+ALL_STATUSES = ("PLANNED", "IN_PROGRESS", "IN_REVIEW", "WAITING_FOR_REVIEW",
+                "DONE", "DELIVERED", "CANCEL", "ON_STALE")
 DEFAULT_STATUSES = tuple(s for s in ALL_STATUSES if s not in ("DELIVERED", "CANCEL"))
 
 
@@ -499,7 +501,8 @@ def _park_resume_form(task: dict[str, Any]) -> str:
         cancel = (f"<form method=\"post\" action=\"/tasks/{task_id}/cancel\">"
                   "<input name=\"evidence\" placeholder=\"human cancel order\" required>"
                   "<input type=\"submit\" value=\"Cancel (human order)\"></form>")
-    if task["status"] in ("PLANNED", "IN_PROGRESS", "IN_REVIEW", "DONE"):
+    if task["status"] in ("PLANNED", "IN_PROGRESS", "IN_REVIEW",
+                          "WAITING_FOR_REVIEW", "DONE"):
         return (f"<form method=\"post\" action=\"/tasks/{task_id}/park\">"
                 "<input type=\"submit\" value=\"Park (ON_STALE)\"></form>") + cancel
     return cancel
@@ -1484,7 +1487,8 @@ def _status_strip_html(engine: Engine) -> str:
     gates = engine.fetchone(
         "SELECT COUNT(*) AS n FROM decisions WHERE status = 'HELD'")
     review = engine.fetchone(
-        "SELECT COUNT(*) AS n FROM tasks WHERE status = 'IN_REVIEW'")
+        "SELECT COUNT(*) AS n FROM tasks WHERE status IN "
+        "('IN_REVIEW', 'WAITING_FOR_REVIEW')")
     gate_n = gates["n"] if gates else 0
     review_n = review["n"] if review else 0
     return (

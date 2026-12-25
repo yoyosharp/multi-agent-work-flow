@@ -3355,7 +3355,11 @@
           "kind": "document",
           "name": "manual-test-evidence.md",
           "phase": "smoke-test",
-          "required": false
+          "required": false,
+          "required_when": {
+            "gate": "smoke-test-question",
+            "verdict": "CAMPAIGN"
+          }
         },
         {
           "kind": "row",

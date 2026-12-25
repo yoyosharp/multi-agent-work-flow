@@ -330,7 +330,7 @@ def test_unknown_param_refused_by_name_all_tools(engine) -> None:
         server = build_server(Config(db_dsn=load_config().db_dsn))
         async with Client(server) as client:
             tools = await client.list_tools()
-            assert len(tools.tools) == 36
+            assert len(tools.tools) == 37  # get_artifact added
             assert "pending_area" in {t.name for t in tools.tools}
             for tool in tools.tools:
                 result = await client.call_tool(

@@ -8,7 +8,7 @@ suite blocks the version transition — draft Layer 4 brief):
   (``workflow_selftest``), never on the live DB — the suite includes the
   migration-chain test, which drops and re-creates the schema, so running
   it against a live DB would destroy live state.
-- MCP contract: the tool list equals the decided list (36 tools, each with
+- MCP contract: the tool list equals the decided list (37 tools, each with
   an inputSchema), and the role-instruction + assembled-instruction
   resources serve for every role (and for a task).
 - eval: the scenario suite (the pre-live form validation).
@@ -43,7 +43,7 @@ from workflow_app.seeds import apply_seeds
 
 # The decided MCP tool list (design §3, 31 tools; v7.0.5 adds
 # resolve_slot for the decisiveness protocol, node_pause for the
-# clean node wind-down, ack_notice for the notice/wake-gate fix, release_claim for claim release/re-token — 36 tools). The contract check
+# clean node wind-down, ack_notice for the notice/wake-gate fix, release_claim for claim release/re-token — 36 tools; get_artifact for evidence reads — 37 tools). The contract check
 # asserts the server serves exactly this set — a missing or extra tool is
 # a contract break, not a silent drift.
 EXPECTED_TOOLS = [
@@ -55,6 +55,7 @@ EXPECTED_TOOLS = [
     "create_task",
     "declare_role",
     "fill_decision",
+    "get_artifact",
     "get_form",
     "get_inbox",
     "get_notices",
@@ -95,8 +96,13 @@ SCRATCH_DB = "workflow_selftest"
 # so growth is visible in the selftest summary before it is paid on
 # every boot + compaction reload.
 TEMPLATE_BUDGET_CHARS = {
-    "plane": 11900,
-    "worker": 8800,
+    # 12-25: plane raised 11900 -> 12200 for the no-interactive-prompt
+    # rule (human ruling: selection prompts block the flow); later 12-25
+    # raised again 12200 -> 13600 for the close-adjudication
+    # and final-review-delta procedures; worker 8800 -> 9400 for the
+    # per-instruction evidence contract.
+    "plane": 13600,
+    "worker": 9400,
         "helper": 1700,
     "scoper": 2100,
 }

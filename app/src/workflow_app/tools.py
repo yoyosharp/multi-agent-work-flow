@@ -261,6 +261,49 @@ def get_task(
     }
 
 
+def get_artifact(
+    engine: Engine,
+    task_id: str,
+    name: str,
+    agent_id: str | None = None,
+) -> dict[str, Any]:
+    """One artifact's full body, by latest version (RC4).
+
+    The evidence-read route that adjudication requires: verdicts must be
+    grounded in artifact BODIES, and until this tool the only read path
+    was raw psql on artifacts.content_ref (unaudited, unprovenanced).
+    Cross-project reads are refused by name, like get_task.
+    """
+    task = engine.fetchone(
+        "SELECT task_id, project_id FROM tasks WHERE task_id = %s",
+        (task_id,),
+    )
+    if task is None:
+        raise ValueError(f"no such task: {task_id!r} — task_id is the slug from list_tasks, e.g. get_artifact(task_id='2026-12-21-example-task', name='manual-test-evidence.md')")
+    declared = caller_project_id(engine, agent_id)
+    if declared is not None and task["project_id"] != declared:
+        raise _cross_project_refusal(f"task {task_id!r} artifacts", declared)
+    row = engine.fetchone(
+        """SELECT artifact_id, task_id, name, phase, kind, required,
+                  content_ref, created_at
+           FROM artifacts WHERE task_id = %s AND name = %s
+           ORDER BY artifact_id DESC LIMIT 1""",
+        (task_id, name),
+    )
+    if row is None:
+        raise ValueError(
+            f"no artifact {name!r} on task {task_id!r} — the evidence read "
+            "refused is exactly the failure this guards against: a verdict must trace "
+            "to a real artifact body. Submit it first (submit_artifact), or "
+            "check the name against the form's artifacts[]"
+        )
+    return {
+        "artifact": _serialise(row),
+        "content": row["content_ref"],
+        "bytes": len((row["content_ref"] or "").encode("utf-8", "replace")),
+    }
+
+
 def get_notices(
     engine: Engine,
     recipient_role: str | None = None,

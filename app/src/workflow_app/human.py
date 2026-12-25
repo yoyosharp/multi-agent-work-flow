@@ -42,7 +42,7 @@ from workflow_app.db import (
     parse_json_fields, serialise_row, use_actor,
 )
 from workflow_app.notices import emit_notice
-from workflow_app.stale import touch_task
+from workflow_app.stale import adjudicated_status_update, touch_task
 from workflow_app.roles import REVIEWER_ROLE_REFUSAL, _ladder_value, require_role
 
 # Release states (design §5.4).
@@ -55,7 +55,7 @@ NON_FORM_GATES = ("human-order",)
 # A waiver decision's gate: "waive:<review_id>:<finding>".
 WAIVE_GATE_PREFIX = "waive:"
 
-# Directive scoping (2026-12-24, decision 208): a directive riding a gate
+# Directive scoping: a directive riding a gate
 # decision is a duty for ONE named executor. The plane's phase pointer is
 # plane-side state — a worker-facing directive that anchors the duty to a
 # phase the worker cannot claim (plan-review) made the worker claim that
@@ -374,7 +374,7 @@ def _validate_directive(
                 f"directive anchors a worker duty to phase(s) "
                 f"{unclaimable} the worker cannot claim — the phase "
                 "pointer is plane-side state and must not ride the "
-                "worker-facing instruction (decision 208: the worker "
+                "worker-facing instruction (the worker "
                 "claimed plan-review to discharge exactly such a "
                 "directive). Legal routes: rewrite the directive as "
                 "the worker duty in a worker-claimable phase "
@@ -535,6 +535,12 @@ def _release_row(
         )
     record_audit(engine, "decision", str(decision_id), "decision:release",
                  agent_id or "human")
+    # A released human gate is an adjudication: the task returns to its
+    # phase-declared work status (fix-routing, human-review, ...). Same
+    # no-op rule as the review verdict leg — a review phase's wait is
+    # ended by the leaving transition, not here.
+    adjudicated_status_update(engine, decision["task_id"],
+                              agent_id or "human", via="gate")
     # Gate-release signal (B6): the plane learns the gate opened from a
     # pending notice (wake-gate / Codex queue), not by re-reading the
     # decision row on its next tick. The worker's signal stays its
@@ -560,6 +566,50 @@ def _release_row(
 # ---------------------------------------------------------------------------
 
 
+def _validate_close_seam(
+    engine: Engine, task: dict[str, Any], gate: str, verdict: str
+) -> None:
+    """The fill-seam of a test-result-review verdict.
+
+    Recording test-result-review PASS/WAIVE on smoke-test is the moment
+    the plane claims the campaign's products exist — so the products
+    must be on the table BEFORE the verdict is recorded. Refuses the
+    fill (fail-closed) when the evidence doc set is incomplete unless
+    the human WAIVEd the campaign (a waived campaign has no products by
+    definition). This seam refuses a PASS with zero evidence behind it.
+    """
+    from workflow_app import closeproof  # local import: avoid cycle
+
+    if gate != "test-result-review" or task.get("phase") != "smoke-test":
+        return
+    if verdict not in ("PASS", "WAIVE"):
+        return
+    camp = engine.fetchone(
+        """SELECT 1 AS ok FROM decisions
+           WHERE task_id = %s
+             AND gate IN ('manual-test-question','smoke-test-question')
+             AND verdict = 'CAMPAIGN'
+             AND status IN ('RELEASED','CONSUMED')""",
+        (task["task_id"],),
+    )
+    if camp is None:
+        # No campaign ran (waived or not yet asked): no products exist,
+        # nothing to demand — the gate verdict itself records the waiver.
+        return
+    form = _recorded_form(engine, task)
+    docs = closeproof.close_doc_set(engine, task["task_id"], form, "smoke-test")
+    if docs["missing"]:
+        names = ", ".join(docs["missing"])
+        raise ValueError(
+            f"cannot record test-result-review {verdict} on smoke-test: "
+            f"evidence document(s) missing: {names} — the verdict attests "
+            "the campaign's products; submit the full evidence doc set "
+            "(submit_artifact) before filling this gate. If the campaign "
+            "is waived, the smoke-test-question WAIVE decision satisfies "
+            "the close without evidence."
+        )
+
+
 def fill_decision(
     engine: Engine,
     task_id: str,
@@ -579,7 +629,7 @@ def fill_decision(
     directive/executor/directive_phase: an optional duty riding the
     decision, scoped to ONE named executor. Validation refuses an
     unnamed executor, a worker duty anchored to a phase the worker
-    cannot claim (the plane pointer stays plane-side — decision 208),
+    cannot claim (the plane pointer stays plane-side),
     a review-subagent duty outside the review seat, and a stale artifact-state
     claim (already-inline / already-submitted). The gate_decision inbox
     entry goes to the executor's role only; without a directive it
@@ -602,6 +652,7 @@ def fill_decision(
     require_role(engine, agent_id, "plane")
     task = _task_or_raise(engine, task_id)
     _validate_gate_and_verdict(engine, task, gate, verdict)
+    _validate_close_seam(engine, task, gate, verdict)
     scoped = _validate_directive(engine, task, gate, verdict, directive,
                                   executor, directive_phase, routed_to)
     if routed_to is not None:

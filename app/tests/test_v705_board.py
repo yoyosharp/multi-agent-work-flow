@@ -44,6 +44,47 @@ def _db_available() -> bool:
 requires_db = pytest.mark.skipif(not _db_available(), reason="no local Postgres")
 
 
+def test_all_statuses_covers_form_v2_statuses():
+    """2026-12-25 board patch: a status introduced by a form migration must
+    be enumerated in ALL_STATUSES, else tasks in it render on no board URL
+    (grid filter + chip validation both consult the tuple)."""
+    from workflow_app.board import ALL_STATUSES, DEFAULT_STATUSES
+
+    for st in ("PLANNED", "IN_PROGRESS", "IN_REVIEW", "WAITING_FOR_REVIEW",
+               "DONE", "DELIVERED", "CANCEL", "ON_STALE"):
+        assert st in ALL_STATUSES, st
+    assert set(DEFAULT_STATUSES) <= set(ALL_STATUSES)
+
+
+def test_status_pill_covers_all_statuses():
+    """_status_pill must yield a class with a CSS rule in the page template
+    for every status in ALL_STATUSES (light theme at minimum)."""
+    import re
+
+    from workflow_app.board import _page, ALL_STATUSES, _status_pill
+
+    css = _page("t", "<p>x</p>", "dashboard").decode()
+    # CSS lives in the _page f-string; every status needs a pill rule
+    for st in ALL_STATUSES:
+        cls = _status_pill(st)
+        m = re.search(r'class="([^"]*pill[^"]*)"', cls)
+        assert m, f"no pill class for {st}"
+        name = m.group(1).strip().split()[-1]
+        assert f".{name} {{" in css, f"no CSS rule for .{name} (status {st})"
+
+
+def test_needs_review_strip_counts_waiting_for_review():
+    """The 'Needs review' strip must count WAITING_FOR_REVIEW alongside
+    IN_REVIEW (7.0.6 forms v2 semantics)."""
+    import inspect
+
+    from workflow_app.board import _status_strip_html
+
+    # The count query must use an IN filter (not just '= IN_REVIEW')
+    src = inspect.getsource(_status_strip_html)
+    assert "WAITING_FOR_REVIEW" in src
+
+
 def test_artifact_slot_states_per_phase():
     artifacts = [
         {"artifact_id": 1, "name": "plan.md", "phase": "plan",

@@ -73,9 +73,14 @@ from typing import Any
 
 from workflow_app.audit import record_audit
 from workflow_app.db import Engine, epoch_to_iso, now_epoch, parse_json, parse_json_fields, serialise_row, use_actor
-from workflow_app.stale import PARKED_STATUS, require_not_parked, touch_task
+from workflow_app.stale import (
+    PARKED_STATUS,
+    adjudicated_status_update,
+    require_not_parked,
+    touch_task,
+)
 from workflow_app.evidence import tokens_overlap
-from workflow_app.notices import claim_change_notice
+from workflow_app.notices import claim_change_notice, emit_notice
 from workflow_app.pause import node_pause_state, require_agent_not_paused
 from workflow_app.roles import ROLES, RoleError, require_role
 
@@ -669,10 +674,22 @@ def submit_artifact(
     by_name = {art.get("name"): art for art in form.get("artifacts") or []}
     art = by_name.get(name)
     if art is None:
-        raise ValueError(
-            f"artifact {name!r} is not declared in form {task['form_id']!r}'s "
-            "artifacts[] — the tool validates against the task's form"
-        )
+        # Per-instruction manual-test evidence docs (manual-test-evidence-N.md,
+        # N >= 1) are charter-driven siblings of the declared stem — the form
+        # declares the family, the charter's instruction-count manifest line
+        # fixes how many exist (see closeproof).
+        from workflow_app.closeproof import EVIDENCE_DOC_STEM, evidence_doc_names
+        # Accept the N=1 legacy name AND the -N siblings (a form may not
+        # declare the family: bugfix v2 has no manual-test-evidence row).
+        legacy_or_siblings = [f"{EVIDENCE_DOC_STEM}.md"] + [
+            n for i in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12) for n in evidence_doc_names(i)
+        ]
+        if name not in legacy_or_siblings:
+            raise ValueError(
+                f"artifact {name!r} is not declared in form {task['form_id']!r}'s "
+                "artifacts[] — the tool validates against the task's form"
+            )
+        art = {"name": name, "kind": "document", "phase": "smoke-test", "required": False}
     if art.get("kind") == "row":
         tool = ROW_ARTIFACT_TOOLS.get(name, "its own tool")
         raise ValueError(
@@ -785,7 +802,37 @@ def submit_artifact(
             )
         assert row is not None
         if task.get("form_version",0) >= 2 and effective_phase in ("plan","impl","fix","unit-test","smoke-test"):
-            engine.execute("UPDATE tasks SET status='WAITING_FOR_REVIEW' WHERE task_id=%s", (task_id,))
+            # RC2: the flip fires ONLY when the phase's
+            # close proof is complete (closeproof = same set closecheck and
+            # the fill seam check). A pre-campaign charter, or a partial
+            # evidence set (one of N instructions), is NOT a close — the
+            # task stays in its current status and the plane is not woken.
+            from workflow_app import closeproof as _cp
+            from workflow_app.plane import _recorded_form as _rf
+            form_row = _rf(engine, task)
+            raf = _cp.close_documents_ready(engine, task_id, form_row, task["phase"])
+            if raf.get("ok"):
+                moved = engine.execute(
+                    "UPDATE tasks SET status='WAITING_FOR_REVIEW' WHERE task_id=%s "
+                    "AND status <> 'WAITING_FOR_REVIEW'",
+                    (task_id,))
+                if moved:
+                    # The real close signal for the plane: the phase's
+                    # close artifact set is complete; verdict/adjudication
+                    # is the plane's. Without this notice the phase-close
+                    # is silent and the plane must poll tasks to discover
+                    # WAITING_FOR_REVIEW.
+                    emit_notice(engine, task_id, "plane",
+                                "artifact_submitted_awaiting_review", {
+                        "task_id": task_id,
+                        "phase": effective_phase,
+                        "artifact": name,
+                        "status": "WAITING_FOR_REVIEW",
+                        "instruction": "phase close set complete; verify "
+                                       "evidence bodies (get_artifact), then "
+                                       "request_review + record_review, or "
+                                       "transition to route; see templates",
+                    })
         touch_task(engine, task_id, agent_id or "worker")
         record_audit(engine, "artifact", str(row["artifact_id"]),
                      f"backfill:{name}" if backfill else f"submit:{name}",
@@ -1029,6 +1076,11 @@ def record_review(
             """INSERT INTO notices (task_id, recipient_role, notice_type, body, created_at)
                VALUES (%s, 'worker', 'review_recorded', %s, %s)""",
             (review["task_id"], json.dumps({"task_id":review["task_id"],"phase":review["phase"],"review_id":review_id,"verdict":verdict,"run_id":run_id,"findings":stamped}), now_epoch()))
+        # Verdict = adjudication: the task returns to its phase-declared
+        # work status (no-op when the review phase itself declares
+        # WAITING_FOR_REVIEW — leaving transition remains the move there).
+        adjudicated_status_update(engine, review["task_id"],
+                                  agent_id or "plane", via="review")
         touch_task(engine, review["task_id"], agent_id or "plane")
         record_audit(engine, "review", str(review_id), f"record:{verdict}",
                      agent_id or "plane")

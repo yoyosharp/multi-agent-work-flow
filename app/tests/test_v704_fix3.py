@@ -297,7 +297,7 @@ def test_charter_tool_descriptions_and_list_goal(engine):
 
         async with Client(server) as client:
             tools = {t.name: t for t in (await client.list_tools()).tools}
-            assert len(tools) == 36
+            assert len(tools) == 37  # get_artifact added
             assert "pending_area" in tools
             for name in ("create_task", "update_task"):
                 description = tools[name].description or ""

@@ -374,6 +374,7 @@ def test_mcp_server_in_process() -> None:
                 "create_task",
                 "declare_role",
                 "fill_decision",
+                "get_artifact",
                 "get_form",
                 "get_inbox",
                 "get_notices",

@@ -259,14 +259,22 @@ def test_bugfix_task_runs_to_delivered():
         assert moved["phase"] == "smoke-test" and moved["status"] == "IN_PROGRESS"
 
         # smoke-test: the human campaigns the smoke test; the worker runs
-        # it and closecheck verifies the evidence. The manual-testing.md
-        # artifact check reads a PASS/WAIVE verdict decision, so the
-        # campaign verdict is recorded as human-review PASS (a CAMPAIGN
-        # verdict on smoke-test-question alone does not satisfy it in src).
+        # it, submits the evidence doc (the close product), and closecheck
+        # verifies it. The manual-testing.md row is closed by a
+        # test-result-review PASS stamped with the smoke-test phase — a
+        # CAMPAIGN go-decision authorizes the run, never the close.
         _decide(engine, TASK_ID, "smoke-test-question", "CAMPAIGN")
-        _work_phase(engine, TASK_ID, "smoke-test", worker_impl, ["docs"],
-                    _evidence("smoke-test run", []))
-        _decide(engine, TASK_ID, "human-review", "PASS")
+        claim_result = claim(engine, TASK_ID, "smoke-test", ["docs"],
+                             "smoke-test evidence", agent_id=worker_impl)
+        assert claim_result["granted"] is True
+        ratified = ratify(engine, claim_result["claim_id"])
+        assert ratified["ratified"] is True
+        submit_artifact(engine, TASK_ID, "manual-test-evidence.md",
+                        content_ref="# smoke evidence\nthe login no longer 500s\n",
+                        agent_id=worker_impl)
+        checked = closecheck(engine, TASK_ID, _evidence("smoke-test run", []))
+        assert checked["passed"] is True
+        _decide(engine, TASK_ID, "test-result-review", "PASS")
         moved = transition(engine, TASK_ID, "final-review", agent_id=plane_id)
         assert moved["phase"] == "final-review"
         assert moved["status"] == "WAITING_FOR_REVIEW"

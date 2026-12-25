@@ -1,4 +1,4 @@
-"""2026-12-24 decision-208 fixes: directive scoping on fill_decision
+"""Directive-scoping fixes: directive scoping on fill_decision
 (named executor, worker-claimable phase anchor, stale artifact state,
 executor-scoped inbox) + blocked-surface template rule, migration 0038.
 """

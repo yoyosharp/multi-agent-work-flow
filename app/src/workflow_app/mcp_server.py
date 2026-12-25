@@ -128,6 +128,9 @@ from workflow_app.human import (
     release_decision as _release_decision,
 )
 from workflow_app.tools import (
+    get_artifact as _get_artifact,
+)
+from workflow_app.tools import (
     get_form as _get_form,
 )
 from workflow_app.tools import (
@@ -173,6 +176,7 @@ TOOL_EXAMPLES = {
     "status": "status(agent_id='<your agent_id>')",
     "metrics": "metrics(agent_id='<your agent_id>')",
     "get_task": "get_task(task_id='2026-12-21-example-task', agent_id='<your agent_id>')",
+    "get_artifact": "get_artifact(task_id='2026-12-21-example-task', name='manual-test-evidence.md', agent_id='<your agent_id>')",
     "get_notices": "get_notices(recipient_role='plane', agent_id='<your agent_id>', limit=20)",
     "get_inbox": "get_inbox(recipient_role='worker', agent_id='<your agent_id>', since='<boot ISO time>')",
     "list_forms": "list_forms()",
@@ -608,6 +612,17 @@ def build_server(config: Config | None = None) -> MCPServer:
         """One task's full story: task, form and version, phase, claim, gate verdicts. Pass your agent_id: another project's task is refused as a cross-project read."""
         with _engine(cfg) as engine:
             return _get_task(engine, task_id, agent_id)
+
+    @tool()
+    def get_artifact(
+        task_id: str, name: str, agent_id: str | None = None
+    ) -> dict[str, Any]:
+        """Read one artifact's full BODY (latest version) — the evidence-read
+        route for verification-before-adjudication. Cross-project reads refused
+        by name. A missing-artifact refusal is meaningful: never adjudicate a
+        close on narrative alone."""
+        with _engine(cfg) as engine:
+            return _get_artifact(engine, task_id, name, agent_id)
 
     @tool()
     def get_notices(

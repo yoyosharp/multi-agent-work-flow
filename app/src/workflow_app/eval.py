@@ -198,6 +198,22 @@ def _satisfy_artifacts(engine: Engine, task_id: str, form: dict[str, Any], phase
     )
     if entry is None:
         return
+    from workflow_app.closeproof import close_doc_set, SMOKE_PHASES
+    if phase in SMOKE_PHASES:
+        # The close doc set is charter-count driven and NOT declared
+        # required in the forms row (required_when rides the CAMPAIGN
+        # decision) — seed it independently of the required filter below.
+        for doc_name in close_doc_set(engine, task_id, form, phase)["names"]:
+            doc_row = engine.fetchone(
+                "SELECT 1 AS ok FROM artifacts WHERE task_id = %s AND name = %s",
+                (task_id, doc_name),
+            )
+            if doc_row is None:
+                engine.execute(
+                    """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref, created_at)
+                       VALUES (%s, %s, %s, 'document', true, %s, %s)""",
+                    (task_id, doc_name, phase, f"/eval/{doc_name}", now_epoch()),
+                )
     for name in entry.get("artifacts") or []:
         art = by_name.get(name)
         if art is None or not art.get("required"):
@@ -222,22 +238,29 @@ def _satisfy_artifacts(engine: Engine, task_id: str, form: dict[str, Any], phase
                         (task_id, phase, now_epoch()),
                     )
             elif name == "manual-testing.md":
-                row = engine.fetchone(
-                    """SELECT 1 AS ok FROM decisions WHERE task_id = %s
-                       AND (gate = 'manual-test-question' OR verdict = ANY(%s))
-                       AND status IN ('RELEASED', 'CONSUMED')""",
-                    (task_id, ["PASS", "WAIVE"]),
+                # Must mirror the closeproof semantics: the
+                # row is satisfied by a WAIVE on the question gate OR a
+                # test-result-review verdict stamped with THIS phase —
+                # the bare-existence probe could not tell the unit-test
+                # close PASS (an earlier phase entry) from the smoke-test
+                # close verdict.
+                from workflow_app.closeproof import close_row_satisfied
+                row = (
+                    {"ok": 1}
+                    if close_row_satisfied(engine, task_id, phase, name, "decisions")
+                    else None
                 )
                 if row is None:
                     # A direct insert, not fill_decision: the manual-testing
                     # record is a verdict table / WAIVER the artifact check
                     # reads, and fill_decision would refuse the gate on
                     # forms that do not declare it (snippet-review, where
-                    # manual-test is WAIVED at charter by design).
+                    # manual-test is WAIVED at charter by design). Stamped
+                    # with the closing phase so close_row_satisfied sees it.
                     engine.execute(
-                        """INSERT INTO decisions (task_id, gate, verdict, decided_by, status, created_at)
-                           VALUES (%s, 'manual-test-question', 'WAIVE', 'eval', 'RELEASED', %s)""",
-                        (task_id, now_epoch()),
+                        """INSERT INTO decisions (task_id, gate, verdict, decided_by, status, phase, created_at)
+                           VALUES (%s, 'test-result-review', 'PASS', 'eval', 'RELEASED', %s, %s)""",
+                        (task_id, phase, now_epoch()),
                     )
         else:
             row = engine.fetchone(

@@ -141,15 +141,15 @@ def test_duplicate_phase_second_test_result_review_reachable() -> None:
 
 @requires_db
 def test_mcp_contract_check() -> None:
-    """The MCP contract: exactly the 36 decided tools (each with an object
+    """The MCP contract: exactly the 37 decided tools (each with an object
     inputSchema) and the role + assembled resources serving, including the
     task-scoped assembled resource."""
     from workflow_app.selftest import EXPECTED_TOOLS, _mcp_contract
 
-    assert len(EXPECTED_TOOLS) == 36
+    assert len(EXPECTED_TOOLS) == 37
     assert "pending_area" in EXPECTED_TOOLS
     result = _mcp_contract(Config(db_dsn=load_config().db_dsn))
-    assert result["tools"] == 36, result
+    assert result["tools"] == 37, result
     assert result["resources_checked"] == 10, result
     assert result["failures"] == [], result
 

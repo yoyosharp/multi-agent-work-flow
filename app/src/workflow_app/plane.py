@@ -673,7 +673,13 @@ def _required_artifacts_for_phase(
     decisions); kind "document" artifacts against the artifacts table
     (filled by submit_artifact, Phase 4). Only required artifacts are
     checked. Returns {"ok": bool, "missing": [...], "uncheckable": [...]}.
+
+    Manual-test close semantics live in workflow_app.closeproof: a
+    CAMPAIGN question-decision never satisfies the close row (go-decisions authorize, never close); the evidence
+    doc set is charter-instruction-count driven.
     """
+    from workflow_app import closeproof  # local import: avoid cycle
+
     by_name = {art.get("name"): art for art in form.get("artifacts") or []}
     phase_entry = _phase_entry(form, phase)
     if phase_entry is None:
@@ -689,28 +695,35 @@ def _required_artifacts_for_phase(
             if table is None:
                 uncheckable.append(name)
                 continue
-            if table == "decisions":
-                # A HELD decision does not satisfy the artifact — the human
-                # must release it explicitly (the release machine, Phase 5).
-                row = engine.fetchone(
-                    """SELECT 1 AS ok FROM decisions WHERE task_id = %s
-                       AND (gate IN ('manual-test-question','smoke-test-question') OR verdict = ANY(%s))
-                       AND status IN ('RELEASED', 'CONSUMED')""",
-                    (task_id, ["PASS", "WAIVE"]),
-                )
+            if name == "manual-testing.md":
+                if not closeproof.close_row_satisfied(engine, task_id, phase, name, table):
+                    missing.append(name)
             else:
                 row = engine.fetchone(
                     f"SELECT 1 AS ok FROM {table} WHERE task_id = %s", (task_id,)
                 )
-            if row is None:
-                missing.append(name)
+                if row is None:
+                    missing.append(name)
         else:
-            row = engine.fetchone(
-                "SELECT 1 AS ok FROM artifacts WHERE task_id = %s AND name = %s",
-                (task_id, name),
-            )
-            if row is None:
-                missing.append(name)
+            include = True
+            if (
+                phase == "smoke-test"
+                and name.startswith(closeproof.EVIDENCE_DOC_STEM)
+            ):
+                # Evidence docs ride the charter-count set, not the
+                # declaration's single name (see closeproof.close_doc_set).
+                include = False
+            if include:
+                row = engine.fetchone(
+                    "SELECT 1 AS ok FROM artifacts WHERE task_id = %s AND name = %s",
+                    (task_id, name),
+                )
+                if row is None:
+                    missing.append(name)
+    if phase in closeproof.SMOKE_PHASES:
+        for miss in closeproof.close_doc_set(engine, task_id, form, phase)["missing"]:
+            if miss not in missing:
+                missing.append(miss)
     return {"ok": not missing and not uncheckable, "missing": missing,
             "uncheckable": uncheckable}
 
@@ -982,7 +995,7 @@ def ratify(
     use_actor(agent_id or "plane")
     require_role(engine, agent_id, "plane")
     claim = engine.fetchone(
-        """SELECT claim_id, task_id, worker_id, phase, resource_tokens, status, reason
+        """SELECT claim_id, task_id, worker_id, phase, resource_tokens, status, reason, created_at
            FROM claims WHERE claim_id = %s""",
         (claim_id,),
     )
@@ -999,6 +1012,40 @@ def ratify(
         }
     else:
         checks["claim_state"] = {"ok": True}
+        # RC5: a DECLARED claim whose worker is already
+        # executing (post-grant activity in worklog/artifacts) is live —
+        # ratifying over it mid-execution stamp-grabs credit for work the
+        # plane cannot see and pulls the claim out from under the worker.
+        # A post-grant close needs NO ratify: closecheck → verify → transition. Refuse here.
+        activity = engine.fetchone(
+            """SELECT 1 AS ok FROM (
+                 SELECT created_at FROM worklog
+                 WHERE task_id = %s AND agent_id = %s AND created_at > %s
+                 LIMIT 1
+               ) a""",
+            (claim["task_id"], claim["worker_id"], claim["created_at"]),
+        ) or engine.fetchone(
+            """SELECT 1 AS ok FROM (
+                 SELECT a.created_at FROM artifacts a
+                 JOIN audit_trail t
+                   ON t.entity = 'artifact' AND t.action LIKE 'submit:%%'
+                  AND split_part(t.action, ':', 2) = a.name
+                  AND t.actor = %s AND t.entity_id = a.artifact_id::text
+                 WHERE a.task_id = %s AND a.created_at > %s
+                 LIMIT 1
+               ) a""",
+            (claim["worker_id"], claim["task_id"], claim["created_at"]),
+        )
+        if activity is not None:
+            checks["claim_state"] = {
+                "ok": False,
+                "reason": "claim is DECLARED but its worker has post-grant "
+                          "activity (worklog/artifact after the claim) — the "
+                          "worker is live on this phase; post-grant closes "
+                          "need NO ratify (12-24 ruling). Legal route: "
+                          "closecheck → verify evidence → fill gate → "
+                          "transition (transition releases the claim)",
+            }
     if claim["phase"] != task["phase"]:
         checks["phase_matches_task"] = {
             "ok": False,

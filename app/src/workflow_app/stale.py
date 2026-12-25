@@ -77,6 +77,46 @@ def phase_derived_status(engine: Engine, task: dict[str, Any]) -> str:
     return "IN_PROGRESS"
 
 
+def adjudicated_status_update(
+    engine: Engine, task_id: str, actor: str | None, via: str
+) -> str | None:
+    """Adjudication landed: a WAITING_FOR_REVIEW task returns to its
+    phase-declared status (7.0.6 forms v2/v3).
+
+    Called from record_review (review-subagent verdict) and _release_row
+    (a released human gate decision — the board's Submit) inside the
+    caller's transaction. WAITING_FOR_REVIEW is the *await* state a
+    worker's artifact submit stamps (worker.submit_artifact); once the
+    adjudication is in, that wait is over and the status must say so:
+    a work phase (plan/impl/fix/unit-test/smoke-test) returns to
+    IN_PROGRESS — verdict adjudicated, awaiting the plane's routing/
+    transition. A phase that itself declares WAITING_FOR_REVIEW (the
+    *-review and human-approval phases) is a no-op: the leaving
+    transition is the move that changes it.
+
+    Conditional UPDATE (guarded on the exact status read, the park_task
+    pattern): losing a race is a clean no-op, never an error. Returns
+    the new status when it flipped, None otherwise.
+    """
+    task = _task(engine, task_id)
+    if task is None or task["status"] != "WAITING_FOR_REVIEW":
+        return None
+    derived = phase_derived_status(engine, task)
+    if derived == "WAITING_FOR_REVIEW":
+        return None
+    moved = engine.execute(
+        "UPDATE tasks SET status = %s, last_action_at = %s "
+        "WHERE task_id = %s AND status = 'WAITING_FOR_REVIEW'",
+        (derived, now_epoch(), task_id),
+    )
+    if not moved:
+        return None
+    record_audit(engine, "task", task_id,
+                 f"status:adjudicated:{via}:WAITING_FOR_REVIEW->{derived}",
+                 actor or "system")
+    return derived
+
+
 def _ladder_stale_after_minutes(engine: Engine) -> int:
     row = engine.fetchone(
         "SELECT config_value FROM config WHERE scope = 'global' AND config_key = %s",
