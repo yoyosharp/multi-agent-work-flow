@@ -77,6 +77,22 @@ REVIEW_PHASES = frozenset({
 })
 
 
+def _worker_claimable_phases(form: dict[str, Any]) -> frozenset[str]:
+    """Worker-claimable phases for the recorded form.
+
+    Form v2+ records the actor per phase (feature v4: intake/charter are
+    plane-owned, so worker directives cannot anchor there). Legacy forms
+    without actors fall back to the static list.
+    """
+    entries = form.get("phases") or []
+    if any(entry.get("actor") for entry in entries):
+        return frozenset(
+            entry.get("phase") for entry in entries
+            if entry.get("actor") == "worker"
+        )
+    return WORKER_CLAIMABLE_PHASES
+
+
 def _serialise(row: dict[str, Any]) -> dict[str, Any]:
     """Make a DB row JSON-serializable (datetimes / epoch ints -> ISO strings)."""
     return serialise_row(row) or {}
@@ -367,8 +383,9 @@ def _validate_directive(
         if directive_phase not in anchored:
             anchored.append(directive_phase)
     if role == "worker":
+        claimable = _worker_claimable_phases(form)
         unclaimable = [p for p in anchored
-                       if p not in WORKER_CLAIMABLE_PHASES]
+                       if p not in claimable]
         if unclaimable:
             raise ValueError(
                 f"directive anchors a worker duty to phase(s) "
@@ -378,7 +395,7 @@ def _validate_directive(
                 "claimed plan-review to discharge exactly such a "
                 "directive). Legal routes: rewrite the directive as "
                 "the worker duty in a worker-claimable phase "
-                f"{sorted(WORKER_CLAIMABLE_PHASES)} (executor='worker'), "
+                f"{sorted(claimable)} (executor='worker'), "
                 "or address the pointer duty to its owner "
                 "(executor='plane' / 'review-subagent') so it never lands in "
                 "the worker inbox; example: "

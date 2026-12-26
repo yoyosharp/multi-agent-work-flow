@@ -101,8 +101,8 @@ def test_create_task_creates_planned_at_first_phase():
         task = create_task(engine, "bugfix", "the login returns 500 on an expired token",
                            PROJECT)
         assert task["status"] == "PLANNED"
-        assert task["phase"] == "intake"  # bugfix v2 first phase
-        assert task["form_version"] == 2
+        assert task["phase"] == "intake"  # bugfix v3 first phase, plane-owned
+        assert task["form_version"] == 4
         assert task["form_id"] == "bugfix"
         assert task["task_id"].startswith("20") and "login-returns-500" in task["task_id"]
     finally:

@@ -78,7 +78,7 @@ def test_version_is_706():
 @requires_db
 def test_latest_form_carries_slot_policy(engine):
     feature = get_form(engine, "feature")
-    assert feature["form_version"] == 3  # v3 carries the v1 slot policy on
+    assert feature["form_version"] == 5  # v4 carries the v1 slot policy on
     v1 = get_form(engine, "feature", 1)
     assert v1["slot_policy"] == feature["slot_policy"]
     policy = feature["slot_policy"]
@@ -93,9 +93,9 @@ def test_latest_form_carries_slot_policy(engine):
 
 
 @requires_db
-def test_new_task_takes_latest_form_v3(engine):
+def test_new_task_takes_latest_form_v4(engine):
     task = _task(engine, "test-v705-formv1")
-    assert task["form_version"] == 3
+    assert task["form_version"] == 5
 
 
 # --- decisiveness enforcement ------------------------------------------------

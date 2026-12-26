@@ -29,7 +29,10 @@ You are a worker on task `$ARGUMENTS`. Boot sequence:
    `agent_id`, a `reason`, and `resource_tokens` as your write-domain
    path tokens (e.g. `["src/feature/"]`; omit them and the app defaults
    to a task token, guard rule 3 worktree domain). Then do the work
-   for that phase through the MCP tools.
+   for that phase through the MCP tools. Claim only a worker-actor phase:
+   feature intake/charter are plane-owned, so if the task is still there,
+   do not claim it — read the prepared requirements (`task.goal` /
+   `get_artifact`) and wait for the plane to transition.
 5. Register your watch wake, with ladder discipline (same as the
    plane). While you hold the claim, nothing wakes you otherwise — a
    RELEASED gate decision or plane message sits unread until you

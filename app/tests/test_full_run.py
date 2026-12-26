@@ -139,39 +139,27 @@ def test_bugfix_task_runs_to_delivered():
         _ensure_project(engine)
         plane_id = _role(engine, "plane", pid=91000, project_id=PROJECT)
 
-        # create: PLANNED at intake (bugfix form v2 first phase).
+        # create: PLANNED at intake (bugfix v3, plane-owned).
         task = create_task(engine, "bugfix",
                            "the login returns 500 on an expired token",
                            PROJECT, task_id=TASK_ID, agent_id=plane_id)
         assert task["status"] == "PLANNED" and task["phase"] == "intake"
-        assert task["form_version"] == 2
+        assert task["form_version"] == 4
         worker_charter = _role(engine, "worker", pid=91001, task_id=TASK_ID)
         worker_impl = _role(engine, "worker", pid=91002, task_id=TASK_ID)
         worker_section = _role(engine, "worker", pid=91005, task_id=TASK_ID)
         worker_final = _role(engine, "worker", pid=91004, task_id=TASK_ID)
 
-        # intake: claim, closecheck, charter-gate decision, move to charter
-        # (intake carries the charter-gate in v2; intake.md is optional).
-        _work_phase(engine, TASK_ID, "intake", worker_charter, ["docs"],
-                    _evidence("make intake-check", ["docs/intake.md"],
-                              "docs/intake.md", "the intake\n"))
+        # intake + charter are plane-owned in v3: plane submits the
+        # prepared artifacts, transitions; worker starts impl.
+        submit_artifact(engine, TASK_ID, "intake.md",
+                        content_ref="# intake\nbug report + context",
+                        agent_id=plane_id)
         _decide(engine, TASK_ID, "charter-gate", "proceed")
         moved = transition(engine, TASK_ID, "charter", agent_id=plane_id)
         assert moved["phase"] == "charter" and moved["status"] == "PLANNED"
-
-        # charter: brief, closecheck, move to impl (charter-gate already
-        # RELEASED at intake).
-        claim_result = claim(engine, TASK_ID, "charter", ["docs"],
-                             "charter evidence", agent_id=worker_charter)
-        assert claim_result["granted"] is True
-        ratified = ratify(engine, claim_result["claim_id"])
-        assert ratified["ratified"] is True
         submit_artifact(engine, TASK_ID, "brief-impl.md",
-                        content_ref="# brief\nimpl brief text", agent_id=worker_charter)
-        checked = closecheck(engine, TASK_ID, _evidence(
-            "make charter-check", ["docs/brief.md"],
-            "docs/brief.md", "the brief\n"))
-        assert checked["passed"] is True
+                        content_ref="# brief\nimpl brief text", agent_id=plane_id)
         moved = transition(engine, TASK_ID, "impl", agent_id=plane_id)
         assert moved["phase"] == "impl" and moved["status"] == "IN_PROGRESS"
 
@@ -231,7 +219,7 @@ def test_bugfix_task_runs_to_delivered():
         assert claim_result["granted"] is True
         ratified = ratify(engine, claim_result["claim_id"])
         assert ratified["ratified"] is True
-        submit_artifact(engine, TASK_ID, "TEST_-commits",
+        submit_artifact(engine, TASK_ID, "test-commits",
                         content_ref='["def456"]', agent_id=worker_impl)
         checked = closecheck(engine, TASK_ID, _evidence(
             "pytest", ["tests/test_fix.py"],

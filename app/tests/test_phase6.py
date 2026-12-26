@@ -110,8 +110,10 @@ def test_status_scoped_and_metrics_plane_only() -> None:
     engine = connect(load_config().db_dsn)
     try:
         _make_task(engine, "test-phase6-metrics")
+        engine.execute("UPDATE tasks SET phase = 'impl' WHERE task_id = %s",
+                       ("test-phase6-metrics",))
         worker_id = _worker(engine, pid=969001, task_id="test-phase6-metrics")
-        claim(engine, "test-phase6-metrics", "intake", ["impl"], "test",
+        claim(engine, "test-phase6-metrics", "impl", ["impl"], "test",
               agent_id=worker_id)
         plane_id = _plane(engine, pid=969002)
         result = status(engine, agent_id=plane_id)
@@ -204,20 +206,22 @@ def test_claim_takeover_for_a_stale_worker() -> None:
     engine = connect(load_config().db_dsn)
     try:
         _make_task(engine, "test-phase6-takeover")
+        engine.execute("UPDATE tasks SET phase = 'impl' WHERE task_id = %s",
+                       ("test-phase6-takeover",))
         dead_id = _worker(engine, pid=969003, task_id="test-phase6-takeover")
-        first = claim(engine, "test-phase6-takeover", "intake", ["impl"],
+        first = claim(engine, "test-phase6-takeover", "impl", ["impl"],
                       "first worker", agent_id=dead_id)
         assert first["granted"] is True
         # A live worker's claim is still blocked.
         live_id = _worker(engine, pid=969004, task_id="test-phase6-takeover")
-        denied = claim(engine, "test-phase6-takeover", "intake", ["impl"],
+        denied = claim(engine, "test-phase6-takeover", "impl", ["impl"],
                        "second worker", agent_id=live_id)
         assert denied["granted"] is False and denied["status"] == "DENIED"
         # The first worker goes stale by both signals (no heartbeat, no
         # worklog within stale_after) — the second worker's claim is granted
         # and the first claim goes STALE.
         _make_stale(engine, dead_id)
-        taken = claim(engine, "test-phase6-takeover", "intake", ["impl"],
+        taken = claim(engine, "test-phase6-takeover", "impl", ["impl"],
                       "replacement worker", agent_id=live_id)
         assert taken["granted"] is True and taken["status"] == "DECLARED"
         old = engine.fetchone(
@@ -235,25 +239,27 @@ def test_claim_takeover_for_a_stale_token_overlap() -> None:
     engine = connect(load_config().db_dsn)
     try:
         _make_task(engine, "test-phase6-overlap")
+        engine.execute("UPDATE tasks SET phase = 'impl' WHERE task_id = %s",
+                       ("test-phase6-overlap",))
         dead_id = _worker(engine, pid=969005, task_id="test-phase6-overlap")
         # A holding claim on another phase of the same task, with tokens
         # that overlap the new claim (constructed directly — transition
         # releases the previous phase's claims, so this path is defensive).
         engine.execute(
             """INSERT INTO claims (task_id, worker_id, phase, resource_tokens, status, reason)
-               VALUES (%s, %s, 'impl', '["impl"]', 'DECLARED', 'stale holder')""",
+               VALUES (%s, %s, 'fix', '["impl"]', 'DECLARED', 'stale holder')""",
             ("test-phase6-overlap", dead_id),
         )
         live_id = _worker(engine, pid=969006, task_id="test-phase6-overlap")
-        denied = claim(engine, "test-phase6-overlap", "intake", ["impl"],
+        denied = claim(engine, "test-phase6-overlap", "impl", ["impl"],
                        "live worker", agent_id=live_id)
         assert denied["granted"] is False
         _make_stale(engine, dead_id)
-        taken = claim(engine, "test-phase6-overlap", "intake", ["impl"],
+        taken = claim(engine, "test-phase6-overlap", "impl", ["impl"],
                       "replacement worker", agent_id=live_id)
         assert taken["granted"] is True
         stale = engine.fetchone(
-            "SELECT status FROM claims WHERE task_id = %s AND phase = 'impl'",
+            "SELECT status FROM claims WHERE task_id = %s AND phase = 'fix'",
             ("test-phase6-overlap",),
         )
         assert stale is not None and stale["status"] == "STALE"

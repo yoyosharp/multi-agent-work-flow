@@ -32,8 +32,14 @@ ROLE_TOOLS: dict[str, list[str]] = {
         "create_task(form, goal, ...)",
         "transition(task, phase, evidence)",
         "update_task",
+        "submit_artifact(task, name, content) — plane-actor phases only (intake/charter)",
+        "ask_qa(task, question) — plane-actor phases only (requirement gathering)",
         "spawn(worker, task, phase)",
         "ratify(claim)",
+        "release_claim(claim_id, resource_tokens?)",
+        "fill_decision(task, gate, verdict)",
+        "release_decision(decision_id)",
+        "pending_area(action, ...)",
         "closecheck(task)",
         "request_review(task, phase)",
         "record_review(review_id, verdict, findings) — plane-called after your review-subagent reports; findings author Fn slots",
@@ -70,7 +76,11 @@ ROLE_TOOLS: dict[str, list[str]] = {
 }
 
 READ_TOOLS = [
+    "health_check",
+    "status(agent_id?)",
+    "metrics(agent_id?)",
     "list_tasks(filter) / get_task(task)",
+    "get_artifact(task, name)",
     "get_notices",
     "get_inbox",
     "list_forms / get_form",

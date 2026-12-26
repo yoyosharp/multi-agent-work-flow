@@ -514,6 +514,16 @@ def spawn(
         raise ValueError(
             f"phase {phase!r} is not in form {task['form_id']!r}'s phases"
         )
+    if role == "worker":
+        actor = entry.get("actor")
+        if actor == "plane":
+            raise RoleError(
+                f"phase {phase!r} actor is {actor!r}, not 'worker' — "
+                "intake/charter are plane-owned (gather requirement + "
+                "context, prepare the charter and requirements); spawn a "
+                "worker only for a worker-actor phase — the worker reads "
+                "the prepared requirements only"
+            )
     slot_id: int | None = None
     if role == "reviewer":
         if review_id is not None:
@@ -1720,7 +1730,7 @@ def prepare_delivery(
                 else:
                     deferred.append(item)
     impl_shas = _commit_list(engine, task_id, "impl-commits")
-    test_shas = set(_commit_list(engine, task_id, "TEST_-commits"))
+    test_shas = set(_commit_list(engine, task_id, "TEST_-commits")) | set(_commit_list(engine, task_id, "test-commits"))
     cherry_pick = [sha for sha in impl_shas if sha not in test_shas]
     preflight = {
         "human_review_pass": verdict is not None,
