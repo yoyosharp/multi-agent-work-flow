@@ -65,7 +65,7 @@ def test_v2_form_schema_and_render():
 def test_fail_edge_evidence_and_anchor_and_waiting(engine):
     tid=PREFIX+"a"; create_task(engine,"feature","v2test task",PROJECT,task_id=tid)
     task=engine.fetchone("SELECT form_version,phase FROM tasks WHERE task_id=%s",(tid,))
-    assert task["form_version"]==4 and task["phase"]=="intake"
+    assert task["form_version"]==5 and task["phase"]=="intake"
     engine.execute("UPDATE tasks SET phase='final-review',status='WAITING_FOR_REVIEW' WHERE task_id=%s",(tid,))
     with pytest.raises(ValueError,match="evidence"):
         transition(engine,tid,phase="fix")
@@ -88,7 +88,7 @@ def test_fail_edge_evidence_and_anchor_and_waiting(engine):
 def test_plan_review_precedes_human_plan_approval(engine):
     tid=PREFIX+"plan-review-order"
     created=create_task(engine,"feature","v2test review order",PROJECT,task_id=tid)
-    assert created["form_version"]==4
+    assert created["form_version"]==5
     engine.execute("UPDATE tasks SET phase='plan',status='WAITING_FOR_REVIEW' WHERE task_id=%s",(tid,))
     slot=request_review(engine,tid,"plan-review",base_commit="aaa",head_commit="bbb",step_id="feature-v4-04-plan-review")
     record_review(engine,slot["review_id"],"PASS",[],run_id="plan-review-run")
@@ -128,7 +128,7 @@ def test_claude_adapter_flags_and_version():
 @requires_db
 def test_cancel_human_order_overrides(engine):
     tid=PREFIX+"cancel"; create_task(engine,"bugfix","v2test cancel",PROJECT,task_id=tid)
-    assert engine.fetchone("SELECT form_version FROM tasks WHERE task_id=%s",(tid,))["form_version"]==2
+    assert engine.fetchone("SELECT form_version FROM tasks WHERE task_id=%s",(tid,))["form_version"]==4
     engine.execute("UPDATE tasks SET status='ON_STALE',phase='code-review' WHERE task_id=%s",(tid,))
     engine.execute("INSERT INTO claims (task_id,worker_id,phase,status,created_at) VALUES (%s,'w1','code-review','EXECUTING',%s)",(tid,now_epoch()))
     with pytest.raises(ValueError,match="human-order only"):

@@ -101,7 +101,7 @@ ROW_ARTIFACT_TOOLS = {
 }
 
 # Document artifacts whose content_ref is a JSON array of commit SHAs.
-COMMIT_LIST_ARTIFACTS = ("impl-commits", "fix-commits", "TEST_-commits")
+COMMIT_LIST_ARTIFACTS = ("impl-commits", "fix-commits", "TEST_-commits", "test-commits")
 
 # Artifact size budget (2026-12-21): submit_artifact warns — never
 # refuses — when an artifact exceeds the configured budget. The value
@@ -1022,6 +1022,7 @@ ARTIFACT_DECISION_MODELS = {
     "impl-commits": "scope vs charter, root cause/repro or waiver Fn",
     "fix-commits": "finding addressed, no adjacent drift",
     "TEST_-commits": "diff-based tests, evidence tail",
+    "test-commits": "diff-based tests, evidence tail",
     "review.md": "severity auto-verdict, Fn author!=filler",
     "manual-testing.md": "smoke evidence or known-shortage waiver Fn",
     "brief-impl.md": "goal, scope, criteria, risk line",

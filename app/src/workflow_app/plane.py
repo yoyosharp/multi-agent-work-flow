@@ -1730,7 +1730,7 @@ def prepare_delivery(
                 else:
                     deferred.append(item)
     impl_shas = _commit_list(engine, task_id, "impl-commits")
-    test_shas = set(_commit_list(engine, task_id, "TEST_-commits"))
+    test_shas = set(_commit_list(engine, task_id, "TEST_-commits")) | set(_commit_list(engine, task_id, "test-commits"))
     cherry_pick = [sha for sha in impl_shas if sha not in test_shas]
     preflight = {
         "human_review_pass": verdict is not None,

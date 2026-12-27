@@ -222,6 +222,25 @@ dialog.phase-modal[open], dialog#artifact-modal[open] {{ display: flex; flex-dir
 .modal-close:hover {{ color: #1E293B; }}
 .slot-row {{ margin: 0 0 12px; }}
 .slot-meta {{ font-size: 12px; color: #64748B; }}
+.src-badge {{ display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 999px; border: 1px solid; white-space: nowrap; }}
+.src-assembled {{ color: #1D4ED8; border-color: #BFDBFE; background: #EFF6FF; }}
+.src-hardcoded {{ color: #92400E; border-color: #FDE68A; background: #FFFBEB; }}
+.seq-wrap {{ overflow-x: auto; border: 1px solid #E2E8F0; border-radius: 8px; background: #FFFFFF; }}
+.instr-section {{ margin: 0 0 14px; }}
+.instr-section h3 {{ font-size: 15px; margin: 0 0 6px; }}
+.instr-section pre {{ max-height: 440px; overflow: auto; margin: 0; }}
+textarea.form-json {{ width: 100%; box-sizing: border-box; height: 340px; font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 12px; line-height: 1.45; border: 1px solid #CBD5E1; border-radius: 8px; padding: 12px; background: #F8FAFC; color: #1E293B; }}
+.diff-add {{ color: #166534; }} .diff-del {{ color: #991B1B; }} .diff-chg {{ color: #92400E; }}
+html[data-theme="dark"] .seq-wrap {{ background: #111827; border-color: #1E293B; }}
+html[data-theme="dark"] textarea.form-json {{ background: #0B0F17; border-color: #334155; color: #F8FAFC; }}
+.goal-card {{ background: #FFFFFF; border: 1px solid #E2E8F0; border-left: 4px solid #3B82F6; border-radius: 8px; padding: 16px 20px; margin: 12px 0; max-width: 860px; }}
+.goal-card h2 {{ font-size: 15px; margin: 0 0 8px; }}
+.goal-summary {{ font-size: 15px; line-height: 1.65; margin: 0 0 8px; }}
+.goal-points {{ margin: 8px 0; padding-left: 20px; line-height: 1.65; }}
+.goal-full {{ margin-top: 10px; }}
+.goal-full summary {{ cursor: pointer; color: #3B82F6; font-weight: 600; }}
+.goal-full .goal-body {{ max-width: 760px; line-height: 1.65; }}
+html[data-theme="dark"] .goal-card {{ background: #111827; border-color: #1E293B; border-left-color: #60A5FA; }}
 html[data-theme="dark"] body {{ background: #0B0F17; color: #F8FAFC; }}
 html[data-theme="dark"] .sidebar {{ background: #111827; border-right-color: #1E293B; }}
 html[data-theme="dark"] .sidebar a {{ color: #F8FAFC; }}
@@ -260,7 +279,7 @@ html[data-theme="dark"] .warning {{ background: #451A03; border-color: #78350F; 
 </style></head>
 <body>
 <div class="layout">
-<nav class="sidebar">{_nav("dashboard", "/", "Dashboard")}{_nav("projects", "/projects", "Projects")}
+<nav class="sidebar">{_nav("dashboard", "/", "Dashboard")}{_nav("forms", "/forms", "Forms")}{_nav("projects", "/projects", "Projects")}
 {_nav("setting", "/settings", "Setting")}
 <a class="theme-toggle" href="?theme={toggle}">{'Light theme' if theme == 'dark' else 'Dark theme'}</a></nav>
 <main>
@@ -1238,7 +1257,7 @@ def _task_detail_html(engine: Engine, task_id: str,
         f"<strong>Last action:</strong> "
         f"{_escape(epoch_to_iso(task['last_action_at']) or '—')} "
         f"({_idle_text(task.get('last_action_at'))})</p>",
-        f"<p><strong>Goal:</strong> {_escape(task.get('goal') or '')}</p>",
+        _goal_summary_html(task.get('goal') or ''),
         _park_resume_form(task),
         "<h2>Phases</h2>", _phase_cards(engine, task),
     ]
@@ -1445,6 +1464,571 @@ def _task_detail_html(engine: Engine, task_id: str,
     parts.append("</details>")
     return 200, "\n".join(parts)
 
+
+
+# FAIL/backward edges are hard-coded in plane.transition, not form data —
+# mirrored here for the preview and annotated as such on the page.
+_FAIL_EDGES = {
+    "plan-review": ["plan"], "human-approval": ["plan", "fix"],
+    "code-review": ["fix"], "section-3-1": ["fix"], "fix": ["code-review"],
+    "unit-test": ["fix"], "test-result-review": ["fix"],
+    "smoke-test": ["fix"], "manual-test": ["fix"], "final-review": ["fix"],
+    "re-scope": ["plan", "impl"], "fix-handling": ["adjudication"],
+}
+
+
+def _src(kind: str) -> str:
+    label = "assembled" if kind == "assembled" else "hard-coded"
+    return f'<span class="src-badge src-{kind}">{label}</span>'
+
+
+def _goal_summary_html(goal: str) -> str:
+    """Human-readable goal: plain summary + key points first, the full
+    agent-written charter collapsed below (rendered markdown)."""
+    text = (goal or "").strip()
+    if not text:
+        return '<section class="goal-card"><h2>Goal</h2><p class="supporting">No goal recorded.</p></section>'
+    lines = [ln.rstrip() for ln in text.splitlines()]
+    points = []
+    for ln in lines:
+        stripped = ln.strip()
+        if stripped.startswith(("- ", "* ")):
+            points.append(stripped[2:].strip())
+        if len(points) >= 6:
+            break
+    prose = []
+    for ln in lines:
+        stripped = ln.strip()
+        if not stripped or stripped.startswith(("#", "- ", "* ", "|", "```")):
+            if prose:
+                break
+            continue
+        prose.append(stripped)
+    summary = " ".join(prose).strip()
+    if len(summary) > 320:
+        summary = summary[:317].rstrip() + "…"
+    parts = ['<section class="goal-card"><h2>Goal</h2>']
+    if summary:
+        parts.append(f'<p class="goal-summary">{_escape(summary)}</p>')
+    if points:
+        parts.append('<ul class="goal-points">' + "".join(
+            f"<li>{_escape(point)}</li>" for point in points) + "</ul>")
+    parts.append(
+        '<details class="goal-full"><summary>Full charter</summary>'
+        f'<div class="goal-body">{_render_markdown(text)}</div></details>'
+        "</section>")
+    return "".join(parts)
+
+
+_ACTOR_ORDER = ("human", "plane", "plane+human", "worker",
+                "review-subagent", "scoper", "helper")
+_KNOWN_ACTORS = frozenset(_ACTOR_ORDER)
+
+
+def _fetch_form(engine: Engine, form_id: str, form_version: int) -> dict | None:
+    form = engine.fetchone(
+        """SELECT form_id, form_version, schema_version, phases, gates,
+                  artifacts, charter_requirements, done_criteria, carve_outs,
+                  slot_policy
+           FROM forms WHERE form_id = %s AND form_version = %s""",
+        (form_id, form_version))
+    if form is None:
+        return None
+    return parse_json_fields(
+        form, "phases", "gates", "artifacts", "charter_requirements",
+        "done_criteria", "carve_outs", "slot_policy")
+
+
+def _form_fail_edges(form: dict) -> list[tuple[str, str]]:
+    """FAIL/backward edges: form data when the row carries it, else the
+    hard-coded plane.transition mirror above."""
+    raw = form.get("fail_edges")
+    if isinstance(raw, list) and raw:
+        return [(str(pair[0]), str(pair[1])) for pair in raw
+                if isinstance(pair, (list, tuple)) and len(pair) == 2]
+    names = {str(e.get("phase") or "") for e in (form.get("phases") or [])}
+    return [(src, dst) for src, dsts in _FAIL_EDGES.items() if src in names
+            for dst in dsts if dst in names]
+
+
+def _sequence_diagram_svg(form: dict) -> str:
+    """Swimlane sequence diagram from the form: one lane per actor,
+    phases top-to-bottom in form order, solid next edges, dashed red
+    FAIL/backward edges. Pure rendering of form data + edge mirror."""
+    phases = form.get("phases") or []
+    actors = [a for a in _ACTOR_ORDER
+              if any((e.get("actor") or "") == a for e in phases)]
+    actors += sorted({str(e.get("actor")) for e in phases
+                      if e.get("actor") and e.get("actor") not in actors})
+    if not phases or not actors:
+        return "<p>No phases to diagram.</p>"
+    lane_w, row_h, head_h = 198, 58, 38
+    width = lane_w * len(actors) + 64
+    height = head_h + row_h * len(phases) + 16
+    centers = []
+    parts = [
+        f'<svg class="seq-diagram" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" role="img" '
+        f'aria-label="Sequence diagram for {_escape(form.get("form_id"))} '
+        f'v{_escape(form.get("form_version"))}">',
+        "<defs>"
+        '<marker id="seq-arrow" viewBox="0 0 10 10" refX="9" refY="5" '
+        'markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+        '<path d="M0,0 L10,5 L0,10 z" fill="#64748B"/></marker>'
+        '<marker id="seq-arrow-fail" viewBox="0 0 10 10" refX="9" refY="5" '
+        'markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+        '<path d="M0,0 L10,5 L0,10 z" fill="#DC2626"/></marker></defs>',
+    ]
+    for lane, actor in enumerate(actors):
+        x = lane * lane_w
+        parts.append(
+            f'<rect x="{x}" y="0" width="{lane_w}" height="{height}" '
+            f'fill="{"#F8FAFC" if lane % 2 == 0 else "#FFFFFF"}" '
+            'stroke="#E2E8F0"/>'
+            f'<text x="{x + lane_w / 2}" y="24" text-anchor="middle" '
+            f'font-size="14" font-weight="700" fill="#1E293B">'
+            f'{_escape(actor)}</text>')
+    for index, entry in enumerate(phases):
+        lane = actors.index(entry.get("actor")) if entry.get("actor") in actors else 0
+        x = lane * lane_w + 15
+        y = head_h + index * row_h + 8
+        centers.append((x + (lane_w - 30) / 2, y, y + 42))
+        gate = entry.get("gate") or ""
+        sub = f"{entry.get('actor') or '—'}" + (f" · ⚑ {gate}" if gate else "")
+        parts.append(
+            f'<rect x="{x}" y="{y}" width="{lane_w - 30}" height="42" rx="8" '
+            'fill="#FFFFFF" stroke="#3B82F6" stroke-width="1.5"/>'
+            f'<text x="{x + 10}" y="{y + 18}" font-size="13" '
+            f'font-weight="700" fill="#1E293B">{index + 1}. '
+            f'{_escape(entry.get("phase"))}</text>'
+            f'<text x="{x + 10}" y="{y + 34}" font-size="11" '
+            f'fill="#64748B">{_escape(sub)}</text>')
+    for index in range(len(phases) - 1):
+        x1, _, y1 = centers[index]
+        x2, y2, _ = centers[index + 1]
+        mid = (y1 + y2) / 2
+        parts.append(
+            f'<path d="M{x1},{y1} L{x1},{mid} L{x2},{mid} L{x2},{y2 - 2}" '
+            'fill="none" stroke="#64748B" stroke-width="1.5" '
+            'marker-end="url(#seq-arrow)"/>')
+    names = [str(e.get("phase") or "") for e in phases]
+    for edge_no, (src, dst) in enumerate(_form_fail_edges(form)):
+        if src not in names or dst not in names:
+            continue
+        si, di = names.index(src), names.index(dst)
+        x1, y1_top, y1 = centers[si]
+        x2, y2, _ = centers[di]
+        rail = width - 18 - (edge_no % 4) * 14
+        sy, dy = (y1_top + y1) / 2, y2 + 21
+        parts.append(
+            f'<path d="M{x1 + 100},{sy} L{rail},{sy} L{rail},{dy} '
+            f'L{x2 + 102},{dy}" fill="none" stroke="#DC2626" '
+            'stroke-width="1.3" stroke-dasharray="5,4" '
+            'marker-end="url(#seq-arrow-fail)"/>'
+            f'<text x="{rail - 4}" y="{(sy + dy) / 2}" font-size="10" '
+            f'fill="#DC2626" text-anchor="end">FAIL</text>')
+    parts.append("</svg>")
+    legend = ", ".join(f"{src} → {dst}" for src, dst in _form_fail_edges(form))
+    return ('<div class="seq-wrap">' + "".join(parts) + "</div>"
+            + (f'<p class="supporting">FAIL/backward edges: {_escape(legend)}</p>'
+               if legend else ""))
+
+
+def _instruction_sections(engine: Engine, form: dict, role: str) -> list[tuple[str, str, str]]:
+    """The full assembled instruction for this form + role, sectioned and
+    annotated. Task state is a placeholder: no task is bound in preview
+    (task-form binding is v7.1); at boot the live rows fill it."""
+    from workflow_app.assembly import (
+        MUST_NOT, READ_TOOLS, ROLE_TOOLS, _effective_config, _format_config,
+        _format_form, _format_transition_order, _template, _transition_order,
+    )
+    try:
+        template = _template(engine, role)
+    except Exception:  # noqa: BLE001 — preview must render without the row
+        template = f"(no agent_roles template row for {role!r} in this DB)"
+    try:
+        order = [r for r in _transition_order(engine)
+                 if isinstance(r, dict) and "from_status" in r]
+    except Exception:  # noqa: BLE001
+        order = []
+    try:
+        config = _effective_config(engine, None)
+    except Exception:  # noqa: BLE001
+        config = []
+    return [
+        (f"1. Your role — {role} (agent_roles template)", "hardcoded", template),
+        (f"2. Task form — {form['form_id']} v{form['form_version']}",
+         "assembled", _format_form(form)),
+        ("3. Where the task is right now", "assembled",
+         "(preview placeholder — no task bound; at boot this section is "
+         "filled from the task's live status/phase/claim/verdicts/qa rows)"),
+        ("4. Transition table (the pipeline order)", "hardcoded",
+         _format_transition_order(order) or "(no transition rows)"),
+        ("5. Config (global, then project-level overrides)", "assembled",
+         _format_config(config)),
+        ("6. What you may call", "hardcoded",
+         "\n".join([f"- `{t}`" for t in ROLE_TOOLS.get(role, [])]
+                   + ["", "Read tools (every agent):"]
+                   + [f"- `{t}`" for t in READ_TOOLS])),
+        ("7. What you must not do", "hardcoded",
+         "\n".join(f"- {line}" for line in MUST_NOT)),
+    ]
+
+
+def _assembled_instruction_html(engine: Engine, form: dict, role: str) -> str:
+    role = role if role in ("plane", "worker", "helper", "scoper") else "plane"
+    base = f"/forms?form={_escape(form['form_id'])}&version={form['form_version']}"
+    chips = " ".join(
+        f'<a class="chip{" chip-on" if r == role else ""}" '
+        f'href="{base}&role={r}">{r}</a>'
+        for r in ("plane", "worker", "helper", "scoper"))
+    sections = _instruction_sections(engine, form, role)
+    total = sum(len(body) for _, _, body in sections)
+    rendered = "".join(
+        f'<div class="instr-section"><h3>{_escape(title)} {_src(kind)} '
+        f'<span class="supporting">{len(body):,} chars</span></h3>'
+        f"<pre>{_escape(body)}</pre></div>"
+        for title, kind, body in sections)
+    return (
+        f'<section class="panel" id="instruction"><h2>Full assembled instruction — '
+        f'{_escape(role)} on {_escape(form["form_id"])} '
+        f'v{form["form_version"]} <span class="supporting">{total:,} chars '
+        f'total</span></h2><div class="toolbar">'
+        f'<span class="toolbar-label">Role</span>{chips}</div>'
+        '<p class="supporting">Exactly what assembly composes at boot for '
+        'this form version, section by section. Task state is a '
+        'placeholder — preview binds no task.</p>'
+        f"{rendered}</section>")
+
+
+def _validate_edited_form(original: dict, edited: Any) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(edited, dict):
+        return ["edited form must be a JSON object"]
+    if edited.get("form_id") != original.get("form_id"):
+        errors.append(
+            f"form_id must stay {original.get('form_id')!r} "
+            "(a new form id is a new form, not a version)")
+    version = edited.get("form_version")
+    if not isinstance(version, int) or version <= int(original["form_version"]):
+        errors.append(
+            f"form_version must be an integer > {original['form_version']} "
+            "(versions are immutable; edits publish a new version)")
+    if not isinstance(edited.get("schema_version", 1), int):
+        errors.append("schema_version must be an integer")
+    phases = edited.get("phases")
+    if not isinstance(phases, list) or not phases:
+        errors.append("phases must be a non-empty list")
+        phases = []
+    step_ids, phase_names = [], []
+    for i, entry in enumerate(phases):
+        if not isinstance(entry, dict):
+            errors.append(f"phases[{i}] must be an object")
+            continue
+        for key in ("phase", "actor", "step_id"):
+            if not entry.get(key):
+                errors.append(f"phases[{i}] missing {key}")
+        if entry.get("actor") and not all(
+                part in _KNOWN_ACTORS
+                for part in str(entry["actor"]).split("+")):
+            errors.append(
+                f"phases[{i}] actor {entry['actor']!r} not in "
+                f"{sorted(_KNOWN_ACTORS)} (composites join with '+')")
+        step_ids.append(entry.get("step_id"))
+        phase_names.append(entry.get("phase"))
+    if len(set(step_ids)) != len(step_ids):
+        errors.append("step_id values must be unique")
+    gates = edited.get("gates") or []
+    gate_names = [g.get("gate") for g in gates if isinstance(g, dict)]
+    if len(set(gate_names)) != len(gate_names):
+        errors.append("gate names must be unique")
+    for i, entry in enumerate(phases):
+        if isinstance(entry, dict) and entry.get("gate") \
+                and entry["gate"] not in gate_names:
+            errors.append(
+                f"phases[{i}] gate {entry['gate']!r} not declared in gates")
+    for art in edited.get("artifacts") or []:
+        if isinstance(art, dict) and art.get("phase") \
+                and art["phase"] not in phase_names:
+            errors.append(
+                f"artifact {art.get('name')!r} phase {art['phase']!r} "
+                "not in phases")
+    for key, kind in (("charter_requirements", list), ("carve_outs", list),
+                      ("done_criteria", dict), ("slot_policy", dict)):
+        if key in edited and not isinstance(edited[key], kind):
+            errors.append(f"{key} must be a {kind.__name__}")
+    return errors
+
+
+def _form_diff_lines(original: dict, edited: dict) -> list[tuple[str, str]]:
+    lines: list[tuple[str, str]] = [
+        ("chg", f"version {original['form_version']} → {edited.get('form_version')}")]
+    old = {e.get("step_id"): e for e in (original.get("phases") or [])}
+    new = {e.get("step_id"): e for e in (edited.get("phases") or [])
+           if isinstance(e, dict)}
+    for step_id in new:
+        if step_id not in old:
+            lines.append(("add", f"+ phase {new[step_id].get('phase')} ({step_id})"))
+    for step_id in old:
+        if step_id not in new:
+            lines.append(("del", f"− phase {old[step_id].get('phase')} ({step_id})"))
+    for step_id in old.keys() & new.keys():
+        changed = [k for k in set(old[step_id]) | set(new[step_id])
+                   if old[step_id].get(k) != new[step_id].get(k)]
+        if changed:
+            lines.append(("chg", f"~ {new[step_id].get('phase')} ({step_id}): "
+                                 + ", ".join(sorted(changed))))
+    old_order = [e.get("step_id") for e in (original.get("phases") or [])]
+    new_order = [e.get("step_id") for e in (edited.get("phases") or [])
+                 if isinstance(e, dict)]
+    if [s for s in old_order if s in new] != [s for s in new_order if s in old]:
+        lines.append(("chg", "~ phase order changed"))
+    for key in ("gates", "artifacts", "charter_requirements",
+                "done_criteria", "carve_outs", "slot_policy", "fail_edges"):
+        if original.get(key) != edited.get(key):
+            lines.append(("chg", f"~ {key} changed"))
+    return lines
+
+
+def _sql_literal(value: Any) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    return "'" + text.replace("'", "''") + "'"
+
+
+def _migration_export_sql(original: dict, edited: dict, direction: str = "up") -> str:
+    """Migration-file text for the edited form. Export only — applying it
+    is a separate, human-reviewed step; nothing here writes the DB, binds
+    a task, or remaps running tasks (that is v7.1)."""
+    fid, version = edited["form_id"], edited["form_version"]
+    if direction == "down":
+        return (
+            f"-- Down: remove {fid} v{version} (exported from board form preview).\n"
+            "-- Refuse-by-hand if any task already records this version.\n"
+            f"DELETE FROM forms WHERE form_id = {_sql_literal(fid)} "
+            f"AND form_version = {int(version)};\n")
+    cols = ("phases", "gates", "artifacts", "charter_requirements",
+            "done_criteria", "carve_outs", "slot_policy")
+    values = ",\n       ".join(_sql_literal(edited.get(c)) for c in cols)
+    return (
+        f"-- XXXX_{fid}_v{version}.up.sql — assign the next migration number.\n"
+        f"-- {fid} v{original['form_version']} -> v{version}, exported from the\n"
+        "-- board form preview (editing preview, migration export only).\n"
+        "-- Existing tasks keep their recorded form version; no task binding\n"
+        "-- or remap here (v7.1). Review before applying.\n"
+        "INSERT INTO forms (form_id, form_version, schema_version, phases, gates,\n"
+        "                   artifacts, charter_requirements, done_criteria,\n"
+        "                   carve_outs, slot_policy,\n"
+        "                   created_at, created_by, updated_at, updated_by)\n"
+        f"VALUES ({_sql_literal(fid)}, {int(version)}, "
+        f"{int(edited.get('schema_version', 1))},\n"
+        f"       {values},\n"
+        "       extract(epoch FROM now())::bigint, 'system',\n"
+        "       extract(epoch FROM now())::bigint, 'system')\n"
+        "ON CONFLICT (form_id, form_version) DO NOTHING;\n")
+
+
+def _editing_preview_html(form: dict) -> str:
+    editable = {k: form.get(k) for k in (
+        "form_id", "form_version", "schema_version", "phases", "gates",
+        "artifacts", "charter_requirements", "done_criteria", "carve_outs",
+        "slot_policy")}
+    editable["form_version"] = int(form["form_version"]) + 1
+    if form.get("fail_edges"):
+        editable["fail_edges"] = form["fail_edges"]
+    text = json.dumps(editable, indent=1, ensure_ascii=False)
+    return (
+        '<section class="panel" id="editing"><h2>Editing preview — migration export only</h2>'
+        '<p class="supporting">Edit the JSON, preview the diff and diagram, '
+        'then export a migration file. Nothing is created at runtime and '
+        'no task is bound or switched — applying the migration is a '
+        'separate reviewed step, and task-form binding/revert is v7.1. '
+        'Seeded forms are the quick-start templates: clone a shape by '
+        'editing from the closest seed.</p>'
+        '<form method="post" action="/forms/preview">'
+        f'<input type="hidden" name="form_id" value="{_escape(form["form_id"])}">'
+        f'<input type="hidden" name="version" value="{form["form_version"]}">'
+        f'<textarea class="form-json" name="edited" spellcheck="false">'
+        f'{_escape(text)}</textarea>'
+        '<p><input type="submit" value="Preview edit"></p></form></section>')
+
+
+def _form_edit_preview_html(engine: Engine, form_id: str, version: str,
+                            edited_text: str) -> tuple[int, str]:
+    try:
+        original = _fetch_form(engine, form_id, int(version))
+    except (TypeError, ValueError):
+        original = None
+    if original is None:
+        return 404, "<p>No such form version.</p>"
+    try:
+        edited = json.loads(edited_text)
+    except json.JSONDecodeError as exc:
+        return 400, (f"<p>Edited form is not valid JSON: {_escape(exc)}</p>"
+                     f'<p><a href="/forms?form={_escape(form_id)}'
+                     f'&version={_escape(version)}">Back to form</a></p>')
+    errors = _validate_edited_form(original, edited)
+    diff = "".join(
+        f'<li class="diff-{kind}">{_escape(line)}</li>'
+        for kind, line in _form_diff_lines(original, edited))
+    parts = [
+        f'<p class="supporting">Editing preview only — nothing was written. '
+        f'Export produces a migration file for human review.</p>',
+        f'<section class="panel"><h2>{_escape(form_id)} '
+        f'v{original["form_version"]} → v{_escape(edited.get("form_version"))} '
+        f'diff</h2><ul>{diff}</ul>']
+    if errors:
+        parts.append('<div class="warning"><strong>Not exportable:</strong><ul>'
+                     + "".join(f"<li>{_escape(e)}</li>" for e in errors)
+                     + "</ul></div>")
+    parts.append("</section>")
+    if isinstance(edited, dict) and edited.get("phases"):
+        parts.append(
+            '<section class="panel"><h2>Edited sequence diagram</h2>'
+            + _sequence_diagram_svg(edited) + "</section>")
+    if not errors:
+        parts.append(
+            '<section class="panel"><h2>Migration export</h2>'
+            '<form method="post" action="/forms/export">'
+            f'<input type="hidden" name="form_id" value="{_escape(form_id)}">'
+            f'<input type="hidden" name="version" value="{_escape(version)}">'
+            '<textarea class="form-json" name="edited" spellcheck="false">'
+            f'{_escape(edited_text)}</textarea>'
+            '<p><button type="submit" name="direction" value="up">'
+            'Export up migration (.sql)</button> '
+            '<button type="submit" name="direction" value="down">'
+            'Export down migration (.sql)</button></p></form></section>')
+    parts.append(f'<p><a href="/forms?form={_escape(form_id)}'
+                 f'&version={_escape(version)}">Back to form</a></p>')
+    return (400 if errors else 200), "".join(parts)
+
+
+def _forms_html(engine: Engine, query: dict[str, list[str]]) -> str:
+    """Form management preview (read-only): the form's shape from the DB
+    row, with every block annotated assembled (form/DB data filled into
+    the instruction at boot) vs hard-coded (template/code discipline).
+    Forms change by migration only — there is no edit form here."""
+    rows = engine.fetchall(
+        "SELECT form_id, form_version FROM forms ORDER BY form_id, form_version")
+    if not rows:
+        return "<p>No forms registered.</p>"
+    wanted_id = (query.get("form") or ["feature"])[0]
+    versions = [r for r in rows if r["form_id"] == wanted_id] or rows
+    wanted_version = (query.get("version") or [""])[0]
+    chosen = next(
+        (r for r in versions if str(r["form_version"]) == wanted_version),
+        versions[-1])
+    form = engine.fetchone(
+        """SELECT form_id, form_version, schema_version, phases, gates,
+                  artifacts, charter_requirements, done_criteria, carve_outs,
+                  slot_policy
+           FROM forms WHERE form_id = %s AND form_version = %s""",
+        (chosen["form_id"], chosen["form_version"]))
+    form = parse_json_fields(
+        form, "phases", "gates", "artifacts", "charter_requirements",
+        "done_criteria", "carve_outs", "slot_policy")
+    chips = "".join(
+        f'<a class="chip{" chip-on" if r is chosen or (r["form_id"] == chosen["form_id"] and r["form_version"] == chosen["form_version"]) else ""}" '
+        f'href="/forms?form={_escape(r["form_id"])}&version={r["form_version"]}">'
+        f'{_escape(r["form_id"])} v{r["form_version"]}</a> '
+        for r in rows)
+    phases = form.get("phases") or []
+    names = [str(e.get("phase") or "") for e in phases]
+    shape_rows = []
+    for index, entry in enumerate(phases):
+        phase = names[index]
+        nxt = names[index + 1] if index + 1 < len(names) else "—"
+        fails = ", ".join(
+            f"{phase} → {target}" for target in _FAIL_EDGES.get(phase, [])
+            if target in names) or "—"
+        shape_rows.append(
+            "<tr>"
+            f"<td>{_escape(entry.get('step_id') or index + 1)}</td>"
+            f"<td><strong>{_escape(phase)}</strong></td>"
+            f"<td>{_escape(entry.get('actor') or '—')}</td>"
+            f"<td>{_status_pill(entry.get('status'))}</td>"
+            f"<td>{_escape(entry.get('gate') or '—')}</td>"
+            f"<td>{_escape(', '.join(entry.get('artifacts') or []) or '—')}</td>"
+            f"<td>{_escape(phase)} → {_escape(nxt)}</td>"
+            f"<td>{_escape(fails)}</td>"
+            f"<td>{_escape(entry.get('task') or '')}</td></tr>")
+    gate_rows = "".join(
+        "<tr>"
+        f"<td><strong>{_escape(g.get('gate'))}</strong></td>"
+        f"<td>{_escape(g.get('type') or '—')}</td>"
+        f"<td>{_escape(', '.join(g.get('verdicts') or []) or '—')}</td>"
+        f"<td>{_escape(g.get('condition') or '')}</td></tr>"
+        for g in (form.get("gates") or []))
+    artifact_rows = "".join(
+        "<tr>"
+        f"<td><strong>{_escape(a.get('name'))}</strong></td>"
+        f"<td>{_escape(a.get('phase') or '—')}</td>"
+        f"<td>{_escape(a.get('kind') or '—')}</td>"
+        f"<td>{'required' if a.get('required') else 'optional'}</td></tr>"
+        for a in (form.get("artifacts") or []))
+    charter = "".join(
+        f"<li>{_escape(item)}</li>"
+        for item in (form.get("charter_requirements") or []))
+    done = form.get("done_criteria") or {}
+    done_html = "".join(
+        f"<li><strong>{_escape(key)}:</strong> {_escape(value)}</li>"
+        for key, value in done.items()) if isinstance(done, dict) else ""
+    carve = "".join(
+        f"<li>{_escape(item)}</li>" for item in (form.get("carve_outs") or []))
+    return f"""
+<p class="supporting">Read-only preview. Forms change by migration only;
+a granted task keeps its recorded form version. {_src('assembled')} =
+filled from form/DB data when the instruction is assembled at boot.
+{_src('hardcoded')} = fixed template or code discipline, same for every form.</p>
+<div class="toolbar"><span class="toolbar-label">Form</span>{chips}</div>
+<section class="panel"><h2>{_escape(form['form_id'])} v{form['form_version']}
+<span class="supporting">schema v{_escape(form.get('schema_version'))}</span> {_src('assembled')}</h2>
+<table class="grid"><thead><tr><th>Step</th><th>Phase</th><th>Actor</th>
+<th>Status</th><th>Gate</th><th>Artifacts</th><th>Next edge</th>
+<th>FAIL / backward edges {_src('hardcoded')}</th><th>Task</th></tr></thead>
+<tbody>{''.join(shape_rows)}</tbody></table>
+<p class="supporting">Phase order, actor, status, gate and artifacts come
+from this form row {_src('assembled')}. The next edge is the following
+phase in the row; FAIL/backward edges are hard-coded in
+<code>plane.transition</code> {_src('hardcoded')}, evidence-mandatory —
+they are not form data yet.</p></section>
+<section class="panel"><h2>Gates {_src('assembled')}</h2>
+<table class="grid"><thead><tr><th>Gate</th><th>Type</th><th>Verdicts</th>
+<th>Condition</th></tr></thead><tbody>{gate_rows}</tbody></table></section>
+<section class="panel"><h2>Artifacts {_src('assembled')}</h2>
+<table class="grid"><thead><tr><th>Name</th><th>Phase</th><th>Kind</th>
+<th>Required</th></tr></thead><tbody>{artifact_rows}</tbody></table></section>
+<section class="panel"><h2>Charter requirements {_src('assembled')}</h2>
+<ul>{charter or '<li>—</li>'}</ul>
+<h2>Done criteria {_src('assembled')}</h2><ul>{done_html or '<li>—</li>'}</ul>
+<h2>Carve-outs {_src('assembled')}</h2><ul>{carve or '<li>—</li>'}</ul></section>
+<section class="panel"><h2>Instruction assembly — where each part comes from</h2>
+<table class="grid"><thead><tr><th>Part</th><th>Source</th><th>Origin</th></tr></thead>
+<tbody>
+<tr><td>Role discipline (wake/tick, guard, blocked-surface, shutdown)</td>
+<td>{_src('hardcoded')}</td><td>agent_roles template, same every boot</td></tr>
+<tr><td>Phase table: actor / gate / artifacts / task text above</td>
+<td>{_src('assembled')}</td><td>this form row, recorded version per task</td></tr>
+<tr><td>Tool list per role</td><td>{_src('hardcoded')}</td>
+<td>assembly.ROLE_TOOLS / READ_TOOLS in code</td></tr>
+<tr><td>Transition order + FAIL edges</td><td>{_src('hardcoded')}</td>
+<td>transitions table + plane.transition edge set</td></tr>
+<tr><td>Config values</td><td>{_src('assembled')}</td>
+<td>config table, global then project override</td></tr>
+<tr><td>Task state (status, phase, claim, verdicts, slots)</td>
+<td>{_src('assembled')}</td><td>live DB rows at boot / via tools after</td></tr>
+<tr><td>Cancel override, severity auto-verdict, inline artifacts</td>
+<td>{_src('hardcoded')}</td><td>code + template discipline, all forms</td></tr>
+</tbody></table></section>
+""" + (
+        '<section class="panel" id="sequence"><h2>Sequence diagram '
+        + _src('assembled') + '</h2>'
+        '<p class="supporting">Actor swimlanes, phases in form order, '
+        'solid = next edge, dashed red = FAIL/backward edge '
+        '(evidence-mandatory).</p>'
+        + _sequence_diagram_svg(form) + "</section>"
+        + _assembled_instruction_html(
+            engine, form, (query.get("role") or ["plane"])[0])
+        + _editing_preview_html(form))
 
 
 def _pending_gates_html(engine: Engine) -> str:
@@ -2418,6 +3002,8 @@ class BoardHandler(BaseHTTPRequestHandler):
                 self._redirect("/#summary")
             elif parsed.path == "/status":
                 self._redirect("/#status")
+            elif parsed.path == "/forms":
+                self._send(200, _page("Forms", _forms_html(engine, query), active="forms"))
             elif parsed.path == "/projects":
                 tab = (query.get("tab") or ["register"])[0]
                 tab = tab if tab in ("register", "hooks", "helper") else "register"
@@ -2491,6 +3077,34 @@ class BoardHandler(BaseHTTPRequestHandler):
                 from workflow_app.roles import force_deregister
                 force_deregister(engine, parsed.path.split("/")[2], actor="human")
                 self._redirect("/")
+            elif parsed.path == "/forms/preview":
+                # Editing preview only: diff + diagram, no DB write,
+                # no runtime form creation, no task binding (v7.1).
+                status, body = _form_edit_preview_html(
+                    engine, form.get("form_id", ""), form.get("version", ""),
+                    form.get("edited", ""))
+                self._send(status, _page("Form edit preview", body,
+                                         active="forms"))
+            elif parsed.path == "/forms/export":
+                # Migration export only: returns .sql text for human
+                # review; applying it is a separate step.
+                original = _fetch_form(
+                    engine, form.get("form_id", ""),
+                    int(form.get("version") or 0))
+                if original is None:
+                    raise ValueError("no such form version")
+                edited = json.loads(form.get("edited", ""))
+                errors = _validate_edited_form(original, edited)
+                if errors:
+                    raise ValueError("; ".join(errors))
+                direction = form.get("direction") or "up"
+                if direction not in ("up", "down"):
+                    raise ValueError(f"unknown export direction {direction!r}")
+                self._send(
+                    200,
+                    _migration_export_sql(original, edited, direction)
+                    .encode("utf-8"),
+                    content_type="text/plain; charset=utf-8")
             elif parsed.path == "/pending":
                 # Pending inbox add (human action).
                 from workflow_app.pending import add_pending

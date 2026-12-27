@@ -171,7 +171,7 @@ def _review_trace(engine: Engine, task_id: str) -> dict[str, Any]:
                              "review_verdict": review["verdict"],
                              "finding": finding})
     impl = _commit_list(engine, task_id, "impl-commits")
-    test_shas = set(_commit_list(engine, task_id, "TEST_-commits"))
+    test_shas = set(_commit_list(engine, task_id, "TEST_-commits")) | set(_commit_list(engine, task_id, "test-commits"))
     return {
         "method": [
             {"agent_id": row["agent_id"], "entry": row["entry"],
