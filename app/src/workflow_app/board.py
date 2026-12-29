@@ -32,18 +32,91 @@ from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from workflow_app.config import Config, load_config as load_env_config
-from workflow_app.audit import record_audit
-from workflow_app.db import Engine, connect, epoch_to_iso, now_epoch, parse_json, parse_json_fields, use_actor
-from workflow_app.stale import park_task, resume_task, touch_task
-from workflow_app.human import fill_decision, pending_gates, release_decision
-from workflow_app.plane import spawn as spawn_tool
-
-# The board's page size (the list loads all, shows paginated).
-DEFAULT_PER_PAGE = 20
-MAX_PER_PAGE = 100
-
-# Terminal statuses (a migration warning only concerns incomplete tasks).
-TERMINAL_STATUSES = ("DONE", "DELIVERED", "CANCEL")
+from workflow_app.db import Engine, connect, epoch_to_iso, now_epoch, use_actor
+from workflow_app.board_views import (
+    ALL_STATUSES,
+    ART_CONSUMED,
+    ART_FILLED,
+    ART_FRESH,
+    ART_TO_FILL,
+    DEFAULT_PER_PAGE,
+    DEFAULT_STATUSES,
+    MAX_PER_PAGE,
+    SUMMARY_RANGES,
+    TERMINAL_STATUSES,
+    ArtifactContentView,
+    ArtifactSlotView,
+    BoardNotFoundError,
+    ControlSummaryView,
+    DashboardView,
+    GatesView,
+    GeneralInfoView,
+    GuardInstallView,
+    HelpersView,
+    LedgerView,
+    McpRegistrationView,
+    NodePauseView,
+    PendingAreaView,
+    ProjectView,
+    ProjectsView,
+    SettingsView,
+    SlotView,
+    StatusStripView,
+    StatusView,
+    SummaryView,
+    TaskDetailView,
+    TaskListResult,
+    build_artifact_content,
+    build_control_summary,
+    build_dashboard,
+    build_gates,
+    build_general_info,
+    build_guard_install,
+    build_helpers,
+    build_ledger,
+    build_mcp_registration,
+    build_node_pause,
+    build_pending_area,
+    build_projects,
+    build_settings,
+    build_slots,
+    build_status,
+    build_status_strip,
+    build_summary,
+    build_summary_csv,
+    build_task_detail,
+    build_task_list,
+    add_pending as cmd_add_pending,
+    bind_helper as cmd_bind_helper,
+    cancel_task as cmd_cancel_task,
+    decide_pending as cmd_decide_pending,
+    deregister_agent as cmd_deregister_agent,
+    fill_gate as cmd_fill_gate,
+    park_task as cmd_park_task,
+    parse_slot_form,
+    release_gate as cmd_release_gate,
+    resume_task as cmd_resume_task,
+    set_node_pause as cmd_set_node_pause,
+    spawn_worker as cmd_spawn_worker,
+    submit_slots as cmd_submit_slots,
+    unbind_helper as cmd_unbind_helper,
+    CancelTaskInput,
+    DeregisterAgentInput,
+    GateFillInput,
+    GateReleaseInput,
+    HelperBindInput,
+    HelperUnbindInput,
+    NodePauseInput,
+    PendingAddInput,
+    PendingDecideInput,
+    SpawnWorkerInput,
+    TaskIdInput,
+    artifact_slot_state,
+    human_caller,
+    node_id_from_config,
+    parse_summary_range,
+    to_epoch,
+)
 
 
 # Board theme (v7.0.5 Stitch dark palette): ?theme=dark|light sets a
@@ -299,63 +372,36 @@ document.addEventListener('keydown',function(e){{
 
 def _this_node_id(config: Config) -> str | None:
     """This node's install-generated id (the run dir's node_id file)."""
-    node_file = Path(config.run_dir) / "node_id"
-    if not node_file.is_file():
-        return None
-    value = node_file.read_text(encoding="utf-8").strip()
-    return value or None
+    return node_id_from_config(config)
 
 
 def _living_workers(engine: Engine) -> list[dict[str, Any]]:
     """Workers with a live heartbeat (within ladder.stale_after, default 30 min)."""
-    row = engine.fetchone(
-        "SELECT config_value FROM config WHERE scope = 'global' AND config_key = %s",
-        ("ladder.stale_after",),
-    )
-    try:
-        stale_after = int(row["config_value"]) if row is not None else 30
-    except (TypeError, ValueError):
-        stale_after = 30
-    # Epoch seconds (design §3.1): the liveness window is plain arithmetic.
-    threshold = now_epoch() - stale_after * 60
-    return engine.fetchall(
-        """SELECT agent_id, task_id, last_heartbeat FROM agents
-           WHERE role = 'worker' AND last_heartbeat IS NOT NULL
-           AND last_heartbeat > %s
-           ORDER BY last_heartbeat DESC""",
-        (threshold,),
-    )
+    from workflow_app.board_views.queries import living_workers
+
+    return living_workers(engine)
 
 
 def _migration_warning(engine: Engine) -> str:
     """The board warning (Layer 1 Q4): a migration happened while tasks
     are still incomplete — the operator may choose not to start a new task
     until all old-version tasks complete."""
-    rows = engine.fetchall(
-        """SELECT t.task_id, t.form_id, t.form_version, f.latest
-           FROM tasks t
-           JOIN (SELECT form_id, MAX(form_version) AS latest FROM forms
-                 GROUP BY form_id) f ON f.form_id = t.form_id
-           WHERE t.status NOT IN ('DONE', 'DELIVERED', 'CANCEL')
-           AND t.form_version < f.latest"""
-    )
-    if not rows:
+    from workflow_app.board_views import build_migration_warnings
+
+    warnings = build_migration_warnings(engine, human_caller())
+    return _migration_warning_html(warnings)
+
+
+def _migration_warning_html(warnings: list[Any]) -> str:
+    if not warnings:
         return ""
-    names = ", ".join(
-        f"{row['task_id']} (form {row['form_id']} v{row['form_version']}, "
-        f"latest v{row['latest']})" for row in rows
-    )
+    names = ", ".join(item.message for item in warnings)
     return (
         "<p class=\"warning\"><strong>Migration warning:</strong> a form "
         "version changed while tasks are still incomplete — "
         f"{_escape(names)}. Consider not starting a new task until the "
         "old-version tasks complete.</p>"
     )
-
-
-ALL_STATUSES = ("PLANNED", "IN_PROGRESS", "IN_REVIEW", "WAITING_FOR_REVIEW",
-                "DONE", "DELIVERED", "CANCEL", "ON_STALE")
-DEFAULT_STATUSES = tuple(s for s in ALL_STATUSES if s not in ("DELIVERED", "CANCEL"))
 
 
 def _status_pill(status: Any) -> str:
@@ -426,34 +472,10 @@ def _trunc(text: Any) -> str:
 
 # Artifact slot states (v7.0.5 fix): per (phase occurrence, required
 # name), never per name alone — forms reuse names across phases.
-ART_TO_FILL = "to-fill"
-ART_FRESH = "fresh"
-ART_FILLED = "filled"
-ART_CONSUMED = "consumed"
 _ART_LABELS = {ART_TO_FILL: "TO FILL", ART_FRESH: "FRESH",
                ART_FILLED: "FILLED", ART_CONSUMED: "CONSUMED"}
 
-
-def _artifact_slot_state(index: int, current: int, phase: str, name: str,
-                         artifacts: list[dict[str, Any]]) -> tuple[str, dict[str, Any] | None]:
-    """State of one required artifact slot in one phase occurrence.
-
-    Same-phase row: FRESH in the current phase, CONSUMED before it,
-    FILLED if somehow submitted ahead. No same-phase row but the name
-    exists under another phase: FILLED (carried — matches the app's
-    by-name gate check). Nothing at all: TO FILL."""
-    same = [r for r in artifacts if r["name"] == name and r.get("phase") == phase]
-    if same:
-        row = same[-1]
-        if index == current:
-            return ART_FRESH, row
-        if index < current:
-            return ART_CONSUMED, row
-        return ART_FILLED, row
-    carried = [r for r in artifacts if r["name"] == name]
-    if carried:
-        return ART_FILLED, carried[-1]
-    return ART_TO_FILL, None
+_artifact_slot_state = artifact_slot_state
 
 
 def _artifact_chip(state: str, index: int, current: int) -> str:
@@ -463,30 +485,43 @@ def _artifact_chip(state: str, index: int, current: int) -> str:
     return f'<span class="{cls}">{_ART_LABELS[state]}</span>'
 
 
-def _artifact_slot_html(task_id: str, index: int, current: int, phase: str,
-                        name: str, artifacts: list[dict[str, Any]],
-                        show_phase: bool = False) -> tuple[str, str]:
-    """One artifact slot row; returns (state, html)."""
-    state, row = _artifact_slot_state(index, current, phase, name, artifacts)
-    chip = _artifact_chip(state, index, current)
-    phase_text = f' <span class="art-age">phase {_escape(phase)}</span>' if show_phase else ""
-    if row is None:
-        note = " — not yet owed" if index > current else " — missing"
-        return state, (f'<li>{chip} {_escape(name)}{phase_text}'
-                       f'<span class="art-age">{note}</span></li>')
-    size = row.get("size_chars")
-    size_chip = (f' <span class="art-size{" art-over" if size and size>8000 else ""}">'
-                 f'{size:,}/8,000 chars</span>') if size is not None else ""
+def _artifact_slot_view_html(slot: ArtifactSlotView, task_id: str) -> tuple[str, str]:
+    """One artifact slot row from the view-model; returns (state, html)."""
+    state = slot.state
+    chip = _artifact_chip(state, slot.phase_index, slot.current_index)
+    phase_text = (
+        f' <span class="art-age">phase {_escape(slot.phase)}</span>'
+        if slot.show_phase else ""
+    )
+    artifact = slot.artifact
+    if artifact is None:
+        note = " — not yet owed" if slot.upcoming else " — missing"
+        return state, (
+            f'<li>{chip} {_escape(slot.name)}{phase_text}'
+            f'<span class="art-age">{note}</span></li>'
+        )
+    size = artifact.size_chars
+    size_chip = (
+        f' <span class="art-size{" art-over" if size and size > 8000 else ""}">'
+        f'{size:,}/8,000 chars</span>'
+    ) if size is not None else ""
     extra = size_chip
     if state == ART_FRESH:
-        extra = f' <span class="art-age">{_age_text(row.get("updated_at") or row.get("created_at"))}</span>'
-    elif state == ART_FILLED and row.get("phase") != phase:
-        extra = (f' <span class="art-age">carried from phase '
-                 f'{_escape(row.get("phase") or "")}</span>')
+        extra = (
+            f' <span class="art-age">'
+            f'{_age_text(artifact.updated_at or artifact.created_at)}</span>'
+        )
+    elif state == ART_FILLED and artifact.phase != slot.phase:
+        extra = (
+            f' <span class="art-age">carried from phase '
+            f'{_escape(artifact.phase or "")}</span>'
+        )
     li_cls = ' class="art-row-consumed"' if state == ART_CONSUMED else ""
-    return state, (f'<li{li_cls}>{chip} <button type="button" class="artifact-open" '
-                   f'data-url="/tasks/{_escape(task_id)}/artifacts/{row["artifact_id"]}">'
-                   f'{_escape(name)}</button>{phase_text}{extra}</li>')
+    return state, (
+        f'<li{li_cls}>{chip} <button type="button" class="artifact-open" '
+        f'data-url="/tasks/{_escape(task_id)}/artifacts/{artifact.artifact_id}">'
+        f'{_escape(slot.name)}</button>{phase_text}{extra}</li>'
+    )
 
 
 def _park_resume_form(task: dict[str, Any]) -> str:
@@ -517,65 +552,23 @@ def _task_list_html(engine: Engine, query: dict[str, list[str]]) -> str:
 
     URL contract unchanged: status=... repeatable. status=NONE is the
     explicit empty set (no status param = the default set)."""
-    raw_statuses = query.get("status")
-    if raw_statuses is None:
-        statuses = list(DEFAULT_STATUSES)
-    elif raw_statuses == ["NONE"]:
-        statuses = []
-    else:
-        statuses = [st for st in raw_statuses if st in ALL_STATUSES] or list(DEFAULT_STATUSES)
-    form_id = (query.get("form_id") or [None])[0] or None
-    project_id = (query.get("project_id") or [None])[0] or None
-    search = (query.get("q") or [None])[0] or None
-    try:
-        page = max(1, int((query.get("page") or ["1"])[0]))
-    except ValueError:
-        page = 1
-    try:
-        per_page = min(MAX_PER_PAGE, max(1, int((query.get("per_page") or [str(DEFAULT_PER_PAGE)])[0])))
-    except ValueError:
-        per_page = DEFAULT_PER_PAGE
+    view = build_task_list(
+        engine, human_caller(), query, parse_area_type=False
+    )
+    return _render_task_list_html(view)
 
-    # Non-status filters apply to the list, the chip counts, and the
-    # footer alike, so every number on the page agrees.
-    extra_where: list[str] = []
-    extra_params: list[Any] = []
-    if form_id is not None:
-        extra_where.append("form_id = %s")
-        extra_params.append(form_id)
-    if project_id is not None:
-        extra_where.append("project_id = %s")
-        extra_params.append(project_id)
-    if search:
-        extra_where.append("(task_id ILIKE %s OR goal ILIKE %s)")
-        extra_params.extend([f"%{search}%", f"%{search}%"])
-    extra_sql = (" WHERE " + " AND ".join(extra_where)) if extra_where else ""
 
-    counts = {st: 0 for st in ALL_STATUSES}
-    for row in engine.fetchall(
-        "SELECT status, COUNT(*) AS n FROM tasks" + extra_sql + " GROUP BY status",
-        extra_params,
-    ):
-        if row["status"] in counts:
-            counts[row["status"]] = int(row["n"])
+def _render_task_list_html(view: TaskListResult) -> str:
+    filters = view.filters
+    statuses = filters.statuses
+    form_id = filters.form_id
+    project_id = filters.project_id
+    search = filters.search
+    page = view.page
+    per_page = view.per_page
+    counts = view.counts
+    total = view.total
 
-    if statuses:
-        where = ["status = ANY(%s)"] + extra_where
-        params: list[Any] = [statuses] + extra_params
-        tasks = engine.fetchall(
-            """SELECT task_id, project_id, form_id, form_version, status, phase, goal,
-                      last_action_at
-               FROM tasks
-               WHERE """ + " AND ".join(where) + """
-               ORDER BY last_action_at DESC NULLS LAST, created_at DESC""",
-            params,
-        )
-    else:
-        tasks = []
-    total = len(tasks)
-    shown = tasks[(page - 1) * per_page: page * per_page]
-
-    # Toolbar: status chips (links that toggle), then form/project/search.
     chips = []
     for st in ALL_STATUSES:
         toggled = [x for x in statuses if x != st] if st in statuses else statuses + [st]
@@ -585,14 +578,8 @@ def _task_list_html(engine: Engine, query: dict[str, list[str]]) -> str:
             f'<a class="{cls}" href="{_escape(_filter_url(ordered, form_id, project_id, search, per_page=per_page))}">'
             f'{_escape(st)} <span class="chip-count">{counts[st]}</span></a>'
         )
-    form_values = [row["form_id"] for row in engine.fetchall(
-        "SELECT DISTINCT form_id FROM forms ORDER BY form_id")]
-    if form_id and form_id not in form_values:
-        form_values.append(form_id)
-    project_values = [row["project_id"] for row in engine.fetchall(
-        "SELECT project_id FROM projects ORDER BY project_id")]
-    if project_id and project_id not in project_values:
-        project_values.append(project_id)
+    form_values = view.facets.forms
+    project_values = view.facets.projects
 
     def _options(values: list[str], current: str | None, all_label: str) -> str:
         out = [f'<option value="">{_escape(all_label)}</option>']
@@ -604,7 +591,7 @@ def _task_list_html(engine: Engine, query: dict[str, list[str]]) -> str:
     hidden_status = "".join(
         f'<input type="hidden" name="status" value="{_escape(st)}">' for st in statuses
     ) or '<input type="hidden" name="status" value="NONE">'
-    parts = [_migration_warning(engine)]
+    parts = [_migration_warning_html(view.warnings)]
     parts.append(
         '<div class="toolbar"><span class="toolbar-label">Status</span>'
         + "".join(chips)
@@ -618,43 +605,32 @@ def _task_list_html(engine: Engine, query: dict[str, list[str]]) -> str:
           'CANCEL; ordered by last action, newest first. Click a status '
           'chip to toggle it.</p>'
     )
-    parts.append(f"<p>{total} task(s), page {page} (showing {len(shown)}).</p>")
-
-    # Phase names per (form, version) for the expandable rows.
-    phase_names: dict[tuple[str, int], list[str]] = {}
-    for task in shown:
-        key = (task["form_id"], task["form_version"])
-        if key in phase_names:
-            continue
-        form = engine.fetchone(
-            "SELECT phases FROM forms WHERE form_id = %s AND form_version = %s", key)
-        entries = parse_json_fields(form, "phases").get("phases") or [] if form else []
-        phase_names[key] = [str(e.get("phase") or "") for e in entries]
+    parts.append(f"<p>{total} task(s), page {page} (showing {view.shown}).</p>")
 
     parts.append(
         '<table class="grid"><tr><th></th><th>Task</th><th>Status</th><th>Phase</th>'
         "<th>Form</th><th>Project</th><th>Last action</th><th>Goal</th>"
         "<th>Action</th></tr>"
     )
-    for index, task in enumerate(shown):
-        names = phase_names.get((task["form_id"], task["form_version"]), [])
-        current = names.index(task["phase"]) if task["phase"] in names else -1
+    for index, task in enumerate(view.items):
+        names = task.phase_names
+        current = task.phase_index
         toggle = (
             f'<button type="button" class="row-toggle" data-target="phases-{index}" '
             f'title="Show phases">&#9656; {len(names)}</button>'
         ) if names else ""
-        goal = str(task["goal"] or "")
+        goal = str(task.goal or "")
         parts.append(
             f'<tr><td class="row-num">{(page - 1) * per_page + index + 1}</td>'
-            f'<td>{toggle}<a href="/tasks/{_escape(task["task_id"])}">'
-            f'{_escape(task["task_id"])}</a></td>'
-            f"<td>{_status_pill(task['status'])}</td><td>{_escape(task['phase'])}</td>"
-            f"<td>{_escape(task['form_id'])} v{task['form_version']}</td>"
-            f"<td>{_escape(task['project_id'])}</td>"
-            f"<td>{_escape(epoch_to_iso(task['last_action_at']) or '—')} "
-            f"({_idle_text(task.get('last_action_at'))})</td>"
+            f'<td>{toggle}<a href="/tasks/{_escape(task.task_id)}">'
+            f'{_escape(task.task_id)}</a></td>'
+            f"<td>{_status_pill(task.status)}</td><td>{_escape(task.phase)}</td>"
+            f"<td>{_escape(task.form_id)} v{task.form_version}</td>"
+            f"<td>{_escape(task.project_id)}</td>"
+            f"<td>{_escape(epoch_to_iso(task.last_action_at) or '—')} "
+            f"({_idle_text(task.last_action_at)})</td>"
             f'<td class="goal-cell">{_trunc(goal)}</td>'
-            f"<td>{_park_resume_form(task)}</td></tr>"
+            f"<td>{_park_resume_form({'task_id': task.task_id, 'status': task.status})}</td></tr>"
         )
         if names:
             minis = []
@@ -668,7 +644,7 @@ def _task_list_html(engine: Engine, query: dict[str, list[str]]) -> str:
             parts.append(
                 f'<tr class="phase-detail-row" id="phases-{index}" hidden>'
                 f'<td></td><td colspan="8">{"".join(minis)}'
-                f'<a href="/tasks/{_escape(task["task_id"])}">Open task</a></td></tr>'
+                f'<a href="/tasks/{_escape(task.task_id)}">Open task</a></td></tr>'
             )
     parts.append("</table>")
     parts.append(
@@ -693,12 +669,11 @@ def _task_list_html(engine: Engine, query: dict[str, list[str]]) -> str:
         f'<div class="footer-counts"><span>All <strong>{sum(counts.values())}</strong></span>'
         + footer + "</div>"
     )
-    workers = _living_workers(engine)
     parts.append("<h2>Living workers</h2>")
-    if workers:
+    if view.living_workers:
         parts.append("<ul>" + "".join(
-            f"<li>{_escape(w['agent_id'])} — task {_escape(w['task_id'] or '')}</li>"
-            for w in workers
+            f"<li>{_escape(w.agent_id)} — task {_escape(w.task_id or '')}</li>"
+            for w in view.living_workers
         ) + "</ul>")
     else:
         parts.append("<p>No living workers.</p>")
@@ -714,79 +689,60 @@ def _phase_cards(engine: Engine, task: dict[str, Any]) -> str:
     missing, click-through to the artifact modal), gate decisions,
     reviews, worklog, claim history. Server-rendered; the only JS
     opens the <dialog> (same pattern as the artifact modal)."""
-    form = engine.fetchone(
-        "SELECT phases FROM forms WHERE form_id = %s AND form_version = %s",
-        (task["form_id"], task["form_version"]),
+    detail = build_task_detail(
+        engine, human_caller(), str(task["task_id"])
     )
-    if form is None:
-        return "<p>Unknown form.</p>"
-    entries = parse_json_fields(form, "phases").get("phases") or []
-    names = [entry.get("phase") for entry in entries]
-    current = names.index(task["phase"]) if task["phase"] in names else -1
-    task_id = task["task_id"]
+    return _render_phase_cards(task, detail, detail.phases)
 
-    artifacts = engine.fetchall(
-        """SELECT artifact_id, name, phase, kind, created_at, updated_at,
-                  length(COALESCE(content_ref,'')) AS size_chars
-           FROM artifacts WHERE task_id = %s ORDER BY artifact_id""",
-        (task_id,),
-    )
-    claims = engine.fetchall(
-        """SELECT claim_id, worker_id, phase, status, reason, created_at
-           FROM claims WHERE task_id = %s ORDER BY claim_id""",
-        (task_id,),
-    )
-    decisions = engine.fetchall(
-        """SELECT decision_id, gate, verdict, decided_by, status
-           FROM decisions WHERE task_id = %s ORDER BY decision_id""",
-        (task_id,),
-    )
-    reviews = engine.fetchall(
-        """SELECT review_id, phase, reviewer, verdict FROM reviews
-           WHERE task_id = %s ORDER BY review_id""",
-        (task_id,),
-    )
-    slot_fields = _slot_fields(engine, task)
-    worklog = engine.fetchall(
-        """SELECT agent_id, entry, created_at FROM worklog
-           WHERE task_id = %s ORDER BY worklog_id DESC LIMIT 100""",
-        (task_id,),
-    )
+
+def _render_phase_cards(
+    task: dict[str, Any],
+    detail: TaskDetailView,
+    phases: list[Any],
+) -> str:
+    sequence = detail.phase_sequence
+    if sequence is None or not sequence.form_found:
+        return "<p>Unknown form.</p>"
+    task_id = str(detail.task_id)
+    task_status = task.get("status")
+    last_action_at = task.get("last_action_at")
+    order = {
+        ART_TO_FILL: 0,
+        ART_FRESH: 1,
+        ART_FILLED: 2,
+        ART_CONSUMED: 3,
+    }
 
     cards: list[str] = []
     dialogs: list[str] = []
-    for index, entry in enumerate(entries):
-        phase = str(entry.get("phase") or "")
-        if index < current:
-            state, mark = "done", "completed"
-        elif index == current:
-            state, mark = "current", "current"
-        else:
-            state, mark = "upcoming", "upcoming"
-        required = [str(a) for a in (entry.get("artifacts") or [])]
-        slot_states = [_artifact_slot_state(index, current, phase, name, artifacts)[0]
-                       for name in required]
-        done_count = sum(1 for st in slot_states if st != ART_TO_FILL)
-        to_fill = sum(1 for st in slot_states if st == ART_TO_FILL) \
-            if index <= current else 0
-        gate = entry.get("gate")
-        holding = next(
-            (c for c in reversed(claims)
-             if c["phase"] == phase and c["status"] in ("DECLARED", "EXECUTING")),
-            None,
+    for phase_view in phases:
+        index = int(phase_view.index)
+        phase = str(phase_view.phase or "")
+        state = phase_view.state
+        mark = phase_view.mark
+        required = list(phase_view.required)
+        done_count = phase_view.done_count
+        to_fill = phase_view.to_fill
+        gate = phase_view.gate
+        holding = phase_view.holding_claim
+        parked = bool(
+            phase_view.parked
+            or (state == "current" and task_status == "ON_STALE")
         )
         check = "✓ " if state == "done" else ""
-        meta = [f"{_escape(entry.get('status') or '')} · {mark}"]
+        meta = [f"{_escape(phase_view.status or '')} · {mark}"]
         if required:
-            meta.append(f"artifacts {done_count}/{len(required)}"
-                        + (f" · {to_fill} to fill" if to_fill else ""))
+            meta.append(
+                f"artifacts {done_count}/{len(required)}"
+                + (f" · {to_fill} to fill" if to_fill else "")
+            )
         if holding is not None:
             meta.append(
-                f"claim #{holding['claim_id']} {_escape(holding['worker_id'] or '')}"
-                f" ({_escape(holding['status'])})"
+                f"claim #{holding.claim_id} {_escape(holding.worker_id or '')}"
+                f" ({_escape(holding.status)})"
             )
-        if state == "current" and task["status"] == "ON_STALE":
-            meta.append(f"parked ON_STALE · {_idle_text(task.get('last_action_at'))}")
+        if parked:
+            meta.append(f"parked ON_STALE · {_idle_text(last_action_at)}")
         gate_html = (
             f'<div><span class="gate-badge">gate: {_escape(gate)}</span></div>'
             if gate else ""
@@ -795,105 +751,139 @@ def _phase_cards(engine: Engine, task: dict[str, Any]) -> str:
             f'<button type="button" class="phase-card phase-{state} phase-open" '
             f'data-dialog="phase-modal-{index}">'
             f'<div class="phase-name">{check}{_escape(phase)}</div>'
-            f"{_status_pill(entry.get('status'))}{gate_html}"
+            f"{_status_pill(phase_view.status)}{gate_html}"
             f'<div class="phase-meta">{"<br>".join(meta)}</div></button>'
         )
-        if index < len(entries) - 1:
+        if index < len(phases) - 1:
             cards.append('<div class="phase-arrow">→</div>')
 
         # --- modal body for this phase ---
         body = [
-            f'<p class="supporting">{_escape(entry.get("status") or "")} · {mark}'
+            f'<p class="supporting">{_escape(phase_view.status or "")} · {mark}'
             + (f" · gate {_escape(gate)}" if gate else "")
-            + (f" · task parked ON_STALE ({_idle_text(task.get('last_action_at'))})"
-               if state == "current" and task["status"] == "ON_STALE" else "")
+            + (
+                f" · task parked ON_STALE ({_idle_text(last_action_at)})"
+                if parked else ""
+            )
             + "</p>",
             "<h3>Required artifacts</h3>",
         ]
         if required:
-            rows_html = [_artifact_slot_html(task_id, index, current, phase,
-                                             name, artifacts)
-                         for name in required]
-            order = {ART_TO_FILL: 0, ART_FRESH: 1, ART_FILLED: 2, ART_CONSUMED: 3}
+            rows_html = [
+                _artifact_slot_view_html(slot, task_id)
+                for slot in phase_view.artifact_slots
+            ]
             rows_html.sort(key=lambda item: order[item[0]])
-            body.append('<ul class="art-list">'
-                        + "".join(html for _st, html in rows_html) + "</ul>")
+            body.append(
+                '<ul class="art-list">'
+                + "".join(html for _st, html in rows_html)
+                + "</ul>"
+            )
         else:
             body.append("<p>None required by the form.</p>")
-        extra = [row for row in artifacts
-                 if row["phase"] == phase and row["name"] not in required]
+        extra = list(phase_view.extra_artifacts)
         if extra:
-            body.append("<h3>Other artifacts in this phase</h3><ul>" + "".join(
-                f'<li><button type="button" class="artifact-open" '
-                f'data-url="/tasks/{_escape(task_id)}/artifacts/{row["artifact_id"]}">'
-                f"{_escape(row['name'])}</button> ({_escape(row['kind'] or '')})</li>"
-                for row in extra
-            ) + "</ul>")
-        phase_slots = [html for slot_phase, _upd, html in slot_fields
-                       if slot_phase == phase]
+            body.append(
+                "<h3>Other artifacts in this phase</h3><ul>"
+                + "".join(
+                    f'<li><button type="button" class="artifact-open" '
+                    f'data-url="/tasks/{_escape(task_id)}/artifacts/'
+                    f'{artifact.artifact_id}">'
+                    f"{_escape(artifact.name)}</button> "
+                    f"({_escape(artifact.kind or '')})</li>"
+                    for artifact in extra
+                )
+                + "</ul>"
+            )
+        phase_slots = [_slot_html(slot) for slot in phase_view.slots]
         body.append("<h3>Human slots</h3>")
         if phase_slots:
             body.append(
                 f'<form method="post" action="/tasks/{_escape(task_id)}/slots">'
                 + "".join(phase_slots)
-                + '<input type="submit" value="Submit slots"></form>')
+                + '<input type="submit" value="Submit slots"></form>'
+            )
         else:
             body.append("<p>No human slots in this phase.</p>")
-        gate_decisions = [d for d in decisions if gate and d["gate"] == gate]
+        gate_decisions = list(phase_view.gate_decisions)
         body.append("<h3>Gate decisions</h3>")
         if gate_decisions:
-            body.append("<ul>" + "".join(
-                f"<li>#{d['decision_id']} {_escape(d['gate'])} = "
-                f"<strong>{_escape(d['verdict'])}</strong> ({_escape(d['status'])})"
-                + (f" by {_escape(d['decided_by'])}" if d.get("decided_by") else "")
-                + "</li>"
-                for d in gate_decisions
-            ) + "</ul>")
+            body.append(
+                "<ul>"
+                + "".join(
+                    f"<li>#{decision.decision_id} {_escape(decision.gate)} = "
+                    f"<strong>{_escape(decision.verdict)}</strong> "
+                    f"({_escape(decision.status)})"
+                    + (
+                        f" by {_escape(decision.decided_by)}"
+                        if decision.decided_by else ""
+                    )
+                    + "</li>"
+                    for decision in gate_decisions
+                )
+                + "</ul>"
+            )
         elif gate:
-            body.append(f"<p>No decision recorded for gate {_escape(gate)} yet.</p>")
+            body.append(
+                f"<p>No decision recorded for gate {_escape(gate)} yet.</p>"
+            )
         else:
             body.append("<p>This phase has no gate.</p>")
-        phase_reviews = [r for r in reviews if r["phase"] == phase]
+        phase_reviews = list(phase_view.reviews)
         body.append("<h3>Reviews</h3>")
         if phase_reviews:
-            body.append("<ul>" + "".join(
-                f"<li>review #{r['review_id']}: {_escape(r['verdict'] or 'pending')}"
-                + (f" by {_escape(r['reviewer'])}" if r.get("reviewer") else "")
-                + "</li>"
-                for r in phase_reviews
-            ) + "</ul>")
+            body.append(
+                "<ul>"
+                + "".join(
+                    f"<li>review #{review.review_id}: "
+                    f"{_escape(review.verdict or 'pending')}"
+                    + (
+                        f" by {_escape(review.reviewer)}"
+                        if review.reviewer else ""
+                    )
+                    + "</li>"
+                    for review in phase_reviews
+                )
+                + "</ul>"
+            )
         else:
             body.append("<p>No reviews in this phase.</p>")
-        phase_claims = [c for c in claims if c["phase"] == phase]
+        phase_claims = list(phase_view.claims)
         body.append("<h3>Claim history</h3>")
         if phase_claims:
-            body.append("<ul>" + "".join(
-                f"<li>claim #{c['claim_id']} {_escape(c['worker_id'] or '')} — "
-                f"{_escape(c['status'])}"
-                + (f" · {_escape(epoch_to_iso(c['created_at']))}"
-                   if c.get("created_at") is not None else "")
-                + (f" · {_escape(c['reason'])}" if c.get("reason") else "")
-                + "</li>"
-                for c in phase_claims
-            ) + "</ul>")
+            body.append(
+                "<ul>"
+                + "".join(
+                    f"<li>claim #{claim.claim_id} "
+                    f"{_escape(claim.worker_id or '')} — "
+                    f"{_escape(claim.status)}"
+                    + (
+                        f" · {_escape(epoch_to_iso(claim.created_at))}"
+                        if claim.created_at is not None else ""
+                    )
+                    + (
+                        f" · {_escape(claim.reason)}"
+                        if claim.reason else ""
+                    )
+                    + "</li>"
+                    for claim in phase_claims
+                )
+                + "</ul>"
+            )
         else:
             body.append("<p>No claims on this phase yet.</p>")
-        # worklog has no phase column: show entries from this phase's
-        # claimants plus entries that name the phase, labelled as such.
-        claimants = {c["worker_id"] for c in phase_claims if c.get("worker_id")}
-        phase_log = [
-            w for w in worklog
-            if w.get("agent_id") in claimants or phase in str(w.get("entry") or "")
-        ][:20]
+        phase_log = list(phase_view.worklog)
         body.append("<h3>Worklog</h3>")
         if phase_log:
             body.append(
                 '<p class="supporting">Entries from this phase\'s claimants '
                 "or naming the phase (worklog rows carry no phase).</p><ul>"
                 + "".join(
-                    f"<li>{_escape(w['agent_id'] or '')}: {_escape(w['entry'])}</li>"
-                    for w in phase_log
-                ) + "</ul>"
+                    f"<li>{_escape(row.get('agent_id') or '')}: "
+                    f"{_escape(row.get('entry'))}</li>"
+                    for row in phase_log
+                )
+                + "</ul>"
             )
         else:
             body.append("<p>No worklog entries for this phase.</p>")
@@ -914,9 +904,11 @@ def _phase_cards(engine: Engine, task: dict[str, Any]) -> str:
         "if(d){d.showModal();}});});</script>"
     )
     return (
-        f"<p><strong>Status:</strong> {_status_pill(task['status'])}"
-        + (f" — parked, {_idle_text(task.get('last_action_at'))}"
-           if task["status"] == "ON_STALE" else "")
+        f"<p><strong>Status:</strong> {_status_pill(task_status)}"
+        + (
+            f" — parked, {_idle_text(last_action_at)}"
+            if task_status == "ON_STALE" else ""
+        )
         + '</p><div class="phase-cards">' + "".join(cards) + "</div>"
         + "".join(dialogs) + script
     )
@@ -978,122 +970,109 @@ def _artifact_content_html(engine: Engine, task_id: str, artifact_id: int,
     """Lazy-loaded artifact body for the modal: rendered markdown when
     the content_ref is a readable file inside the project's repo on this
     node; the recorded reference otherwise (never invented content)."""
-    row = engine.fetchone(
-        """SELECT a.name, a.phase, a.kind, a.content_ref, t.project_id
-           FROM artifacts a JOIN tasks t ON t.task_id = a.task_id
-           WHERE a.artifact_id = %s AND a.task_id = %s""",
-        (artifact_id, task_id),
+    view = build_artifact_content(
+        engine,
+        human_caller(node_id=node_id),
+        task_id,
+        artifact_id,
+        node_id,
     )
-    if row is None:
+    return _render_artifact_content_html(view)
+
+
+def _render_artifact_content_html(view: ArtifactContentView) -> tuple[int, str]:
+    if view.mode == "missing":
         return 404, "<p>No such artifact.</p>"
-    ref = (row.get("content_ref") or "").strip()
-    # Header ref display: an inline document must not dump itself here.
-    if "\n" in ref or len(ref) > 120:
-        first = ref.splitlines()[0][:80] if ref else ""
-        ref_display = f"{first}… (inline document, {len(ref)} chars)"
+    head = (
+        f"<h2>{_escape(view.name)}</h2>"
+        f'<p class="supporting">phase {_escape(view.phase or "")} · '
+        f'{_escape(view.kind or "")} · ref '
+        f'<code>{_escape(view.content_ref_display or "")}</code></p>'
+    )
+    if view.mode == "commit_list":
+        items = "".join(
+            f"<li><code>{_escape(item)}</code></li>" for item in view.items
+        )
+        body = f"<ul>{items}</ul>"
+    elif view.mode == "inline_too_large":
+        body = f"<p>{_escape(view.message or '')}</p>"
+    elif view.mode == "markdown":
+        body = _render_markdown(view.markdown_text or "")
+    elif view.mode == "unreadable":
+        body = f"<p>{_escape(view.message or '')}</p>"
     else:
-        ref_display = ref
-    head = (f"<h2>{_escape(row['name'])}</h2>"
-            f"<p class=\"supporting\">phase {_escape(row['phase'] or '')} · "
-            f"{_escape(row['kind'] or '')} · ref <code>{_escape(ref_display)}</code></p>")
-    # Commit-list artifacts store a JSON list of SHAs.
-    try:
-        parsed = json.loads(ref)
-    except ValueError:
-        parsed = None
-    if isinstance(parsed, list):
-        items = "".join(f"<li><code>{_escape(item)}</code></li>" for item in parsed)
-        return 200, head + f"<ul>{items}</ul>"
-    # Inline document: workers who cannot write .history submit the full
-    # markdown as content_ref. A newline can never be a repo-relative
-    # path, and treating it as one raises ENAMETOOLONG on Linux.
-    if "\n" in ref:
-        if len(ref) > 200_000:
-            return 200, head + (f"<p>Inline document is {len(ref)} chars, "
-                                "over the 200 KB render cap — not rendered.</p>")
-        return 200, head + _render_markdown(ref)
-    location = engine.fetchone(
-        """SELECT repo FROM project_locations
-           WHERE project_id = %s AND node_id = %s""",
-        (row["project_id"], node_id),
-    ) if node_id else None
-    if location and location.get("repo") and ref:
-        try:
-            repo = Path(location["repo"]).resolve()
-            candidate = (repo / ref).resolve() if not Path(ref).is_absolute() else Path(ref).resolve()
-            if candidate.is_file() and repo in candidate.parents:
-                text = candidate.read_text(encoding="utf-8", errors="replace")[:200_000]
-                return 200, head + _render_markdown(text)
-        except OSError:
-            pass  # pathological ref (ENAMETOOLONG etc.) — fall through
-    return 200, head + ("<p>The artifact content is not a readable file in "
-                        "this node's repo — the recorded reference above is "
-                        "what the app holds.</p>")
+        body = f"<p>{_escape(view.message or '')}</p>"
+    return int(view.status or 200), head + body
+
+
+def _slot_html(slot: SlotView) -> str:
+    slot_type = str(slot.slot_type or "").upper()
+    updated = _age_text(slot.updated_at)
+    if slot_type == "Q":
+        return (
+            f'<div class="slot-row"><label>{_escape(slot.label)} '
+            f'({_escape(slot.status)}) '
+            f'<span class="slot-meta">updated {updated}</span><br>'
+            f'{_trunc(slot.prompt)}<br>'
+            f'<input type="text" name="{_escape(slot.form_field)}" '
+            f'value="{_escape(slot.value)}" size="80"></label></div>'
+        )
+    if slot_type == "F":
+        form_field = slot.form_field or (
+            f"fn_{slot.review_id}_{slot.finding_index}"
+        )
+        return (
+            f'<div class="slot-row"><label>{_escape(slot.label)} '
+            f'(review #{slot.review_id}, phase {_escape(slot.phase or "")}) '
+            f'<span class="slot-meta">updated {updated}</span><br>'
+            f'{_trunc(slot.prompt)}<br>'
+            f'Verdict <input type="text" name="{_escape(form_field)}" '
+            f'value="{_escape(slot.value)}"></label></div>'
+        )
+    if slot_type == "D":
+        form_field = slot.form_field or f"dn_{slot.slot_id}"
+        return (
+            f'<div class="slot-row"><label>{_escape(slot.label)} — gate '
+            f'{_escape(slot.gate or "")} ({_escape(slot.status)}) '
+            f'<span class="slot-meta">updated {updated}</span>: '
+            f'verdict <input type="text" name="{_escape(form_field)}" '
+            f'value="{_escape(slot.value)}"></label></div>'
+        )
+    return ""
 
 
 def _slot_fields(engine: Engine, task: dict[str, Any]) -> list[tuple[str | None, int, str]]:
     """Human slot editors as (phase, updated_at, html), last-updated
-    first. Labels (Qn/Dn) are stable by row order, not display order.
-    Qn/Dn phase comes from migration 0025 (NULL = unphased, task
-    detail only); Fn phase is reviews.phase. Pre-0025 DBs degrade to
-    unphased Qn/Dn."""
+    first. Labels (Qn/Dn) are stable by row order, not display order."""
+    return [
+        (
+            slot.phase,
+            int(to_epoch(slot.updated_at) or 0),
+            _slot_html(slot),
+        )
+        for slot in build_slots(engine, task)
+    ]
+
+
+def _slots_html_from_slots(task: dict[str, Any], slots: list[SlotView]) -> str:
+    fields = [_slot_html(slot) for slot in slots]
+    fields = [field for field in fields if field]
+    if not fields:
+        return ""
     task_id = task["task_id"]
-    fields: list[tuple[str | None, int, str]] = []
-
-    def _rows(table: str, columns: str) -> list[dict[str, Any]]:
-        try:
-            return engine.fetchall(
-                f"SELECT {columns} FROM {table} WHERE task_id = %s "
-                f"ORDER BY {table[:-1]}_id" if table != "qa" else
-                f"SELECT {columns} FROM qa WHERE task_id = %s ORDER BY qa_id",
-                (task_id,))
-        except Exception:  # noqa: BLE001 — pre-0025: no phase column
-            return []
-
-    questions = _rows("qa", "qa_id, question, answer, status, phase, updated_at")
-    if not questions:
-        questions = engine.fetchall(
-            "SELECT qa_id, question, answer, status, updated_at FROM qa "
-            "WHERE task_id = %s ORDER BY qa_id", (task_id,))
-    for index, row in enumerate(questions, 1):
-        fields.append((row.get("phase"), int(row.get("updated_at") or 0),
-            f'<div class="slot-row"><label>Q{index} ({_escape(row["status"])}) '
-            f'<span class="slot-meta">updated {_age_text(row.get("updated_at"))}</span><br>'
-            f'{_trunc(row["question"])}<br>'
-            f'<input type="text" name="qa_{row["qa_id"]}" '
-            f'value="{_escape(row.get("answer") or "")}" size="80"></label></div>'))
-    reviews = engine.fetchall(
-        "SELECT review_id, phase, findings, updated_at FROM reviews "
-        "WHERE task_id = %s ORDER BY review_id", (task_id,))
-    for row in reviews:
-        findings = parse_json_fields(row, "findings").get("findings") or []
-        for index, finding in enumerate(findings):
-            if not isinstance(finding, dict):
-                continue
-            ref = str(finding.get("finding") or index)
-            label = ref if ref.startswith("F") else f"F{ref}"
-            fields.append((row.get("phase"), int(row.get("updated_at") or 0),
-                f'<div class="slot-row"><label>{_escape(label)} '
-                f'(review #{row["review_id"]}, phase {_escape(row["phase"] or "")}) '
-                f'<span class="slot-meta">updated {_age_text(row.get("updated_at"))}</span><br>'
-                f'{_trunc(finding.get("text") or "")}<br>'
-                f'Verdict <input type="text" name="fn_{row["review_id"]}_{index}" '
-                f'value="{_escape(finding.get("verdict") or "")}"></label></div>'))
-    decisions = _rows("decisions",
-                      "decision_id, gate, verdict, status, phase, updated_at")
-    if not decisions:
-        decisions = engine.fetchall(
-            "SELECT decision_id, gate, verdict, status, updated_at "
-            "FROM decisions WHERE task_id = %s ORDER BY decision_id", (task_id,))
-    for index, row in enumerate(decisions, 1):
-        fields.append((row.get("phase"), int(row.get("updated_at") or 0),
-            f'<div class="slot-row"><label>D{index} — gate {_escape(row["gate"])} '
-            f'({_escape(row["status"])}) '
-            f'<span class="slot-meta">updated {_age_text(row.get("updated_at"))}</span>: '
-            f'verdict <input type="text" name="dn_{row["decision_id"]}" '
-            f'value="{_escape(row["verdict"])}"></label></div>'))
-    fields.sort(key=lambda item: item[1], reverse=True)
-    return fields
+    return (
+        "<h2>Human slots (Qn / Fn / Dn)</h2>"
+        "<p>Edit and Submit once — the batch is written and released "
+        "together. No autosave."
+        + (
+            " Submitting resumes this parked task."
+            if task["status"] == "ON_STALE" else ""
+        )
+        + "</p>"
+        f"<form method=\"post\" action=\"/tasks/{_escape(task_id)}/slots\">"
+        + "".join(fields)
+        + "<input type=\"submit\" value=\"Submit slots\"></form>"
+    )
 
 
 def _slots_html(engine: Engine, task: dict[str, Any]) -> str:
@@ -1101,120 +1080,17 @@ def _slots_html(engine: Engine, task: dict[str, Any]) -> str:
     last-updated first, one Submit writes the batch and releases it.
     No autosave. Submitting on a parked task resumes it. Phase modals
     show their subset of the same editors."""
-    task_id = task["task_id"]
-    fields = [html for _phase, _upd, html in _slot_fields(engine, task)]
-    if not fields:
-        return ""
-    return (
-        "<h2>Human slots (Qn / Fn / Dn)</h2>"
-        "<p>Edit and Submit once — the batch is written and released "
-        "together. No autosave."
-        + (" Submitting resumes this parked task." if task["status"] == "ON_STALE" else "")
-        + "</p>"
-        f"<form method=\"post\" action=\"/tasks/{_escape(task_id)}/slots\">"
-        + "".join(fields)
-        + "<input type=\"submit\" value=\"Submit slots\"></form>"
+    return _slots_html_from_slots(task, build_slots(engine, task))
+
+def _submit_slots(
+    engine: Engine, task_id: str, form: dict[str, str]
+):
+    """Write the slot batch and release it (one transaction)."""
+    return cmd_submit_slots(
+        engine,
+        human_caller(),
+        parse_slot_form(task_id, form),
     )
-
-def _submit_slots(engine: Engine, task_id: str, form: dict[str, str]) -> None:
-    """Write the slot batch and release it (one transaction).
-
-    Qn: answer stored, status ANSWERED, worker notified by a RELEASED
-    inbox entry (answers by notice). Fn: finding verdict updated; a
-    DEFER verdict goes through the release machine as a waiver decision
-    (fill + release). Dn: a changed verdict is a new decision through
-    the release machine (fill + release, superseding the old). The
-    submit is a human touch: a parked task resumes.
-    """
-    use_actor("human")
-    task = engine.fetchone(
-        "SELECT task_id, status FROM tasks WHERE task_id = %s", (task_id,)
-    )
-    if task is None:
-        raise ValueError(f"no such task: {task_id!r}")
-    with engine.transaction():
-        for key, value in form.items():
-            value = value.strip()
-            if key.startswith("qa_") and value:
-                qa_id = int(key[3:])
-                row = engine.fetchone(
-                    "SELECT question, answer FROM qa WHERE qa_id = %s AND task_id = %s",
-                    (qa_id, task_id),
-                )
-                if row is None or (row.get("answer") or "") == value:
-                    continue
-                engine.execute(
-                    """UPDATE qa SET answer = %s, status = 'ANSWERED',
-                           filled_by = 'human' WHERE qa_id = %s""",
-                    (value, qa_id),
-                )
-                engine.execute(
-                    """INSERT INTO inbox (task_id, sender, recipient_role,
-                                          message_type, body, status, created_at)
-                       VALUES (%s, 'human', 'worker', 'qa_answer', %s,
-                               'RELEASED', %s)""",
-                    (task_id, json.dumps({"qa_id": qa_id, "question": row["question"],
-                                          "answer": value}), now_epoch()),
-                )
-            elif key.startswith("fn_") and value:
-                _, review_id, index = key.split("_", 2)
-                review = engine.fetchone(
-                    "SELECT findings FROM reviews WHERE review_id = %s AND task_id = %s",
-                    (int(review_id), task_id),
-                )
-                if review is None:
-                    continue
-                findings = parse_json_fields(review, "findings").get("findings") or []
-                idx = int(index)
-                if idx >= len(findings) or not isinstance(findings[idx], dict):
-                    continue
-                if (findings[idx].get("verdict") or "") == value:
-                    continue
-                findings[idx]["verdict"] = value
-                findings[idx]["filled_by"] = "human"
-                engine.execute(
-                    "UPDATE reviews SET findings = %s WHERE review_id = %s",
-                    (json.dumps(findings), int(review_id)),
-                )
-                if value == "DEFER":
-                    ref = str(findings[idx].get("finding") or idx)
-                    fill_decision(engine, task_id, f"waive:{review_id}:{ref}",
-                                  "WAIVE", decided_by="human", release=True)
-            elif key.startswith("dn_") and value:
-                decision_id = int(key[3:])
-                row = engine.fetchone(
-                    "SELECT gate, verdict FROM decisions WHERE decision_id = %s AND task_id = %s",
-                    (decision_id, task_id),
-                )
-                if row is None or row["verdict"] == value:
-                    continue
-                fill_decision(engine, task_id, row["gate"], value,
-                              decided_by="human", release=True)
-        touch_task(engine, task_id, "human")
-        # Human fill is never refused (decisiveness): record it in the
-        # ledger as a human resolution. Pre-0022 DBs have no ledger.
-        try:
-            from workflow_app.decisiveness import record_resolution, slot_author
-
-            for key, value in form.items():
-                if not value.strip():
-                    continue
-                slot_type = {"qa_": "Q", "dn_": "D", "fn_": "F"}.get(key[:3])
-                if slot_type is None:
-                    continue
-                # Human override: fills any slot anytime, even its own
-                # authoring — stamped filled_by='human', audited below.
-                record_resolution(
-                    engine, task_id, slot_type, key[3:],
-                    "human slot fill", value.strip(), "human", None, None,
-                    "adopted",
-                    author=slot_author(engine, task_id, slot_type, key[3:]),
-                    filled_by="human")
-                record_audit(engine, "task", task_id,
-                             f"slot:{slot_type}{key[3:]}:human-fill", "human")
-        except Exception:  # noqa: BLE001 — ledger is a record, not a gate
-            pass
-        record_audit(engine, "task", task_id, "slots:submit", "human")
 
 
 
@@ -1223,13 +1099,18 @@ def _task_detail_html(engine: Engine, task_id: str,
     """The task detail screen (design §5.5): phase sequence chart,
     artifacts collapsed opening in a modal (lazy-loaded), human slots
     editable with one Submit. Viewing a parked task is not a touch."""
-    task = engine.fetchone(
-        """SELECT task_id, project_id, form_id, form_version, status, phase, goal,
-                  created_at, updated_at, last_action_at FROM tasks WHERE task_id = %s""",
-        (task_id,),
-    )
-    if task is None:
+    try:
+        view = build_task_detail(
+            engine, human_caller(node_id=node_id), task_id, node_id
+        )
+    except BoardNotFoundError:
         return 404, f"<p>No such task: {_escape(task_id)}</p>"
+    return 200, _render_task_detail_html(view)
+
+
+def _render_task_detail_html(view: TaskDetailView) -> str:
+    task = view.task
+    task_id = view.task_id
     parts = [
         f"<p><strong>Status:</strong> {_escape(task['status'])} — "
         f"<strong>Phase:</strong> {_escape(task['phase'])} — "
@@ -1240,77 +1121,45 @@ def _task_detail_html(engine: Engine, task_id: str,
         f"({_idle_text(task.get('last_action_at'))})</p>",
         f"<p><strong>Goal:</strong> {_escape(task.get('goal') or '')}</p>",
         _park_resume_form(task),
-        "<h2>Phases</h2>", _phase_cards(engine, task),
+        "<h2>Phases</h2>",
+        _render_phase_cards(task, view, view.phases),
     ]
-    claim = engine.fetchone(
-        """SELECT claim_id, worker_id, phase, status FROM claims WHERE task_id = %s
-           AND status IN ('DECLARED', 'EXECUTING') ORDER BY claim_id DESC LIMIT 1""",
-        (task_id,),
-    )
+    claim = view.holding_claim
     if claim is not None:
         parts.append(
-            f"<p><strong>Holding claim:</strong> #{claim['claim_id']} by "
-            f"{_escape(claim['worker_id'] or '')} on phase "
-            f"{_escape(claim['phase'] or '')} ({_escape(claim['status'])})</p>"
+            f"<p><strong>Holding claim:</strong> #{claim.claim_id} by "
+            f"{_escape(claim.worker_id or '')} on phase "
+            f"{_escape(claim.phase or '')} ({_escape(claim.status)})</p>"
         )
-    decisions = engine.fetchall(
-        """SELECT decision_id, gate, verdict, decided_by, status, expires_at
-           FROM decisions WHERE task_id = %s ORDER BY decision_id""",
-        (task_id,),
-    )
     parts.append("<h2>Gate verdicts</h2>")
-    if decisions:
+    if view.decisions:
         parts.append("<ul>" + "".join(
-            f"<li>decision #{row['decision_id']}: gate {_escape(row['gate'])} = "
-            f"{_escape(row['verdict'])} ({_escape(row['status'])})"
-            + (f", expires {_escape(epoch_to_iso(row['expires_at']))}" if row.get("expires_at") else "")
+            f"<li>decision #{decision.decision_id}: gate {_escape(decision.gate)} = "
+            f"{_escape(decision.verdict)} ({_escape(decision.status)})"
+            + (
+                f", expires {_escape(epoch_to_iso(decision.expires_at))}"
+                if decision.expires_at else ""
+            )
             + "</li>"
-            for row in decisions
+            for decision in view.decisions
         ) + "</ul>")
     else:
         parts.append("<p>No decisions recorded.</p>")
-    reviews = engine.fetchall(
-        """SELECT review_id, phase, reviewer, verdict FROM reviews
-           WHERE task_id = %s ORDER BY review_id""",
-        (task_id,),
-    )
-    if reviews:
+    if view.reviews:
         parts.append("<ul>" + "".join(
-            f"<li>review #{row['review_id']}: phase {_escape(row['phase'] or '')} = "
-            f"{_escape(row['verdict'] or 'pending')}</li>"
-            for row in reviews
+            f"<li>review #{review.review_id}: phase {_escape(review.phase or '')} = "
+            f"{_escape(review.verdict or 'pending')}</li>"
+            for review in view.reviews
         ) + "</ul>")
-    # Human slots (Qn / Fn / Dn), one Submit for the batch.
-    slots = _slots_html(engine, task)
+    slots = _slots_html_from_slots(task, view.slots)
     if slots:
         parts.append(slots)
-    # The gate form for the current phase's human-decision gate (if any).
-    form = engine.fetchone(
-        "SELECT gates, phases FROM forms WHERE form_id = %s AND form_version = %s",
-        (task["form_id"], task["form_version"]),
-    )
-    if form is not None:
-        form = parse_json_fields(form, "gates", "phases")
-    gate_name = None
-    gate_verdicts: list[str] = []
-    if form is not None:
-        entry = next(
-            (item for item in form.get("phases") or []
-             if item.get("phase") == task["phase"]),
-            None,
-        )
-        if entry is not None:
-            gate_name = entry.get("gate")
-            gate = next(
-                (item for item in form.get("gates") or []
-                 if item.get("gate") == gate_name),
-                None,
-            )
-            if gate is not None and gate.get("type") == "human decision":
-                gate_verdicts = list(gate.get("verdicts") or [])
-    if gate_name is not None and gate_verdicts:
+    gate_form = view.gate_form
+    if gate_form.mode == "human":
+        gate_name = gate_form.gate_name or ""
         options = "".join(
-            f"<option value=\"{_escape(v)}\">{_escape(v)}</option>" for v in gate_verdicts
+            f"<option value=\"{_escape(v)}\">{_escape(v)}</option>"
+            for v in gate_form.verdicts
         )
         parts.append(
             f"<h2>Gate form — {_escape(gate_name)}</h2>"
@@ -1323,11 +1172,8 @@ def _task_detail_html(engine: Engine, task_id: str,
             "Expires at (ISO, optional) <input name=\"expires_at\"> "
             "<input type=\"submit\" value=\"Submit\"></form>"
         )
-    elif gate_name is not None:
-        parts.append(
-            f"<p>Current phase's gate {_escape(gate_name)} is not a human "
-            "decision — no gate form here.</p>"
-        )
+    elif gate_form.mode == "non_human":
+        parts.append(f"<p>{_escape(gate_form.message or '')}</p>")
     parts.append(
         "<h2>Spawn</h2>"
         "<form method=\"post\" action=\"/tasks/" + _escape(task_id) + "/spawn\">"
@@ -1338,40 +1184,24 @@ def _task_detail_html(engine: Engine, task_id: str,
         "if none pending)</option></select></label> "
         "<input type=\"submit\" value=\"Spawn for this phase\"></form>"
     )
-    # Artifacts grouped by slot state (TO FILL first): per phase-slot,
-    # click opens rendered markdown in the pinned modal (lazy-loaded).
-    artifacts = engine.fetchall(
-        """SELECT artifact_id, name, phase, kind, content_ref,
-                  created_at, updated_at
-           FROM artifacts WHERE task_id = %s ORDER BY artifact_id""",
-        (task_id,),
-    )
     parts.append("<h2>Artifacts</h2>")
-    entries = []
-    if form is not None:
-        entries = form.get("phases") or []
-    names = [str(e.get("phase") or "") for e in entries]
-    current = names.index(task["phase"]) if task["phase"] in names else -1
-    slot_rows: list[tuple[int, str]] = []
-    required_pairs = set()
     order = {ART_TO_FILL: 0, ART_FRESH: 1, ART_FILLED: 2, ART_CONSUMED: 3}
-    for index, entry in enumerate(entries):
-        phase = names[index]
-        for name in [str(a) for a in (entry.get("artifacts") or [])]:
-            required_pairs.add((phase, name))
-            state, row_html = _artifact_slot_html(
-                task_id, index, current, phase, name, artifacts,
-                show_phase=True)
-            slot_rows.append((order[state], row_html))
-    for row in artifacts:
-        if (row.get("phase"), row.get("name")) not in required_pairs:
-            slot_rows.append((order[ART_FILLED],
-                f'<li>{_artifact_chip(ART_FILLED, current, current)} '
-                f'<button type="button" class="artifact-open" '
-                f'data-url="/tasks/{_escape(task_id)}/artifacts/{row["artifact_id"]}">'
-                f'{_escape(row["name"])}</button> '
-                f'<span class="art-age">phase {_escape(row.get("phase") or "")} '
-                f'({_escape(row.get("kind") or "")})</span></li>'))
+    current = (
+        view.phase_sequence.current_index
+        if view.phase_sequence is not None else -1
+    )
+    slot_rows: list[tuple[int, str]] = []
+    for slot in view.artifact_slots:
+        state, row_html = _artifact_slot_view_html(slot, task_id)
+        slot_rows.append((order[state], row_html))
+    for artifact in view.extra_artifacts:
+        slot_rows.append((order[ART_FILLED],
+            f'<li>{_artifact_chip(ART_FILLED, current, current)} '
+            f'<button type="button" class="artifact-open" '
+            f'data-url="/tasks/{_escape(task_id)}/artifacts/{artifact.artifact_id}">'
+            f'{_escape(artifact.name)}</button> '
+            f'<span class="art-age">phase {_escape(artifact.phase or "")} '
+            f'({_escape(artifact.kind or "")})</span></li>'))
     if slot_rows:
         slot_rows.sort(key=lambda item: item[0])
         parts.append('<ul class="art-list">'
@@ -1398,70 +1228,59 @@ def _task_detail_html(engine: Engine, task_id: str,
         "});});"
         "</script>"
     )
-    worklog = engine.fetchall(
-        """SELECT agent_id, entry, created_at FROM worklog WHERE task_id = %s
-           ORDER BY worklog_id DESC LIMIT 20""",
-        (task_id,),
-    )
     parts.append("<details><summary>Worklog</summary>")
-    if worklog:
+    if view.worklog:
         parts.append("<ul>" + "".join(
-            f"<li>{_escape(row['agent_id'] or '')}: {_escape(row['entry'])}</li>"
-            for row in worklog
+            f"<li>{_escape(row.get('agent_id') or '')}: {_escape(row.get('entry'))}</li>"
+            for row in view.worklog
         ) + "</ul>")
     else:
         parts.append("<p>No worklog entries.</p>")
     parts.append("</details>")
-    questions = engine.fetchall(
-        """SELECT question, answer, status FROM qa WHERE task_id = %s ORDER BY qa_id""",
-        (task_id,),
-    )
     parts.append("<details><summary>Questions (qa)</summary>")
-    if questions:
+    if view.questions:
         parts.append("<ul>" + "".join(
             f"<li>{_escape(row['question'])} — {html.escape(row['status'])}"
             + (f": {_escape(row['answer'])}" if row.get("answer") else "")
             + "</li>"
-            for row in questions
+            for row in view.questions
         ) + "</ul>")
     else:
         parts.append("<p>No questions.</p>")
     parts.append("</details>")
-    audit = engine.fetchall(
-        """SELECT action, actor, created_at FROM audit_trail
-           WHERE entity = 'task' AND entity_id = %s
-           ORDER BY audit_id DESC LIMIT 20""",
-        (task_id,),
-    )
     parts.append("<details><summary>Audit trail</summary>")
-    if audit:
+    if view.audit:
         parts.append("<ul>" + "".join(
             f"<li>{_escape(epoch_to_iso(row['created_at'])) if row.get('created_at') is not None else ''} — {_escape(row['action'])} "
             f"by {_escape(row['actor'] or '')}</li>"
-            for row in audit
+            for row in view.audit
         ) + "</ul>")
     else:
         parts.append("<p>No audit entries.</p>")
     parts.append("</details>")
-    return 200, "\n".join(parts)
+    return "\n".join(parts)
 
 
 
 def _pending_gates_html(engine: Engine) -> str:
     """The gates inbox: HELD decisions with their context, and a release action."""
-    gates = pending_gates(engine)
-    if not gates:
+    view = build_gates(engine, human_caller())
+    return _render_gates_html(view)
+
+
+def _render_gates_html(view: GatesView) -> str:
+    if not view.gates:
         return "<p>No gates waiting for a human decision.</p>"
     parts = ["<table><tr><th>Decision</th><th>Task</th><th>Gate</th>"
              "<th>Verdict</th><th>By</th><th>Expires</th><th>Action</th></tr>"]
-    for row in gates:
+    for row in view.gates:
         parts.append(
-            f"<tr><td>#{row['decision_id']}</td>"
-            f"<td><a href=\"/tasks/{_escape(row['task_id'])}\">{_escape(row['task_id'])}</a></td>"
-            f"<td>{_escape(row['gate'])}</td><td>{_escape(row['verdict'])}</td>"
-            f"<td>{_escape(row['decided_by'] or '')}</td>"
-            f"<td>{_escape(row['expires_at'] or '')}</td>"
-            f"<td><form method=\"post\" action=\"/decisions/{row['decision_id']}/release\">"
+            f"<tr><td>#{row.decision_id}</td>"
+            f"<td><a href=\"/tasks/{_escape(row.task_id)}\">{_escape(row.task_id)}</a></td>"
+            f"<td>{_escape(row.gate)}</td><td>{_escape(row.verdict)}</td>"
+            f"<td>{_escape(row.decided_by or '')}</td>"
+            f"<td>{_escape(row.expires_at or '')}</td>"
+            f"<td><form method=\"post\" action=\"/decisions/{row.decision_id}/release\">"
             "<input type=\"submit\" value=\"Release\"></form></td></tr>"
         )
     parts.append("</table>")
@@ -1471,39 +1290,25 @@ def _pending_gates_html(engine: Engine) -> str:
 def _status_strip_html(engine: Engine) -> str:
     """Top status strip (Stitch baseline): the five-second check —
     plane online, living workers, pending gates, needs review."""
-    workers = len(_living_workers(engine))
-    row = engine.fetchone(
-        "SELECT config_value FROM config WHERE scope = 'global' "
-        "AND config_key = 'ladder.stale_after'")
-    try:
-        stale_after = int(row["config_value"]) if row is not None else 30
-    except (TypeError, ValueError):
-        stale_after = 30
-    plane = engine.fetchone(
-        """SELECT COUNT(*) AS n FROM agents WHERE role = 'plane'
-           AND last_heartbeat IS NOT NULL AND last_heartbeat > %s""",
-        (now_epoch() - stale_after * 60,))
-    plane_online = bool(plane and plane["n"])
-    gates = engine.fetchone(
-        "SELECT COUNT(*) AS n FROM decisions WHERE status = 'HELD'")
-    review = engine.fetchone(
-        "SELECT COUNT(*) AS n FROM tasks WHERE status IN "
-        "('IN_REVIEW', 'WAITING_FOR_REVIEW')")
-    gate_n = gates["n"] if gates else 0
-    review_n = review["n"] if review else 0
+    # Needs-review counts IN_REVIEW and WAITING_FOR_REVIEW (contract v1).
+    view = build_status_strip(engine, human_caller())
+    return _render_status_strip_html(view)
+
+
+def _render_status_strip_html(view: StatusStripView) -> str:
     return (
         '<div class="status-strip">'
         f'<span class="strip-item"><span class="dot '
-        f'{"dot-online" if plane_online else "dot-offline"}"></span>'
-        f'Plane {"online" if plane_online else "offline"}</span>'
+        f'{"dot-online" if view.plane_online else "dot-offline"}"></span>'
+        f'Plane {"online" if view.plane_online else "offline"}</span>'
         f'<span class="strip-item">Living workers: '
-        f'<span class="strip-value">{workers}</span></span>'
+        f'<span class="strip-value">{view.living_workers}</span></span>'
         f'<span class="strip-item">Pending gates: '
-        f'<span class="strip-value{" strip-warn" if gate_n else ""}">'
-        f'{gate_n}</span></span>'
+        f'<span class="strip-value{" strip-warn" if view.pending_gates else ""}">'
+        f'{view.pending_gates}</span></span>'
         f'<span class="strip-item">Needs review: '
-        f'<span class="strip-value{" strip-warn" if review_n else ""}">'
-        f'{review_n}</span></span>'
+        f'<span class="strip-value{" strip-warn" if view.needs_review else ""}">'
+        f'{view.needs_review}</span></span>'
         "</div>"
     )
 
@@ -1511,18 +1316,14 @@ def _status_strip_html(engine: Engine) -> str:
 def _ledger_html(engine: Engine, query: dict[str, list[str]]) -> str:
     """Decisiveness ledger (v7.0.5): self-resolved + escalated slots,
     filterable by task and resolver. Review by exception."""
-    from workflow_app.decisiveness import ledger_rows
+    view = build_ledger(engine, human_caller(), query)
+    return _render_ledger_html(view)
 
-    task_filter = (query.get("ledger_task") or [""])[0] or None
-    resolver_filter = (query.get("ledger_resolver") or [""])[0] or None
-    try:
-        rows = ledger_rows(engine, task_filter, resolver_filter, limit=50)
-    except Exception:  # noqa: BLE001 — pre-0022 DB: no ledger yet
-        rows = []
-    counts = {"adopted": 0, "escalated": 0, "overridden": 0}
-    for row in rows:
-        if row.get("status") in counts:
-            counts[row["status"]] += 1
+
+def _render_ledger_html(view: LedgerView) -> str:
+    counts = view.counts
+    task_filter = view.task_filter
+    resolver_filter = view.resolver_filter
     parts = [
         '<p class="supporting">Slots agents resolved without prompting '
         "the human, and escalations with the record that justified "
@@ -1541,24 +1342,24 @@ def _ledger_html(engine: Engine, query: dict[str, list[str]]) -> str:
         + '</select></label><input type="submit" value="Filter ledger">'
         "</form>",
     ]
-    if not rows:
+    if not view.rows:
         parts.append("<p>No slot resolutions recorded yet.</p>")
         return "\n".join(parts)
     parts.append(
         '<table class="grid"><tr><th>Slot</th><th>Task</th><th>Summary</th>'
         "<th>Resolution</th><th>Resolved by</th><th>Evidence</th>"
         "<th>Confidence</th><th>Status</th></tr>")
-    for row in rows:
+    for row in view.rows:
         parts.append(
-            f"<tr><td><code>{_escape(row['slot_type'])}{_escape(row['slot_ref'])}</code></td>"
-            f'<td><a href="/tasks/{_escape(row["task_id"])}">'
-            f"{_escape(row['task_id'])}</a></td>"
-            f"<td>{_trunc(row.get('summary') or '')}</td>"
-            f"<td>{_trunc(row.get('resolution') or '')}</td>"
-            f"<td>{_escape(row.get('resolved_by') or '')}</td>"
-            f"<td>{_trunc(row.get('evidence') or '')}</td>"
-            f"<td>{_escape(row.get('confidence') or '')}</td>"
-            f"<td>{_escape(row.get('status') or '')}</td></tr>")
+            f"<tr><td><code>{_escape(row.slot_type)}{_escape(row.slot_ref)}</code></td>"
+            f'<td><a href="/tasks/{_escape(row.task_id)}">'
+            f"{_escape(row.task_id)}</a></td>"
+            f"<td>{_trunc(row.summary or '')}</td>"
+            f"<td>{_trunc(row.resolution or '')}</td>"
+            f"<td>{_escape(row.resolved_by or '')}</td>"
+            f"<td>{_trunc(row.evidence or '')}</td>"
+            f"<td>{_escape(row.confidence or '')}</td>"
+            f"<td>{_escape(row.status or '')}</td></tr>")
     parts.append("</table>")
     return "\n".join(parts)
 
@@ -1566,30 +1367,33 @@ def _ledger_html(engine: Engine, query: dict[str, list[str]]) -> str:
 def _control_summary_html(engine: Engine) -> str:
     """Control-plane summary as structured definition lists (Stitch
     baseline; compose_summary data, the app does not judge)."""
-    from workflow_app.summary import compose_summary
+    view = build_control_summary(engine, human_caller())
+    return _render_control_summary_html(view)
 
-    entries = [e for e in compose_summary(engine)
-               if e["status"] not in ("DELIVERED", "CANCEL")][:10]
-    if not entries:
+
+def _render_control_summary_html(view: ControlSummaryView) -> str:
+    if not view.entries:
         return "<p>No open tasks.</p>"
     parts = ['<p class="supporting">The app composes this from the DB; '
              "it does not judge. Judge from the summary; if you cannot, "
              "tell the plane to do it.</p>"]
-    for entry in entries:
-        blocker = entry.get("blocker")
-        blocker_text = (f"{blocker['text']} ({blocker['ref']})"
-                        if blocker else "none recorded")
+    for entry in view.entries:
+        blocker = entry.blocker
+        blocker_text = (
+            f"{blocker['text']} ({blocker['ref']})"
+            if isinstance(blocker, dict) and blocker else "none recorded"
+        )
         parts.append(
             '<div class="summary-entry">'
-            f'<a href="{_escape(entry["report_link"])}">'
-            f"<code>{_escape(entry['task_id'])}</code></a> "
-            + _status_pill(entry["status"])
-            + f' <span class="supporting">/ {_escape(entry["phase"])}</span>'
+            f'<a href="{_escape(entry.report_link)}">'
+            f"<code>{_escape(entry.task_id)}</code></a> "
+            + _status_pill(entry.status)
+            + f' <span class="supporting">/ {_escape(entry.phase)}</span>'
             '<dl class="summary-dl">'
-            f"<div><dt>Purpose</dt><dd>{_trunc(entry.get('purpose') or '')}</dd></div>"
+            f"<div><dt>Purpose</dt><dd>{_trunc(entry.purpose or '')}</dd></div>"
             f"<div><dt>Blocker / risk</dt><dd>{_trunc(blocker_text)}</dd></div>"
-            f"<div><dt>Next action</dt><dd>{_trunc(entry.get('next_action') or '')}</dd></div>"
-            f"<div><dt>Acceptance</dt><dd>{_trunc(entry.get('acceptance_outcome') or '')}</dd></div>"
+            f"<div><dt>Next action</dt><dd>{_trunc(entry.next_action or '')}</dd></div>"
+            f"<div><dt>Acceptance</dt><dd>{_trunc(entry.acceptance_outcome or '')}</dd></div>"
             "</dl></div>")
     return "\n".join(parts)
 
@@ -1598,24 +1402,30 @@ def _node_pause_html(engine: Engine, node_id: str | None) -> str:
     """Node pause (v7.0.5 fix): pause everything on this node cleanly —
     prepare for update / machine shutdown. Per-agent working / held /
     stale; clean = paused with nobody still working."""
-    from workflow_app.pause import pause_status
+    view = build_node_pause(
+        engine, human_caller(node_id=node_id), node_id
+    )
+    return _render_node_pause_html(view)
 
-    if not node_id:
+
+def _render_node_pause_html(view: NodePauseView) -> str:
+    if view.mode == "no_node":
         return ("<p>No node_id on this node — run "
                 "<code>workflow-app install</code> first.</p>")
-    try:
-        status = pause_status(engine, node_id)
-    except Exception as exc:  # noqa: BLE001 — pre-0024 DB: no pause yet
-        return f"<p>Node pause unavailable: {_escape(exc)}</p>"
-    counts = status["counts"]
-    if status["paused"]:
+    if view.mode == "unavailable":
+        return (
+            f"<p>Node pause unavailable: "
+            f"{_escape(view.unavailable_reason or '')}</p>"
+        )
+    counts = view.counts
+    if view.paused:
         head = (f'<p><strong>Node paused</strong> since '
-                f'{_escape(status["paused_at"])} by '
-                f'{_escape(status["paused_by"])}. '
+                f'{_escape(view.paused_at)} by '
+                f'{_escape(view.paused_by)}. '
                 f'{counts["working"]} working · {counts["held"]} held · '
                 f'{counts["stale"]} stale'
                 + (" — <strong>clean: safe to update / shut down</strong>."
-                   if status["clean"] else
+                   if view.clean else
                    " — waiting for agents to report held.")
                 + "</p>"
                 '<form method="post" action="/node/resume">'
@@ -1627,16 +1437,16 @@ def _node_pause_html(engine: Engine, node_id: str | None) -> str:
                 "spawn refused). The flag survives a daemon restart.</p>"
                 '<form method="post" action="/node/pause">'
                 '<input type="submit" value="Pause node"></form>')
-    if not status["agents"]:
+    if not view.agents:
         return head + "<p>No agents registered on this node.</p>"
     rows = "".join(
-        f"<tr><td>{_escape(agent['state'])}</td>"
-        f"<td>{_escape(agent['role'] or '')}</td>"
-        f"<td><code>{_escape(agent['agent_id'])}</code></td>"
-        f"<td>{_escape(agent['task_id'] or '')}</td>"
-        f"<td>{_escape(agent['last_heartbeat'] or '')}</td>"
-        f"<td>{_escape(agent['held_at'] or '')}</td></tr>"
-        for agent in status["agents"])
+        f"<tr><td>{_escape(agent.state)}</td>"
+        f"<td>{_escape(agent.role or '')}</td>"
+        f"<td><code>{_escape(agent.agent_id)}</code></td>"
+        f"<td>{_escape(agent.task_id or '')}</td>"
+        f"<td>{_escape(agent.last_heartbeat or '')}</td>"
+        f"<td>{_escape(agent.held_at or '')}</td></tr>"
+        for agent in view.agents)
     return (head + '<table class="grid"><tr><th>State</th><th>Role</th>'
             "<th>Agent</th><th>Task</th><th>Last heartbeat</th>"
             f"<th>Held at</th></tr>{rows}</table>")
@@ -1647,33 +1457,38 @@ def _pending_inbox_html(engine: Engine) -> str:
     decision — promote (creates the intake task), hold, dismiss, or
     duplicate of another item. Minimal: add form + one decide form
     per open item; the decision logic is pending.decide_pending."""
-    from workflow_app.pending import list_pending
+    view = build_pending_area(engine, human_caller())
+    return _render_pending_area_html(view)
 
+
+def _render_pending_area_html(view: PendingAreaView) -> str:
     add_form = (
         '<form method="post" action="/pending">'
         '<label>New item <input type="text" name="body" size="60"></label> '
         '<label>Project <input type="text" name="project_id" size="16"></label> '
         '<input type="submit" value="Add to pending"></form>'
     )
-    try:
-        items = list_pending(engine)
-    except Exception as exc:  # noqa: BLE001 — pre-0039 DB: no pending area yet
-        return add_form + f"<p>Pending inbox unavailable: {_escape(exc)}</p>"
-    if not items:
+    if not view.available:
+        return (
+            add_form
+            + f"<p>Pending inbox unavailable: "
+              f"{_escape(view.unavailable_reason or '')}</p>"
+        )
+    if not view.items:
         return add_form + "<p>No pending items.</p>"
     parts = [add_form,
              '<table class="grid"><tr><th>#</th><th>State</th><th>Source</th>'
              "<th>Author</th><th>Project</th><th>Item</th><th>Added</th>"
              "<th>Decide</th></tr>"]
-    for item in items:
-        pid = item["pending_id"]
+    for item in view.items:
+        pid = item.pending_id
         parts.append(
-            f"<tr><td>#{pid}</td><td>{_escape(item['state'])}</td>"
-            f"<td>{_escape(item.get('source') or '')}</td>"
-            f"<td>{_escape(item.get('author') or '')}</td>"
-            f"<td>{_escape(item.get('project_id') or '')}</td>"
-            f"<td>{_trunc(item.get('body') or '')}</td>"
-            f"<td>{_escape(item.get('created_at') or '')}</td>"
+            f"<tr><td>#{pid}</td><td>{_escape(item.state)}</td>"
+            f"<td>{_escape(item.source or '')}</td>"
+            f"<td>{_escape(item.author or '')}</td>"
+            f"<td>{_escape(item.project_id or '')}</td>"
+            f"<td>{_trunc(item.body or '')}</td>"
+            f"<td>{_escape(item.created_at or '')}</td>"
             f'<td><form method="post" action="/pending/{pid}/decide">'
             '<select name="decision">'
             '<option value="promote">promote</option>'
@@ -1681,7 +1496,7 @@ def _pending_inbox_html(engine: Engine) -> str:
             '<option value="dismiss">dismiss</option>'
             '<option value="duplicate">duplicate of</option></select> '
             f'<input type="text" name="project_id" size="12" '
-            f'value="{_escape(item.get("project_id") or "")}" '
+            f'value="{_escape(item.project_id or "")}" '
             'title="project (promote)"> '
             '<input type="text" name="duplicate_of" size="6" '
             'title="duplicate of pending #"> '
@@ -1697,25 +1512,35 @@ def _dashboard_html(engine: Engine, query: dict[str, list[str]],
     Tasks, then Pending gates, then Summary, then Status. Same data,
     same tables; the old /decisions, /summary and /status URLs redirect
     to the matching section here."""
+    view = build_dashboard(
+        engine, human_caller(node_id=node_id), node_id, query=query
+    )
+    return _render_dashboard_html(view, query)
+
+
+def _render_dashboard_html(
+    view: DashboardView, query: dict[str, list[str]]
+) -> str:
+    label, _days = parse_summary_range(query)
     return "\n".join([
-        _status_strip_html(engine),
+        _render_status_strip_html(view.strip),
         '<h2 id="node-pause">Node pause</h2>',
-        _node_pause_html(engine, node_id),
+        _render_node_pause_html(view.node_pause),
         '<h2 id="tasks">Tasks</h2>',
-        _task_list_html(engine, query),
+        _render_task_list_html(view.task_list),
         '<h2 id="gates">Pending gates</h2>',
-        _pending_gates_html(engine),
+        _render_gates_html(view.gates),
         '<h2 id="pending">Pending inbox</h2>',
-        _pending_inbox_html(engine),
+        _render_pending_area_html(view.pending_area),
         '<div id="summary">',
-        _summary_html(engine, query),
+        _render_summary_html(view.summary, label),
         "</div>",
         '<h2 id="ledger">Decisiveness ledger</h2>',
-        _ledger_html(engine, query),
+        _render_ledger_html(view.ledger),
         '<h2 id="control-summary">Control-plane summary</h2>',
-        _control_summary_html(engine),
+        _render_control_summary_html(view.control_summary),
         '<h2 id="status">Status</h2>',
-        _status_html(engine),
+        _render_status_html(view.status),
     ])
 
 
@@ -1724,53 +1549,32 @@ def _projects_list_html(engine: Engine, node_id: str | None = None) -> str:
     counts by status, pending gates, last task activity, repo path +
     harness on this node, workflow version, guard/hook install status.
     No location on this node = not-on-this-node; metrics still show."""
-    from workflow_app.bootstrap import guard_hook_installed
+    view = build_projects(engine, human_caller(node_id=node_id), node_id)
+    return _render_projects_list_html(view)
 
-    projects = engine.fetchall(
-        """SELECT p.project_id, p.name, p.workflow_version,
-                  pl.repo, pl.harness
-           FROM projects p
-           LEFT JOIN project_locations pl
-             ON pl.project_id = p.project_id AND pl.node_id = %s
-           ORDER BY p.project_id""",
-        (node_id,),
-    )
-    if not projects:
+
+def _render_projects_list_html(view: ProjectsView) -> str:
+    if not view.projects:
         return ("<h2>Registered projects</h2>"
                 "<p>No projects registered yet.</p>")
     rows = []
-    for project in projects:
-        pid = project["project_id"]
-        counts = {
-            row["status"]: row["n"]
-            for row in engine.fetchall(
-                "SELECT status, COUNT(*) AS n FROM tasks WHERE project_id = %s "
-                "GROUP BY status", (pid,))
-        }
-        counts_text = ", ".join(
-            f"{status}: {counts[status]}" for status in ALL_STATUSES if status in counts
-        ) or "no tasks"
-        pending = engine.fetchone(
-            """SELECT COUNT(*) AS n FROM decisions d
-               JOIN tasks t ON t.task_id = d.task_id
-               WHERE t.project_id = %s AND d.status = 'HELD'""", (pid,))
-        last = engine.fetchone(
-            "SELECT MAX(last_action_at) AS last_action FROM tasks WHERE project_id = %s",
-            (pid,))
-        repo, harness = project.get("repo"), project.get("harness")
-        if not repo:
+    for project in view.projects:
+        pid = project.project_id
+        if not project.repo:
             location_text = "not on this node"
             guard_text = "not on this node"
         else:
-            location_text = f"<code>{_trunc(repo)}</code> ({_escape(harness or '')})"
-            guard_text = ("installed" if harness and guard_hook_installed(harness, repo)
-                          else "not installed")
+            location_text = (
+                f"<code>{_trunc(project.repo)}</code> "
+                f"({_escape(project.harness or '')})"
+            )
+            guard_text = project.guard_status
         rows.append(
-            f"<tr><td>{_escape(pid)}</td><td>{_escape(project.get('name') or '')}</td>"
-            f"<td>{_trunc(counts_text)}</td><td>{pending['n'] if pending else 0}</td>"
-            f"<td>{_escape(epoch_to_iso(last['last_action']) or '—') if last else '—'}</td>"
+            f"<tr><td>{_escape(pid)}</td><td>{_escape(project.name or '')}</td>"
+            f"<td>{_trunc(project.counts_text)}</td><td>{project.pending_gates}</td>"
+            f"<td>{_escape(epoch_to_iso(project.last_activity) or '—')}</td>"
             f"<td>{location_text}</td>"
-            f"<td>{_escape(project.get('workflow_version') or '—')}</td>"
+            f"<td>{_escape(project.workflow_version or '—')}</td>"
             f"<td>{guard_text}</td></tr>"
         )
     return (
@@ -1786,24 +1590,22 @@ def _mcp_panel() -> str:
     """MCP registration (global): detected harnesses on this node with
     their register status and the registered entry, plus the register
     action (unchanged). One server serves all projects."""
-    from workflow_app.bootstrap import harness_detected, mcp_registration_entry
+    view = build_mcp_registration(human_caller())
+    return _render_mcp_panel_html(view)
 
-    labels = {"claude": "Claude Code", "codex": "Codex"}
-    config_ref = {"claude": "~/.claude.json mcpServers.workflow",
-                  "codex": "~/.codex/config.toml mcp_servers.workflow"}
+
+def _render_mcp_panel_html(view: McpRegistrationView) -> str:
     rows = []
-    for harness in ("claude", "codex"):
-        detected = harness_detected(harness)
-        entry = mcp_registration_entry(harness)
+    for harness in view.harnesses:
         entry_html = (
-            f"<pre>{_escape(json.dumps(entry, indent=2))}</pre>"
-            if entry is not None else "—"
+            f"<pre>{_escape(json.dumps(harness.entry, indent=2))}</pre>"
+            if harness.entry is not None else "—"
         )
         rows.append(
-            f"<tr><td>{labels[harness]}</td>"
-            f"<td>{'detected' if detected else 'not detected'}</td>"
-            f"<td>{'registered' if entry is not None else 'not registered'}</td>"
-            f"<td><code>{config_ref[harness]}</code>{entry_html}</td></tr>"
+            f"<tr><td>{_escape(harness.label)}</td>"
+            f"<td>{'detected' if harness.detected else 'not detected'}</td>"
+            f"<td>{'registered' if harness.registered else 'not registered'}</td>"
+            f"<td><code>{_escape(harness.config_ref)}</code>{entry_html}</td></tr>"
         )
     return (
         '<div class="panel">'
@@ -1838,14 +1640,14 @@ def _hooks_panel(engine: Engine, node_id: str | None = None) -> str:
     <code>.codex/hooks.json</code>). The guard is project-scoped only,
     never global. The repo location is per (project_id, node_id): the
     install targets the repo THIS node holds for the project."""
-    projects = engine.fetchall(
-        """SELECT p.project_id, p.name, pl.repo FROM projects p
-           LEFT JOIN project_locations pl
-             ON pl.project_id = p.project_id AND pl.node_id = %s
-           ORDER BY p.project_id""",
-        (node_id,),
+    view = build_guard_install(
+        engine, human_caller(node_id=node_id), node_id
     )
-    if not projects:
+    return _render_hooks_panel_html(view)
+
+
+def _render_hooks_panel_html(view: GuardInstallView) -> str:
+    if not view.projects:
         return (
             '<div class="panel panel-project">'
             '<p><span class="scope-chip scope-chip-project">Project-scoped</span></p>'
@@ -1858,9 +1660,9 @@ def _hooks_panel(engine: Engine, node_id: str | None = None) -> str:
             "</div>"
         )
     options = "".join(
-        f"<option value=\"{_escape(row['project_id'])}\">{_escape(row['project_id'])} — "
-        f"{_escape(row.get('name') or '')} ({_escape(row.get('repo') or 'no repo dir')})</option>"
-        for row in projects
+        f"<option value=\"{_escape(row.project_id)}\">{_escape(row.project_id)} — "
+        f"{_escape(row.name or '')} ({_escape(row.repo or 'no repo dir')})</option>"
+        for row in view.projects
     )
     return (
         '<div class="panel panel-project">'
@@ -1892,21 +1694,23 @@ def _helper_panel(engine: Engine, node_id: str | None = None) -> str:
     process start time, so pid reuse does not inherit the grant, and it
     is exempt from heartbeat freshness. Unbind revokes it; the session
     falls back to the plane default."""
-    from workflow_app.roles import list_helper_bindings
+    view = build_helpers(engine, human_caller(node_id=node_id), node_id)
+    return _render_helper_panel_html(view)
 
-    bindings = list_helper_bindings(engine)
-    if bindings:
+
+def _render_helper_panel_html(view: HelpersView) -> str:
+    if view.bindings:
         rows = []
-        for row in bindings:
+        for row in view.bindings:
             rows.append(
-                f"<tr><td>{_escape(row.get('pid'))}</td>"
-                f"<td>{_escape(row.get('harness') or '')}</td>"
-                f"<td>{_escape(row.get('project_id') or '')}</td>"
-                f"<td>{_escape(row.get('bound_by') or '—')}</td>"
-                f"<td>{'live' if row.get('live') else 'dead'}</td>"
+                f"<tr><td>{_escape(row.pid)}</td>"
+                f"<td>{_escape(row.harness or '')}</td>"
+                f"<td>{_escape(row.project_id or '')}</td>"
+                f"<td>{_escape(row.bound_by or '—')}</td>"
+                f"<td>{'live' if row.live else 'dead'}</td>"
                 "<td><form method=\"post\" action=\"/helper/unbind\">"
-                f"<input type=\"hidden\" name=\"pid\" value=\"{_escape(row.get('pid'))}\">"
-                f"<input type=\"hidden\" name=\"harness\" value=\"{_escape(row.get('harness') or '')}\">"
+                f"<input type=\"hidden\" name=\"pid\" value=\"{_escape(row.pid)}\">"
+                f"<input type=\"hidden\" name=\"harness\" value=\"{_escape(row.harness or '')}\">"
                 "<input type=\"submit\" value=\"Unbind\"></form></td></tr>"
             )
         table = (
@@ -1916,13 +1720,10 @@ def _helper_panel(engine: Engine, node_id: str | None = None) -> str:
         )
     else:
         table = "<p>No helper bindings.</p>"
-    projects = engine.fetchall(
-        "SELECT project_id, name FROM projects ORDER BY project_id", ()
-    )
     options = "".join(
         f"<option value=\"{_escape(row['project_id'])}\">{_escape(row['project_id'])} — "
         f"{_escape(row.get('name') or '')}</option>"
-        for row in projects
+        for row in view.projects
     )
     return (
         '<div class="panel panel-project">'
@@ -2004,32 +1805,29 @@ def _general_info_html(engine: Engine, config: Config) -> str:
     the MCP server refuses to serve when this node's version is lower
     than app_meta.app_version, so a mismatch reads here as a red banner,
     not a quiet row."""
-    from workflow_app.mcp_server import _parse_version
+    view = build_general_info(
+        engine, human_caller(node_id=_this_node_id(config)), config
+    )
+    return _render_general_info_html(view)
 
-    node_id = _this_node_id(config)
-    row = engine.fetchone(
-        "SELECT meta_value FROM app_meta WHERE meta_key = 'app_version'"
-    )
-    db_version = row["meta_value"] if row is not None else None
-    node_row = (
-        engine.fetchone(
-            "SELECT app_version FROM nodes WHERE node_id = %s", (node_id,)
-        ) if node_id is not None else None
-    )
-    node_version = config.app_version
-    if db_version is None:
+
+def _render_general_info_html(view: GeneralInfoView) -> str:
+    node_id = view.node_id
+    db_version = view.db_version
+    node_version = view.node_version
+    if view.banner_kind == "none":
         banner = (
             "<p>The DB records no app_version yet — no update has run, "
             "so there is nothing to be behind.</p>"
         )
-    elif _parse_version(node_version) < _parse_version(db_version):
+    elif view.banner_kind == "bad":
         banner = (
             "<p class=\"version-bad\"><strong>Version mismatch:</strong> this node "
             f"runs {_escape(node_version)} but the DB records "
             f"{_escape(db_version)}. The MCP server refuses to serve until "
             "the app is updated to the DB version.</p>"
         )
-    elif _parse_version(node_version) > _parse_version(db_version):
+    elif view.banner_kind == "ok_ahead":
         banner = (
             "<p class=\"version-ok\">This node runs "
             f"{_escape(node_version)}, ahead of the DB's "
@@ -2043,13 +1841,14 @@ def _general_info_html(engine: Engine, config: Config) -> str:
     facts = [
         ("Node id", f"<code>{_escape(node_id)}</code>" if node_id else
          "not registered — run <code>workflow-app install</code> first"),
-        ("Harness", _escape(config.harness)),
+        ("Harness", _escape(view.harness)),
         ("This node's app version", f"<code>{_escape(node_version)}</code>"),
         ("DB app_version (app_meta)", f"<code>{_escape(db_version)}</code>" if db_version else "not recorded"),
         ("Version recorded for this node (nodes)",
-         f"<code>{_escape(node_row['app_version'])}</code>" if node_row is not None and node_row.get("app_version") else "—"),
-        ("Board", f"<code>{_escape(config.board_host)}:{config.board_port}</code> (127.0.0.1 only)"),
-        ("Run dir", f"<code>{_escape(config.run_dir)}</code>"),
+         f"<code>{_escape(view.node_recorded_version)}</code>"
+         if view.node_recorded_version else "—"),
+        ("Board", f"<code>{_escape(view.board_host)}:{view.board_port}</code> (127.0.0.1 only)"),
+        ("Run dir", f"<code>{_escape(view.run_dir)}</code>"),
     ]
     rows = "".join(
         f"<tr><th>{label}</th><td>{value}</td></tr>" for label, value in facts
@@ -2060,8 +1859,18 @@ def _general_info_html(engine: Engine, config: Config) -> str:
 def _setting_html(engine: Engine, config: Config, tab: str = "general") -> str:
     """The Setting menu, two tabs: General info (this node, versions)
     and Register MCP server (the global MCP registration form)."""
+    view = build_settings(
+        engine,
+        human_caller(node_id=_this_node_id(config)),
+        config,
+        tab,
+    )
+    return _render_setting_html(view)
+
+
+def _render_setting_html(view: SettingsView) -> str:
     def _tab(href: str, label: str, key: str) -> str:
-        cls = ' class="active"' if key == tab else ""
+        cls = ' class="active"' if key == view.tab else ""
         return f'<a href="{href}"{cls}>{label}</a>'
     tabs = (
         '<nav class="tabs">'
@@ -2069,20 +1878,15 @@ def _setting_html(engine: Engine, config: Config, tab: str = "general") -> str:
         + _tab("/settings?tab=mcp", "Register MCP server", "mcp")
         + "</nav>"
     )
-    if tab == "mcp":
-        return tabs + _mcp_panel()
-    return tabs + _general_info_html(engine, config)
-
-
-SUMMARY_RANGES = (("all", None), ("7", 7), ("14", 14), ("30", 30))
+    if view.tab == "mcp" and view.mcp is not None:
+        return tabs + _render_mcp_panel_html(view.mcp)
+    if view.general is not None:
+        return tabs + _render_general_info_html(view.general)
+    return tabs
 
 
 def _summary_range(query: dict[str, list[str]]) -> tuple[str, int | None]:
-    raw = (query.get("range") or ["all"])[0]
-    for label, days in SUMMARY_RANGES:
-        if raw == label:
-            return label, days
-    return "all", None
+    return parse_summary_range(query)
 
 
 def _fmt_tokens(value: int) -> str:
@@ -2093,97 +1897,34 @@ def _fmt_tokens(value: int) -> str:
     return str(value)
 
 
-def _token_rows(engine: Engine, since_epoch: int | None) -> list[dict[str, Any]]:
-    """Per-day token aggregates; empty when token_usage is not migrated yet."""
-    exists = engine.fetchone(
-        "SELECT 1 AS ok FROM information_schema.tables "
-        "WHERE table_name = 'token_usage'")
-    if exists is None:
-        return []
-    where = "WHERE day_epoch >= %s" if since_epoch is not None else ""
-    params = [since_epoch] if since_epoch is not None else []
-    return engine.fetchall(
-        f"""SELECT day_epoch, SUM(calls) AS calls, SUM(fresh) AS fresh,
-                   SUM(cache_read) AS cache_read,
-                   SUM(cache_creation) AS cache_creation,
-                   SUM(output_tokens) AS output_tokens
-            FROM token_usage {where}
-            GROUP BY day_epoch ORDER BY day_epoch""", params)
-
-
 def _summary_data(engine: Engine, days: int | None) -> dict[str, Any]:
-    now = now_epoch()
-    since = now - days * 86400 if days else None
-    task_where = "WHERE created_at >= %s" if since else ""
-    task_params = [since] if since else []
-    by_status = {row["status"]: row["n"] for row in engine.fetchall(
-        f"SELECT status, COUNT(*) AS n FROM tasks {task_where} GROUP BY status",
-        task_params)}
-    total = sum(by_status.values())
-    delivered = by_status.get("DELIVERED", 0)
-    gates = engine.fetchone(
-        """SELECT COUNT(*) AS n, MIN(created_at) AS oldest FROM decisions
-           WHERE status = 'HELD'""")
-    workers = len(_living_workers(engine))
-    today = now - (now % 86400)
-    token_days = _token_rows(engine, since)
-    fresh_today = sum(int(r["fresh"] or 0) for r in _token_rows(engine, today))
-    # Weekly trend: last 6 weeks (or range weeks), created vs delivered.
-    weeks = max(1, min(6, (days + 6) // 7)) if days else 6
-    trend = []
-    for back in range(weeks - 1, -1, -1):
-        start = today - ((today // 86400 + 3) % 7) * 86400 - back * 7 * 86400
-        end = start + 7 * 86400
-        created = engine.fetchone(
-            "SELECT COUNT(*) AS n FROM tasks WHERE created_at >= %s AND created_at < %s",
-            (start, end))["n"]
-        done = engine.fetchone(
-            """SELECT COUNT(*) AS n FROM tasks WHERE status = 'DELIVERED'
-               AND updated_at >= %s AND updated_at < %s""", (start, end))["n"]
-        trend.append({"week_start": start, "created": created, "delivered": done})
-    projects = engine.fetchall(
-        """SELECT p.project_id,
-                  COUNT(t.task_id) AS total,
-                  SUM(CASE WHEN t.status = 'DELIVERED' THEN 1 ELSE 0 END) AS delivered,
-                  SUM(CASE WHEN t.status = 'ON_STALE' THEN 1 ELSE 0 END) AS stale,
-                  (SELECT COUNT(*) FROM decisions d JOIN tasks dt
-                     ON dt.task_id = d.task_id
-                    WHERE dt.project_id = p.project_id AND d.status = 'HELD') AS gates
-           FROM projects p LEFT JOIN tasks t ON t.project_id = p.project_id
-           GROUP BY p.project_id ORDER BY p.project_id""")
-    return {
-        "by_status": by_status, "total": total, "delivered": delivered,
-        "delivered_pct": round(100 * delivered / total) if total else 0,
-        "on_stale": by_status.get("ON_STALE", 0),
-        "gates": gates["n"] if gates else 0,
-        "gate_oldest_age_days": (
-            max(0, (now - gates["oldest"]) // 86400)
-            if gates and gates.get("oldest") else None),
-        "workers": workers, "fresh_today": fresh_today,
-        "token_days": token_days, "trend": trend, "projects": projects,
-    }
+    return build_summary(engine, human_caller(), days).to_dict()
 
 
 def _summary_html(engine: Engine, query: dict[str, list[str]]) -> str:
     """Summary redesign: KPI strip, status distribution, weekly trend,
     token panel, project health — aggregates only, server-rendered."""
     label, days = _summary_range(query)
-    data = _summary_data(engine, days)
+    view = build_summary(engine, human_caller(), days)
+    return _render_summary_html(view, label)
+
+
+def _render_summary_html(view: SummaryView, label: str) -> str:
     segmented = '<span class="segmented">' + "".join(
         f'<a href="/?range={name}#summary"'
         f'{" class=\"seg-on\"" if name == label else ""}>'
         f'{"All" if name == "all" else name + " days"}</a>'
         for name, _days in SUMMARY_RANGES) + "</span>"
-    gate_sub = (f"oldest {data['gate_oldest_age_days']}d"
-                if data["gate_oldest_age_days"] is not None else "none waiting")
+    gate_sub = (f"oldest {view.gate_oldest_age_days}d"
+                if view.gate_oldest_age_days is not None else "none waiting")
     kpis = [
-        ("Total tasks", data["total"], f"{data['delivered']} delivered"),
-        ("Delivered", f"{data['delivered_pct']}%",
-         f"{data['delivered']} / {data['total']}"),
-        ("ON_STALE", data["on_stale"], "parked, idle"),
-        ("Pending gates", data["gates"], gate_sub),
-        ("Living workers", data["workers"], "heartbeat fresh"),
-        ("Fresh tokens today", _fmt_tokens(data["fresh_today"]),
+        ("Total tasks", view.total, f"{view.delivered} delivered"),
+        ("Delivered", f"{view.delivered_pct}%",
+         f"{view.delivered} / {view.total}"),
+        ("ON_STALE", view.on_stale, "parked, idle"),
+        ("Pending gates", view.gates, gate_sub),
+        ("Living workers", view.workers, "heartbeat fresh"),
+        ("Fresh tokens today", _fmt_tokens(view.fresh_today),
          "transcript ground truth"),
     ]
     parts = [
@@ -2197,15 +1938,15 @@ def _summary_html(engine: Engine, query: dict[str, list[str]]) -> str:
             for name, value, sub in kpis) + "</div>",
     ]
     # Status distribution
-    max_status = max(data["by_status"].values(), default=0) or 1
+    max_status = max(view.by_status.values(), default=0) or 1
     status_bars = "".join(
         f'<div class="bar-row"><span class="bar-label">{_escape(status)}</span>'
         f'<span class="bar-track"><span class="bar-fill" '
         f'style="width:{round(100 * count / max_status)}%"></span></span>'
         f'<span class="bar-value">{count}</span></div>'
-        for status, count in sorted(data["by_status"].items()))
+        for status, count in sorted(view.by_status.items()))
     # Weekly trend
-    max_trend = max([max(t["created"], t["delivered"]) for t in data["trend"]],
+    max_trend = max([max(t["created"], t["delivered"]) for t in view.trend],
                     default=0) or 1
     trend_bars = "".join(
         f'<div class="bar-row"><span class="bar-label">'
@@ -2215,9 +1956,9 @@ def _summary_html(engine: Engine, query: dict[str, list[str]]) -> str:
         f'<span class="bar-fill-done" style="width:{round(50 * t["delivered"] / max_trend)}%"></span>'
         f'</span><span class="bar-value">{t["created"]} created · '
         f'{t["delivered"]} delivered</span></div>'
-        for t in data["trend"])
+        for t in view.trend)
     # Token panel
-    token_days = data["token_days"]
+    token_days = view.token_days
     if token_days:
         totals = {key: sum(int(r[key] or 0) for r in token_days)
                   for key in ("fresh", "cache_read", "output_tokens", "calls")}
@@ -2252,7 +1993,7 @@ def _summary_html(engine: Engine, query: dict[str, list[str]]) -> str:
         "</div>")
     # Project health
     rows = []
-    for project in data["projects"]:
+    for project in view.projects:
         total_p = project["total"] or 0
         delivered_p = project["delivered"] or 0
         pct = round(100 * delivered_p / total_p) if total_p else 0
@@ -2275,69 +2016,36 @@ def _summary_html(engine: Engine, query: dict[str, list[str]]) -> str:
 
 
 def _summary_csv(engine: Engine, query: dict[str, list[str]]) -> str:
-    _label, days = _summary_range(query)
-    data = _summary_data(engine, days)
-    lines = ["section,key,value"]
-    lines.append(f"kpi,total_tasks,{data['total']}")
-    lines.append(f"kpi,delivered_pct,{data['delivered_pct']}")
-    lines.append(f"kpi,on_stale,{data['on_stale']}")
-    lines.append(f"kpi,pending_gates,{data['gates']}")
-    lines.append(f"kpi,living_workers,{data['workers']}")
-    lines.append(f"kpi,fresh_tokens_today,{data['fresh_today']}")
-    for status, count in sorted(data["by_status"].items()):
-        lines.append(f"status,{status},{count}")
-    for row in data["token_days"]:
-        day = (epoch_to_iso(row["day_epoch"]) or "")[:10]
-        lines.append(f"tokens,{day},{int(row['fresh'] or 0)}")
-    for project in data["projects"]:
-        lines.append(
-            f"project,{project['project_id']},"
-            f"{project['delivered'] or 0}/{project['total'] or 0}")
-    return "\n".join(lines) + "\n"
+    return build_summary_csv(engine, human_caller(), query)
 
 
 def _status_html(engine: Engine) -> str:
     """Live counts: tasks by status, running agents, pending notices, HELD decisions."""
-    by_status = engine.fetchall(
-        "SELECT status, COUNT(*) AS n FROM tasks GROUP BY status ORDER BY status"
-    )
-    agents = engine.fetchall(
-        "SELECT role, COUNT(*) AS n FROM agents GROUP BY role ORDER BY role"
-    )
-    pending = engine.fetchone(
-        "SELECT COUNT(*) AS n FROM notices WHERE is_pending"
-    )
-    held = engine.fetchone(
-        "SELECT COUNT(*) AS n FROM decisions WHERE status = 'HELD'"
-    )
-    held_inbox = engine.fetchone(
-        "SELECT COUNT(*) AS n FROM inbox WHERE status = 'HELD'"
-    )
+    view = build_status(engine, human_caller())
+    return _render_status_html(view)
+
+
+def _render_status_html(view: StatusView) -> str:
     parts = ["<h2>Tasks by status</h2><ul>" + "".join(
-        f"<li>{_escape(row['status'])}: {row['n']}</li>" for row in by_status
-    ) + "</ul>" if by_status else "<p>No tasks.</p>"]
+        f"<li>{_escape(row['status'])}: {row['n']}</li>"
+        for row in view.by_status
+    ) + "</ul>" if view.by_status else "<p>No tasks.</p>"]
     parts.append("<h2>Agents by role</h2><ul>" + "".join(
-        f"<li>{_escape(row['role'])}: {row['n']}</li>" for row in agents
-    ) + "</ul>" if agents else "<p>No agents registered.</p>")
+        f"<li>{_escape(row['role'])}: {row['n']}</li>"
+        for row in view.agents_by_role
+    ) + "</ul>" if view.agents_by_role else "<p>No agents registered.</p>")
     parts.append(
-        f"<p>Pending notices: {pending['n']}. HELD decisions: {held['n']}. "
-        f"HELD inbox entries: {held_inbox['n']}.</p>"
+        f"<p>Pending notices: {view.pending_notices}. "
+        f"HELD decisions: {view.held_decisions}. "
+        f"HELD inbox entries: {view.held_inbox}.</p>"
     )
-    spawn_alerts = engine.fetchall(
-        """SELECT notice_id, task_id, notice_type, body FROM notices
-           WHERE is_pending AND notice_type IN
-                 ('spawn_unavailable', 'spawn_dead_letter')
-           ORDER BY notice_id"""
-    )
-    if spawn_alerts:
+    if view.spawn_alerts:
         items = []
-        for row in spawn_alerts:
-            body = parse_json(row.get("body")) or {}
-            message = body.get("message") or body.get("error") or row["notice_type"]
+        for row in view.spawn_alerts:
             items.append(
-                f"<li>{_escape(row['notice_type'])}"
-                + (f" task {_escape(row['task_id'])}" if row.get("task_id") else "")
-                + f": {_escape(message)}</li>")
+                f"<li>{_escape(row.notice_type)}"
+                + (f" task {_escape(row.task_id)}" if row.task_id else "")
+                + f": {_escape(row.message)}</li>")
         parts.append("<h2>Spawn alerts</h2><ul>" + "".join(items) + "</ul>")
     parts.append(
         "<p>Token usage is collected from harness transcripts into "
@@ -2445,6 +2153,7 @@ class BoardHandler(BaseHTTPRequestHandler):
             return
         use_actor("human")
         try:
+            caller = human_caller(node_id=_this_node_id(self.config))
             if parsed.path == "/decisions":
                 # The gate form Submit: fill + release in one step.
                 task_id = form.get("task_id", "")
@@ -2452,26 +2161,40 @@ class BoardHandler(BaseHTTPRequestHandler):
                 verdict = form.get("verdict", "")
                 decided_by = form.get("decided_by") or None
                 expires_at = form.get("expires_at") or None
-                fill_decision(engine, task_id, gate, verdict,
-                              decided_by=decided_by, expires_at=expires_at,
-                              release=True)
+                cmd_fill_gate(
+                    engine,
+                    caller,
+                    GateFillInput(
+                        task_id=task_id,
+                        gate=gate,
+                        verdict=verdict,
+                        decided_by=decided_by,
+                        expires_at=expires_at,
+                    ),
+                )
                 self._redirect(f"/tasks/{task_id}")
             elif parsed.path.startswith("/decisions/") and parsed.path.endswith("/release"):
                 decision_id = int(parsed.path.split("/")[2])
-                release_decision(engine, decision_id)
+                cmd_release_gate(engine, caller, GateReleaseInput(decision_id))
                 self._redirect("/decisions")
             elif parsed.path.startswith("/tasks/") and parsed.path.endswith("/park"):
                 task_id = parsed.path.split("/")[2]
-                park_task(engine, task_id, actor="human")
+                cmd_park_task(engine, caller, TaskIdInput(task_id))
                 self._redirect(f"/tasks/{task_id}")
             elif parsed.path.startswith("/tasks/") and parsed.path.endswith("/cancel"):
-                from workflow_app.plane import transition as _transition
                 task_id = parsed.path.split("/")[2]
-                _transition(engine, task_id, to_status="CANCEL", evidence=form.get("evidence","human board cancel"), agent_id="human", human_order=True)
+                cmd_cancel_task(
+                    engine,
+                    caller,
+                    CancelTaskInput(
+                        task_id=task_id,
+                        evidence=form.get("evidence", "human board cancel"),
+                    ),
+                )
                 self._redirect(f"/tasks/{task_id}")
             elif parsed.path.startswith("/tasks/") and parsed.path.endswith("/resume"):
                 task_id = parsed.path.split("/")[2]
-                resume_task(engine, task_id, actor="human")
+                cmd_resume_task(engine, caller, TaskIdInput(task_id))
                 self._redirect(f"/tasks/{task_id}")
             elif parsed.path.startswith("/tasks/") and parsed.path.endswith("/slots"):
                 task_id = parsed.path.split("/")[2]
@@ -2481,51 +2204,67 @@ class BoardHandler(BaseHTTPRequestHandler):
                 task_id = parsed.path.split("/")[2]
                 phase = form.get("phase", "")
                 role = form.get("role", "worker")
-                if role not in ("worker",):
-                    raise ValueError(f"board spawn role must be worker (review = review-subagent), got {role!r}")
-                spawn_tool(engine, role, task_id, phase,
-                           node_id=_this_node_id(self.config),
-                           human_spawn=True)
+                cmd_spawn_worker(
+                    engine,
+                    caller,
+                    SpawnWorkerInput(
+                        task_id=task_id,
+                        phase=phase,
+                        role=role,
+                        node_id=_this_node_id(self.config),
+                    ),
+                )
                 self._redirect(f"/tasks/{task_id}")
             elif parsed.path.startswith("/agents/") and parsed.path.endswith("/deregister"):
-                from workflow_app.roles import force_deregister
-                force_deregister(engine, parsed.path.split("/")[2], actor="human")
+                cmd_deregister_agent(
+                    engine,
+                    caller,
+                    DeregisterAgentInput(parsed.path.split("/")[2]),
+                )
                 self._redirect("/")
             elif parsed.path == "/pending":
                 # Pending inbox add (human action).
-                from workflow_app.pending import add_pending
-
-                add_pending(engine, form.get("body", ""), source="board",
-                            author="human",
-                            project_id=form.get("project_id") or None,
-                            actor="human")
+                cmd_add_pending(
+                    engine,
+                    caller,
+                    PendingAddInput(
+                        body=form.get("body", ""),
+                        project_id=form.get("project_id") or None,
+                        source="board",
+                        author="human",
+                    ),
+                )
                 self._redirect("/#pending")
             elif parsed.path.startswith("/pending/") and parsed.path.endswith("/decide"):
                 # Pending inbox decide: promote / hold / dismiss /
                 # duplicate (human action; promote creates the task).
-                from workflow_app.pending import decide_pending
-
                 pending_id = int(parsed.path.split("/")[2])
                 duplicate_of = form.get("duplicate_of") or None
-                decide_pending(
-                    engine, pending_id, form.get("decision", ""),
-                    actor="human",
-                    duplicate_of=int(duplicate_of) if duplicate_of else None,
-                    project_id=form.get("project_id") or None)
+                cmd_decide_pending(
+                    engine,
+                    caller,
+                    PendingDecideInput(
+                        pending_id=pending_id,
+                        decision=form.get("decision", ""),
+                        duplicate_of=(
+                            int(duplicate_of) if duplicate_of else None
+                        ),
+                        project_id=form.get("project_id") or None,
+                    ),
+                )
                 self._redirect("/#pending")
             elif parsed.path in ("/node/pause", "/node/resume"):
                 # Node pause (human action): wind this node down cleanly
                 # or release it. Human board actions are never refused
                 # by the pause itself.
-                from workflow_app.pause import set_node_paused
-
-                node_id = _this_node_id(self.config)
-                if not node_id:
-                    raise ValueError(
-                        "no node_id on this node — run "
-                        "`workflow-app install` first")
-                set_node_paused(engine, node_id,
-                                parsed.path == "/node/pause", "human")
+                cmd_set_node_pause(
+                    engine,
+                    caller,
+                    NodePauseInput(
+                        paused=parsed.path == "/node/pause",
+                        node_id=_this_node_id(self.config),
+                    ),
+                )
                 self._redirect("/#node-pause")
             elif parsed.path == "/projects/register":
                 # Register project: the board form for the CLI's init —
@@ -2634,29 +2373,37 @@ class BoardHandler(BaseHTTPRequestHandler):
                 self._send(200, _page("Hooks installed", body, active="projects"))
             elif parsed.path == "/helper/bind":
                 # Helper binding (human only): bind a live session pid.
-                from workflow_app.roles import bind_helper
-
                 pid = int(form.get("pid", ""))
-                row = bind_helper(
-                    engine, pid, form.get("harness", ""),
-                    form.get("project_id", ""),
-                    node_id=_this_node_id(self.config),
+                result = cmd_bind_helper(
+                    engine,
+                    caller,
+                    HelperBindInput(
+                        pid=pid,
+                        harness=form.get("harness", ""),
+                        project_id=form.get("project_id", ""),
+                        node_id=_this_node_id(self.config),
+                    ),
                 )
                 body = (
                     f"<p>Bound pid <strong>{pid}</strong> "
-                    f"({_escape(row['agent_id'])}) as helper for project "
-                    f"<strong>{_escape(row.get('project_id') or '')}</strong>.</p>"
+                    f"({_escape(result.agent_id)}) as helper for project "
+                    f"<strong>{_escape(result.project_id or '')}</strong>.</p>"
                     "<p><a href=\"/projects?tab=helper\">Back to Helper binding</a></p>"
                 )
                 self._send(200, _page("Helper bound", body, active="projects"))
             elif parsed.path == "/helper/unbind":
-                from workflow_app.roles import unbind_helper
-
                 pid = int(form.get("pid", ""))
-                result = unbind_helper(engine, pid, form.get("harness") or None)
+                result = cmd_unbind_helper(
+                    engine,
+                    caller,
+                    HelperUnbindInput(
+                        pid=pid,
+                        harness=form.get("harness") or None,
+                    ),
+                )
                 body = (
                     f"<p>Unbound pid <strong>{pid}</strong> "
-                    f"({len(result['unbound'])} binding(s) revoked). The "
+                    f"({result.count} binding(s) revoked). The "
                     "session falls back to the plane default.</p>"
                     "<p><a href=\"/projects?tab=helper\">Back to Helper binding</a></p>"
                 )
