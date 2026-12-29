@@ -44,10 +44,11 @@ IS the gate verdict for the review phase — and notifies the plane with a
 notice (notice_type "review_recorded"). The task moving on or returning
 to fix is transition's job (blocked); record_review records the verdict,
 it does not move the task.
-(4) liveness() reports the two signals: heartbeat age and worklog time.
+(4) liveness() reports heartbeat age, worklog time and process evidence.
 Live = either signal within stale_after (ladder.stale_after, default 30
-minutes) — one signal covers the other. Phase 6 builds the watcher that
-acts on this; Phase 4 ships the read side.
+minutes) or the local harness process is still alive — one live signal
+covers the others. Phase 6 builds the watcher that acts on this; Phase 4
+ships the read side.
 (5) Audit: claim, submit_artifact, record_review and ack_decision are
 audited (they change governance state: claims, artifacts, review verdicts,
 decision consumption). log_work, send_inbox, ask_qa and heartbeat are NOT
@@ -84,7 +85,7 @@ from workflow_app.stale import (
 from workflow_app.evidence import tokens_overlap
 from workflow_app.notices import claim_change_notice, emit_notice
 from workflow_app.pause import node_pause_state, require_agent_not_paused
-from workflow_app.roles import ROLES, RoleError, require_role
+from workflow_app.roles import ROLES, RoleError, agent_live, pid_alive, require_role
 
 # Statuses in which a claim counts as holding the task + phase.
 HOLDING_CLAIM_STATUSES = ("DECLARED", "EXECUTING")
@@ -170,33 +171,26 @@ def _ladder_value(engine: Engine, key: str, default: int) -> int:
 
 
 def _worker_stale(engine: Engine, worker_id: str, stale_after: int) -> bool:
-    """True when a worker is stale by BOTH liveness signals — the same
-    two-signal rule liveness() reports (heartbeat age and worklog time,
-    live = either within stale_after). No signal at all counts as stale:
-    a worker that never heartbeated and never logged work is not live.
-    Time is epoch seconds (design §3.1): ages are plain integer arithmetic.
+    """True when a worker has no live signal and no live harness process.
+
+    This is the same shared verdict liveness() reports: heartbeat or
+    worklog within stale_after, or a live local harness process. No
+    signal and no live process counts as stale.
     """
     now = now_epoch()
     agent = engine.fetchone(
-        "SELECT last_heartbeat FROM agents WHERE agent_id = %s", (worker_id,)
-    )
-    hb_minutes = (
-        (now - agent["last_heartbeat"]) / 60
-        if agent is not None and agent.get("last_heartbeat") is not None else None
+        """SELECT pid, harness, node_id, last_heartbeat
+           FROM agents WHERE agent_id = %s""",
+        (worker_id,),
     )
     wl = engine.fetchone(
         "SELECT MAX(created_at) AS at FROM worklog WHERE agent_id = %s",
         (worker_id,),
     )
-    wl_minutes = (
-        (now - wl["at"]) / 60
-        if wl is not None and wl.get("at") is not None else None
+    return not agent_live(
+        agent, now=now, stale_after=stale_after,
+        worklog_at=wl["at"] if wl is not None else None,
     )
-    live = (
-        (hb_minutes is not None and hb_minutes <= stale_after)
-        or (wl_minutes is not None and wl_minutes <= stale_after)
-    )
-    return not live
 
 
 def _take_over_stale(
@@ -1241,17 +1235,18 @@ def liveness(
 ) -> dict[str, Any]:
     """Check an agent's liveness (plane + worker).
 
-    Two signals: heartbeat age and worklog time. Live = either signal
-    within stale_after (ladder.stale_after, default 30 minutes). Give an
-    agent_id for one agent, a task_id for the agents on a task, or neither
-    for the caller itself. Phase 6 builds the watcher that acts on this;
-    Phase 4 ships the read side.
+    Live = heartbeat or worklog within stale_after (ladder.stale_after,
+    default 30 minutes), or the local harness process is still alive.
+    Give an agent_id for one agent, a task_id for the agents on a task,
+    or neither for the caller itself. Phase 6 builds the watcher that
+    acts on this; Phase 4 ships the read side.
     """
     require_role(engine, caller_id, "plane", "worker")
     stale_after = _ladder_value(engine, "stale_after", 30)
     if agent_id is not None:
         agents = engine.fetchall(
-            """SELECT agent_id, role, task_id, last_heartbeat, node_id FROM agents
+            """SELECT agent_id, role, task_id, pid, harness,
+                      last_heartbeat, node_id FROM agents
                WHERE agent_id = %s""",
             (agent_id,),
         )
@@ -1260,13 +1255,15 @@ def liveness(
     elif task_id is not None:
         _task_or_raise(engine, task_id)
         agents = engine.fetchall(
-            """SELECT agent_id, role, task_id, last_heartbeat, node_id FROM agents
+            """SELECT agent_id, role, task_id, pid, harness,
+                      last_heartbeat, node_id FROM agents
                WHERE task_id = %s ORDER BY agent_id""",
             (task_id,),
         )
     elif caller_id is not None:
         agents = engine.fetchall(
-            """SELECT agent_id, role, task_id, last_heartbeat, node_id FROM agents
+            """SELECT agent_id, role, task_id, pid, harness,
+                      last_heartbeat, node_id FROM agents
                WHERE agent_id = %s""",
             (caller_id,),
         )
@@ -1280,6 +1277,13 @@ def liveness(
         )
     out: list[dict[str, Any]] = []
     now = now_epoch()
+    caller_node = None
+    if caller_id is not None:
+        caller = engine.fetchone(
+            "SELECT node_id FROM agents WHERE agent_id = %s", (caller_id,)
+        )
+        if caller is not None:
+            caller_node = caller.get("node_id")
     for agent in agents:
         hb_minutes = (
             (now - agent["last_heartbeat"]) / 60
@@ -1293,18 +1297,22 @@ def liveness(
             (now - wl["at"]) / 60
             if wl is not None and wl.get("at") is not None else None
         )
-        live = (
-            (hb_minutes is not None and hb_minutes <= stale_after)
-            or (wl_minutes is not None and wl_minutes <= stale_after)
+        live = agent_live(
+            agent,
+            now=now,
+            stale_after=stale_after,
+            worklog_at=wl["at"] if wl is not None else None,
+            local_node_id=caller_node,
         )
         pid_dead = False
-        if agent.get("role") == "plane" and caller_id:
-            caller = engine.fetchone("SELECT node_id FROM agents WHERE agent_id=%s", (caller_id,))
-            if caller and agent.get("node_id") and caller.get("node_id") == agent.get("node_id"):
+        if caller_node is not None and agent.get("pid") is not None:
+            row_node = agent.get("node_id")
+            local_row = row_node is None or str(row_node) == str(caller_node)
+            if local_row:
                 try:
-                    pid = int(str(agent["agent_id"]).rsplit(":",1)[-1]); os.kill(pid, 0)
-                except (ValueError, OSError):
-                    pid_dead = True; live = False
+                    pid_dead = not pid_alive(int(agent["pid"]))
+                except (TypeError, ValueError):
+                    pid_dead = True
         out.append({
             "agent_id": agent["agent_id"],
             "role": agent["role"],

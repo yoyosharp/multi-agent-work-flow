@@ -109,10 +109,11 @@ def heartbeat_loop(
                     log.info("task parked ON_STALE: %s", task_id)
                 # (5) Dead-agent clear: delete agents rows stale beyond
                 # ladder.stale_after (guarded: no holding claim, task
-                # not WAITING_FOR_REVIEW, not helper, node not paused;
-                # conditional + idempotent across nodes).
+                # not WAITING_FOR_REVIEW, not helper, node not paused,
+                # local harness process not alive; conditional +
+                # idempotent across nodes).
                 try:
-                    for agent_id in clear_dead_agents(engine):
+                    for agent_id in clear_dead_agents(engine, node_id=node_id):
                         log.info("dead agent cleared: %s", agent_id)
                 except Exception:  # noqa: BLE001 — never kill the loop
                     log.exception("dead-agent clear failed (loop continues)")

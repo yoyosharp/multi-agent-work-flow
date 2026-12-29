@@ -70,7 +70,7 @@ from workflow_app.evidence import verify_close_evidence
 from workflow_app.human import defer_covered
 from workflow_app.notices import claim_change_notice
 from workflow_app.pause import require_agent_not_paused, require_not_paused
-from workflow_app.roles import ROLES, RoleError, require_role
+from workflow_app.roles import ROLES, RoleError, agent_live, require_role
 
 # Row-kind artifacts (form artifacts[] kind "row") and the table that holds
 # each one. These are the only three row-kind names in the three seed forms.
@@ -378,26 +378,33 @@ def load_config_tool(
 
 
 def _worker_is_live(engine: Engine, worker_id: str | None, stale_after: int) -> bool:
-    """A worker agent is live if its heartbeat is within stale_after minutes."""
+    """A worker is live by the shared heartbeat/worklog/process verdict."""
     if not worker_id:
         return False
     agent = engine.fetchone(
-        "SELECT last_heartbeat FROM agents WHERE agent_id = %s", (worker_id,)
+        """SELECT a.agent_id, a.pid, a.harness, a.node_id,
+                  a.last_heartbeat,
+                  (SELECT MAX(w.created_at) FROM worklog w
+                   WHERE w.agent_id = a.agent_id) AS last_worklog
+           FROM agents a WHERE a.agent_id = %s""",
+        (worker_id,),
     )
-    if agent is None or agent.get("last_heartbeat") is None:
+    if agent is None:
         return False
-    # Epoch seconds (design §3.1): the age is plain integer arithmetic.
-    age_minutes = (now_epoch() - agent["last_heartbeat"]) / 60
-    return age_minutes <= stale_after
+    return agent_live(
+        agent, now=now_epoch(), stale_after=stale_after,
+        worklog_at=agent.get("last_worklog"),
+    )
 
 
 def _live_worker_owns(engine: Engine, task_id: str) -> str | None:
     """The agent id of a live worker owning the task, or None.
 
-    Live = a holding claim (DECLARED / EXECUTING) whose worker agent's
-    heartbeat is within stale_after, or a worker agent registered for the
-    task with a live heartbeat. A stale claim / stale agent does not own it —
-    the plane may spawn a replacement for a worker that died.
+    Live = a holding claim (DECLARED / EXECUTING) whose worker agent is
+    live (fresh heartbeat/worklog or a live harness process), or a worker
+    agent registered for the task that is live by the same verdict. A
+    stale claim / dead agent does not own it — the plane may spawn a
+    replacement for a worker that died.
     """
     stale_after = _ladder_value(engine, "stale_after", 30)
     claims = engine.fetchall(
@@ -662,8 +669,9 @@ def spawn(
             engine, worker_id, _ladder_value(engine, "stale_after", 30)
         ):
             result["warning"] = (
-                f"named worker {worker_id!r} has no fresh heartbeat "
-                "(dead or unknown) — this spawn creates a new session; "
+                f"named worker {worker_id!r} has no fresh heartbeat, "
+                "worklog, or live process (dead or unknown) — this spawn "
+                "creates a new session; "
                 "do not route work to the named worker, route to the "
                 "spawned session once it declares")
     return result

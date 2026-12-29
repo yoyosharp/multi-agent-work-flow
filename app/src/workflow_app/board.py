@@ -37,6 +37,7 @@ from workflow_app.db import Engine, connect, epoch_to_iso, now_epoch, parse_json
 from workflow_app.stale import park_task, resume_task, touch_task
 from workflow_app.human import fill_decision, pending_gates, release_decision
 from workflow_app.plane import spawn as spawn_tool
+from workflow_app.roles import agent_live
 
 # The board's page size (the list loads all, shows paginated).
 DEFAULT_PER_PAGE = 20
@@ -326,7 +327,7 @@ def _this_node_id(config: Config) -> str | None:
 
 
 def _living_workers(engine: Engine) -> list[dict[str, Any]]:
-    """Workers with a live heartbeat (within ladder.stale_after, default 30 min)."""
+    """Workers live by the shared heartbeat/worklog/process verdict."""
     row = engine.fetchone(
         "SELECT config_value FROM config WHERE scope = 'global' AND config_key = %s",
         ("ladder.stale_after",),
@@ -335,15 +336,22 @@ def _living_workers(engine: Engine) -> list[dict[str, Any]]:
         stale_after = int(row["config_value"]) if row is not None else 30
     except (TypeError, ValueError):
         stale_after = 30
-    # Epoch seconds (design §3.1): the liveness window is plain arithmetic.
-    threshold = now_epoch() - stale_after * 60
-    return engine.fetchall(
-        """SELECT agent_id, task_id, last_heartbeat FROM agents
-           WHERE role = 'worker' AND last_heartbeat IS NOT NULL
-           AND last_heartbeat > %s
-           ORDER BY last_heartbeat DESC""",
-        (threshold,),
+    rows = engine.fetchall(
+        """SELECT a.agent_id, a.task_id, a.pid, a.harness, a.node_id,
+                  a.last_heartbeat,
+                  (SELECT MAX(w.created_at) FROM worklog w
+                   WHERE w.agent_id = a.agent_id) AS last_worklog
+           FROM agents a WHERE a.role = 'worker'
+           ORDER BY a.last_heartbeat DESC NULLS LAST""",
     )
+    now = now_epoch()
+    return [
+        row for row in rows
+        if agent_live(
+            row, now=now, stale_after=stale_after,
+            worklog_at=row.get("last_worklog"),
+        )
+    ]
 
 
 def _migration_warning(engine: Engine) -> str:
@@ -2063,11 +2071,21 @@ def _status_strip_html(engine: Engine) -> str:
         stale_after = int(row["config_value"]) if row is not None else 30
     except (TypeError, ValueError):
         stale_after = 30
-    plane = engine.fetchone(
-        """SELECT COUNT(*) AS n FROM agents WHERE role = 'plane'
-           AND last_heartbeat IS NOT NULL AND last_heartbeat > %s""",
-        (now_epoch() - stale_after * 60,))
-    plane_online = bool(plane and plane["n"])
+    plane_rows = engine.fetchall(
+        """SELECT a.agent_id, a.pid, a.harness, a.node_id,
+                  a.last_heartbeat,
+                  (SELECT MAX(w.created_at) FROM worklog w
+                   WHERE w.agent_id = a.agent_id) AS last_worklog
+           FROM agents a WHERE a.role = 'plane'""",
+    )
+    now = now_epoch()
+    plane_online = any(
+        agent_live(
+            row, now=now, stale_after=stale_after,
+            worklog_at=row.get("last_worklog"),
+        )
+        for row in plane_rows
+    )
     gates = engine.fetchone(
         "SELECT COUNT(*) AS n FROM decisions WHERE status = 'HELD'")
     review = engine.fetchone(

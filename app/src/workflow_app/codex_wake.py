@@ -44,6 +44,7 @@ from typing import Any, Callable
 
 from workflow_app.config import STALE_AFTER
 from workflow_app.db import Engine, now_epoch, parse_json
+from workflow_app.roles import agent_live
 
 WAKE_MESSAGE = (
     "workflow wake: pull get_notices and get_inbox, act on pending, "
@@ -199,25 +200,37 @@ def queue_codex_wakes(
     if not _enabled(engine):
         return []
     now = now_epoch() if now is None else now
-    fresh_after = now - STALE_AFTER * 60
     if node_id:
         agents = engine.fetchall(
-            """SELECT * FROM agents
-               WHERE harness = 'codex' AND session_id IS NOT NULL
-                 AND session_id <> '' AND role = ANY(%s)
-                 AND node_id = %s AND last_heartbeat >= %s""",
-            (list(WAKE_ROLES), node_id, fresh_after),
+            """SELECT a.*,
+                      (SELECT MAX(w.created_at) FROM worklog w
+                       WHERE w.agent_id = a.agent_id) AS last_worklog
+               FROM agents a
+               WHERE a.harness = 'codex' AND a.session_id IS NOT NULL
+                 AND a.session_id <> '' AND a.role = ANY(%s)
+                 AND a.node_id = %s""",
+            (list(WAKE_ROLES), node_id),
         )
     else:
         agents = engine.fetchall(
-            """SELECT * FROM agents
-               WHERE harness = 'codex' AND session_id IS NOT NULL
-                 AND session_id <> '' AND role = ANY(%s)
-                 AND last_heartbeat >= %s""",
-            (list(WAKE_ROLES), fresh_after),
+            """SELECT a.*,
+                      (SELECT MAX(w.created_at) FROM worklog w
+                       WHERE w.agent_id = a.agent_id) AS last_worklog
+               FROM agents a
+               WHERE a.harness = 'codex' AND a.session_id IS NOT NULL
+                 AND a.session_id <> '' AND a.role = ANY(%s)""",
+            (list(WAKE_ROLES),),
         )
     results: list[dict[str, Any]] = []
     for agent in agents:
+        # A waiting Codex session (e.g. the plane while a worker runs a
+        # long task) does not heartbeat; keep it wakeable while its
+        # process is alive, even if the heartbeat aged out.
+        if not agent_live(
+            agent, now=now, stale_after=STALE_AFTER,
+            worklog_at=agent.get("last_worklog"),
+        ):
+            continue
         pending = _pending(engine, agent)
         if not pending["needed"]:
             continue

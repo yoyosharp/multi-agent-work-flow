@@ -43,7 +43,12 @@ from workflow_app.db import (
 )
 from workflow_app.notices import emit_notice
 from workflow_app.stale import adjudicated_status_update, touch_task
-from workflow_app.roles import REVIEWER_ROLE_REFUSAL, _ladder_value, require_role
+from workflow_app.roles import (
+    REVIEWER_ROLE_REFUSAL,
+    _ladder_value,
+    agent_live,
+    require_role,
+)
 
 # Release states (design §5.4).
 DECISION_STATUSES = ("HELD", "RELEASED", "CONSUMED")
@@ -654,9 +659,10 @@ def fill_decision(
     future claimable phase) return to the caller, never to the inbox.
 
     routed_to (fix-routing): the worker agent_id the fix is routed to.
-    Its heartbeat must be fresh — routing to a dead worker is refused
-    by name (2026-12-24: decision routed to a session dead since the
-    pause wind-down; a different session fixed under the wrong claim).
+    It must be live by the shared verdict (fresh heartbeat/worklog or a
+    live harness process) — routing to a dead worker is refused by name
+    (2026-12-24: decision routed to a session dead since the pause
+    wind-down; a different session fixed under the wrong claim).
 
     The decision is recorded HELD, and the worker is notified with a HELD
     inbox entry (message_type "gate_decision") — the worker reads it only
@@ -675,16 +681,20 @@ def fill_decision(
     if routed_to is not None:
         stale_after = _ladder_value(engine, "stale_after", 30)
         agent = engine.fetchone(
-            "SELECT last_heartbeat FROM agents WHERE agent_id = %s",
+            """SELECT a.pid, a.harness, a.node_id, a.last_heartbeat,
+                      (SELECT MAX(w.created_at) FROM worklog w
+                       WHERE w.agent_id = a.agent_id) AS last_worklog
+               FROM agents a WHERE a.agent_id = %s""",
             (routed_to,))
-        fresh = (
-            agent is not None and agent.get("last_heartbeat") is not None
-            and (now_epoch() - agent["last_heartbeat"]) / 60 <= stale_after
+        fresh = agent_live(
+            agent, now=now_epoch(), stale_after=stale_after,
+            worklog_at=agent.get("last_worklog") if agent is not None else None,
         )
         if not fresh:
             raise ValueError(
-                f"routed_to worker {routed_to!r} has no fresh heartbeat "
-                f"(dead, unknown, or stale over {stale_after} min) — "
+                f"routed_to worker {routed_to!r} has no fresh heartbeat, "
+                f"worklog, or live process (dead, unknown, or stale over "
+                f"{stale_after} min) — "
                 "routing a fix to a dead worker stalls the task. Legal "
                 "routes: route to a live worker "
                 "(fill_decision(gate='fix-routing', verdict='routed', "
