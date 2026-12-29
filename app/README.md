@@ -498,6 +498,24 @@ same way; both refuse an agent whose node was not registered via
 `install`, and refuse a pid the human has bound as helper until it is
 unbound. An unregistered caller counts as the plane (unclaimed = plane).
 
+### Context-tax trim (role-filtered tools)
+
+`workflow-app mcp --role plane|worker|helper|scoper` (or
+`WORKFLOW_MCP_ROLE`) exposes only that role's tools
+(`assembly.ROLE_TOOL_NAMES`): measured schema chars all 33,769 →
+plane 30,515 (33 tools), worker 19,082 (22), helper 10,533 (14),
+scoper 9,332 (12). Register per-role servers in the harness config
+(see the commented examples in `bootstrap/codex/mcp-servers.toml`)
+and point each session at its role's server. Default stays all 37
+tools; the daemon HTTP endpoint always serves all (role unknown at
+connect). Filtering is exposure only — per-call role enforcement is
+unchanged. Other MCP servers (e.g. Idea, kept for code discovery)
+are untouched. Codex Apps built-in trim and the
+`model_auto_compact_token_limit_scope = "body_after_prefix"` trial
+are harness-profile guidance in the same fragment comments: verify
+by first-request input tokens, one session first, old profile is
+the rollback.
+
 ## 9. Local dev setup (this VM)
 
 Postgres is installed from the OS packages (cluster `16/main`, port 5432).

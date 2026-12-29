@@ -721,7 +721,7 @@ def cmd_board(_args: argparse.Namespace) -> int:
 def cmd_mcp(args: argparse.Namespace) -> int:
     """Serve the MCP server (stdio by default — the harness spawns it per session)."""
     if args.transport == "stdio":
-        serve_stdio()
+        serve_stdio(role=getattr(args, "role", None))
     else:
         serve_http()
     return 0
@@ -1191,6 +1191,10 @@ def build_parser() -> argparse.ArgumentParser:
     rs_p.add_argument("--confirm", action="store_true", help="required: restore replaces the database")
     mcp_p = sub.add_parser("mcp", help="serve the MCP server (stdio, or streamable-http)")
     mcp_p.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
+    mcp_p.add_argument("--role", choices=["plane", "worker", "helper", "scoper"],
+                       default=None,
+                       help="stdio only: expose only this role's tools "
+                            "(context-tax trim; default: all tools)")
     bh_p = sub.add_parser("bind-helper", help="bind a live session pid as helper (human only — agents cannot declare helper)")
     bh_p.add_argument("--pid", type=int, required=True, help="the agent session pid to bind")
     bh_p.add_argument("--harness", required=True, choices=["claude", "codex"],

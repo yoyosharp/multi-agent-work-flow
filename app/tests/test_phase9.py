@@ -27,7 +27,7 @@ from workflow_app.backup import create_backup, read_manifest, restore_backup
 from workflow_app.config import Config, load_config
 from workflow_app.db import connect
 from workflow_app.history_import import import_history
-from workflow_app.selftest import create_scratch_db, drop_scratch_db
+from workflow_app.selftest import create_scratch_db, drop_scratch_db, ensure_template_db
 from workflow_app.update import apply_migrations
 from workflow_app.plane import ratify, request_review, transition
 from workflow_app.roles import declare_role
@@ -89,11 +89,10 @@ requires_db = pytest.mark.skipif(not _db_available(), reason="no local Postgres"
 
 def _setup_scratch() -> tuple[object, Config]:
     """A fresh scratch DB with the schema, the seeds, and the project."""
-    _create_scratch_db()
+    create_scratch_db(load_config().db_dsn, SCRATCH_DB,
+                      template=ensure_template_db(load_config().db_dsn, APP_DIR))
     config = Config(db_dsn=_scratch_dsn())
     engine = connect(config.db_dsn)
-    apply_migrations(engine, MIGRATIONS_DIR)
-    apply_seeds(engine, SEEDS_DIR)
     engine.execute(
         "INSERT INTO projects (project_id, name) VALUES (%s, %s) "
         "ON CONFLICT (project_id) DO NOTHING",

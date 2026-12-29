@@ -213,7 +213,10 @@ def test_audit_columns_and_actors(engine):
         assert row["last_action_at"] == row["created_at"]
         worker = declare_role(engine, "worker", task_id=task_id,
                               pid=704005, harness="test")["agent_id"]
-        time.sleep(1.1)
+        # Backdate instead of sleeping past the 1s epoch granularity.
+        engine.execute(
+            "UPDATE tasks SET created_at = created_at - 2, "
+            "last_action_at = last_action_at - 2 WHERE task_id = %s", (task_id,))
         log_work(engine, task_id, "did a thing", agent_id=worker)
         worklog = engine.fetchone(
             "SELECT created_by FROM worklog WHERE task_id = %s", (task_id,))
