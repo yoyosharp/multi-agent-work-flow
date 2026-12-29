@@ -42,7 +42,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 
 from workflow_app import __version__
-from workflow_app.assembly import compose_assembled_instruction
+from workflow_app.assembly import ROLE_TOOL_NAMES, compose_assembled_instruction
 from workflow_app.config import Config, load_config as load_env_config
 from workflow_app.db import Engine, connect
 from workflow_app.plane import (
@@ -468,8 +468,21 @@ def _local_node_id(engine: Engine, run_dir: str) -> str | None:
     return value if row is not None else None
 
 
-def build_server(config: Config | None = None) -> MCPServer:
-    """Build the MCP server (tools + resources) for the given config."""
+def build_server(
+    config: Config | None = None, role: str | None = None
+) -> MCPServer:
+    """Build the MCP server (tools + resources) for the given config.
+
+    role=None serves every tool (daemon HTTP / plain stdio: the caller's
+    role is unknown at connect time, declared later). A known role
+    registers only ROLE_TOOL_NAMES[role] — context-tax trim: the
+    session never pays schema chars for tools its role cannot call.
+    Filtering is exposure only; require_role still enforces per call.
+    """
+    if role is not None and role not in ROLE_TOOL_NAMES:
+        raise ValueError(
+            f"unknown MCP role filter {role!r} "
+            f"(known: {sorted(ROLE_TOOL_NAMES)}; omit for all tools)")
     cfg = config or load_env_config()
 
     # Unknown-parameter refusal (C9): the MCP SDK's argument model
@@ -520,6 +533,8 @@ def build_server(config: Config | None = None) -> MCPServer:
         """@server.tool() with error surfacing (see _surface_errors)."""
 
         def register(fn: F) -> F:
+            if role is not None and fn.__name__ not in ROLE_TOOL_NAMES[role]:
+                return fn  # not exposed to this role; schema never sent
             tool_params[fn.__name__] = set(inspect.signature(fn).parameters)
             example = TOOL_EXAMPLES.get(fn.__name__)
             if example and "Example:" not in (fn.__doc__ or ""):
@@ -1055,11 +1070,18 @@ def _serialise_agent(row: dict[str, Any]) -> dict[str, Any]:
     return _serialise(row)
 
 
-def serve_stdio(config: Config | None = None) -> None:
-    """Run the MCP server over stdio (the harness spawns it per session)."""
+def serve_stdio(config: Config | None = None, role: str | None = None) -> None:
+    """Run the MCP server over stdio (the harness spawns it per session).
+
+    role (or WORKFLOW_MCP_ROLE) filters the exposed tools to that
+    role's set; unset serves all tools, as before.
+    """
+    import os
+
     cfg = config or load_env_config()
     _check_version_at_startup(cfg)
-    build_server(cfg).run(transport="stdio")
+    build_server(cfg, role=role or os.environ.get("WORKFLOW_MCP_ROLE") or None).run(
+        transport="stdio")
 
 
 def serve_http(config: Config | None = None) -> None:

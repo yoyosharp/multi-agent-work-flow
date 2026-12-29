@@ -75,6 +75,38 @@ ROLE_TOOLS: dict[str, list[str]] = {
     ],
 }
 
+# Canonical tool NAMES per role (context-tax filter, 2026-12-29): the
+# MCP server registers only these when started for a known role
+# (`workflow-app mcp --role worker` / WORKFLOW_MCP_ROLE), so a session
+# does not pay schema chars for tools its role can never call. The
+# unfiltered server (daemon HTTP, plain `mcp`) still serves all 37 —
+# role is unknown at connect time there. Keep in sync with ROLE_TOOLS
+# prose above; union over roles must stay the full tool set (test).
+READ_TOOL_NAMES = frozenset({
+    "health_check", "status", "metrics", "list_tasks", "get_task",
+    "get_artifact", "get_notices", "get_inbox", "list_forms",
+    "get_form", "declare_role", "register_agent",
+})
+ROLE_TOOL_NAMES: dict[str, frozenset[str]] = {
+    "plane": READ_TOOL_NAMES | frozenset({
+        "create_task", "transition", "update_task", "submit_artifact",
+        "ask_qa", "spawn", "ratify", "release_claim", "fill_decision",
+        "release_decision", "pending_area", "closecheck",
+        "request_review", "record_review", "prepare_delivery",
+        "load_config", "ack_decision", "ack_notice", "resolve_slot",
+        "node_pause", "heartbeat",
+    }),
+    "worker": READ_TOOL_NAMES | frozenset({
+        "claim", "submit_artifact", "log_work", "send_inbox", "ask_qa",
+        "heartbeat", "liveness", "ack_decision", "ack_notice",
+        "resolve_slot",
+    }),
+    # Helper diagnoses, never drives tasks: reads + liveness signals.
+    "helper": READ_TOOL_NAMES | frozenset({"heartbeat", "liveness"}),
+    # Scoper reads state and talks to the user (ROLE_TOOLS prose).
+    "scoper": READ_TOOL_NAMES,
+}
+
 READ_TOOLS = [
     "health_check",
     "status(agent_id?)",

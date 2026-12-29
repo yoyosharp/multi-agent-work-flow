@@ -67,9 +67,18 @@ def load_scenarios(engine: Engine) -> list[dict[str, Any]]:
         "FROM scenarios ORDER BY scenario_id"
     )
     # moves is stored as TEXT JSON (design §3.1): parse it at the fetch site.
-    return [
-        {**row, "moves": parse_json(row.get("moves")) or []} for row in rows
-    ]
+    out = []
+    for row in rows:
+        moves = parse_json(row.get("moves")) or []
+        # Compact form: {"start": {phase,status}, "moves": [...]} — the
+        # scenario starts at a state another scenario's full arc already
+        # covers, instead of replaying that arc (eval trim 2026-12-29).
+        if isinstance(moves, dict):
+            out.append({**row, "start": moves.get("start"),
+                        "moves": moves.get("moves") or []})
+        else:
+            out.append({**row, "moves": moves})
+    return out
 
 
 def seed_scenarios(engine: Engine, seeds_dir: Path) -> int:
@@ -91,7 +100,8 @@ def seed_scenarios(engine: Engine, seeds_dir: Path) -> int:
                 scenario["form_id"],
                 scenario.get("form_version"),
                 scenario["description"],
-                json.dumps(scenario["moves"]),
+                json.dumps({"start": scenario["start"], "moves": scenario["moves"]}
+                           if scenario.get("start") else scenario["moves"]),
                 now_epoch(),
             ),
         )
@@ -312,6 +322,13 @@ def run_scenario(engine: Engine, scenario: dict[str, Any], plane_agent: str) -> 
             EVAL_PROJECT_ID, task_id=task_id, agent_id=plane_agent,
         )
         form = _form_for_task(engine, task)
+        if scenario.get("start"):
+            # Harness arranging state (like the direct inserts in setup):
+            # place the synthetic task at the covered arc's end state.
+            engine.execute(
+                "UPDATE tasks SET phase = %s, status = %s WHERE task_id = %s",
+                (scenario["start"]["phase"], scenario["start"]["status"], task_id),
+            )
         for move in scenario["moves"]:
             moves_checked += 1
             target_phase = move.get("phase")

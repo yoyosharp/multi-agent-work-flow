@@ -167,7 +167,7 @@ def _maintenance_dsn(dsn: str) -> str:
     return _replace_db(dsn, "postgres")
 
 
-def create_scratch_db(admin_dsn: str, db_name: str) -> None:
+def create_scratch_db(admin_dsn: str, db_name: str, template: str | None = None) -> None:
     """Create a fresh scratch database named ``db_name``, as the DSN user.
 
     No privilege escalation: connects to the `postgres` maintenance
@@ -187,6 +187,8 @@ def create_scratch_db(admin_dsn: str, db_name: str) -> None:
     """
     if not _SCRATCH_DB_NAME_RE.match(db_name):
         raise ValueError(f"refusing to create scratch database with unsafe name: {db_name!r}")
+    if template is not None and not _SCRATCH_DB_NAME_RE.match(template):
+        raise ValueError(f"refusing unsafe template database name: {template!r}")
     engine = connect(_maintenance_dsn(admin_dsn))
     try:
         try:
@@ -196,7 +198,8 @@ def create_scratch_db(admin_dsn: str, db_name: str) -> None:
                 f"cannot drop the scratch database {db_name!r} as the DSN user: {exc}"
             ) from exc
         try:
-            engine.execute(f'CREATE DATABASE "{db_name}"')
+            suffix = f' TEMPLATE "{template}"' if template else ""
+            engine.execute(f'CREATE DATABASE "{db_name}"{suffix}')
         except Exception as exc:
             raise RuntimeError(
                 f"cannot create the scratch database {db_name!r} as the DSN user — "
@@ -219,6 +222,40 @@ def drop_scratch_db(admin_dsn: str, db_name: str) -> None:
         engine.execute(f'DROP DATABASE IF EXISTS "{db_name}"')
     finally:
         engine.close()
+
+
+def ensure_template_db(admin_dsn: str, app_dir: Path) -> str:
+    """Migrated+seeded template DB for fast scratch clones (test fixtures).
+
+    Named by a hash of migrations+seeds, so a stale template from older
+    code is never reused; built once, then each scratch DB is a
+    CREATE DATABASE ... TEMPLATE clone instead of replaying every
+    migration + seed per test. Returns the template name."""
+    import hashlib
+
+    h = hashlib.sha1()
+    for base in (app_dir / "migrations", app_dir / "seeds"):
+        for f in sorted(base.rglob("*")):
+            if f.is_file():
+                h.update(str(f.relative_to(app_dir)).encode())
+                h.update(f.read_bytes())
+    name = f"workflow_tpl_{h.hexdigest()[:12]}"
+    engine = connect(_maintenance_dsn(admin_dsn))
+    try:
+        row = engine.fetchone(
+            "SELECT 1 AS ok FROM pg_database WHERE datname = %s", (name,))
+    finally:
+        engine.close()
+    if row:
+        return name
+    create_scratch_db(admin_dsn, name)
+    engine = connect(_replace_db(admin_dsn, name))
+    try:
+        apply_migrations(engine, app_dir / "migrations")
+        apply_seeds(engine, app_dir / "seeds")
+    finally:
+        engine.close()
+    return name
 
 
 def _create_scratch_db(config: Config) -> None:

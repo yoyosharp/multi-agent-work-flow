@@ -5,3 +5,29 @@
 [mcp_servers.workflow]
 command = {{MCP_COMMAND}}
 args = ["mcp"]
+
+# Context-tax trim (optional, low-risk): register per-role servers and
+# point each session at its role's server — it then pays schema chars
+# only for tools that role can call (worker 22/37 tools). The plain
+# [mcp_servers.workflow] above stays the all-tools fallback. Keep other
+# MCP servers (e.g. Idea) as they are; this trims workflow only.
+# [mcp_servers.workflow-worker]
+# command = {{MCP_COMMAND}}
+# args = ["mcp", "--role", "worker"]
+# [mcp_servers.workflow-plane]
+# command = {{MCP_COMMAND}}
+# args = ["mcp", "--role", "plane"]
+#
+# Codex Apps built-ins (pets / plugin management / safety settings /
+# document control, ~7k tok in the 2026-12-29 measurement): disable the
+# ones workflow sessions never use in the Codex profile for workflow
+# work, if your Codex version exposes per-app toggles; verify by
+# first-request input tokens before/after, keep the old profile as
+# rollback. The app cannot toggle harness built-ins itself.
+#
+# Auto-compact scope test (verify, do not assume): Codex 0.180.0 has
+# model_auto_compact_token_limit_scope = "body_after_prefix" next to
+# "total". Trial it on ONE session: if the compact trigger then
+# excludes the fixed prefix, usable budget grows without removing
+# tools; the prefix still occupies the window either way. Revert if
+# compaction fires later than the provider window allows.

@@ -18,6 +18,8 @@ binary on PATH (the real binary is not installed here).
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -415,6 +417,23 @@ def test_guard_role_derivation() -> None:
 
 # --- guard-check / wake-check CLI -------------------------------------------
 
+def _cli(argv, input=None, env=None):
+    """cli.main in-process (same handler/argparse/exit code as the binary,
+    without a ~1s interpreter+import per case; one subprocess smoke per
+    CLI area remains). Returns returncode/stdout/stderr like subprocess."""
+    from types import SimpleNamespace
+    from unittest import mock
+
+    from workflow_app.cli import main
+
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.dict(os.environ, env or {}), \
+            mock.patch("sys.stdin", io.StringIO(input or "")), \
+            contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = main(argv)
+    return SimpleNamespace(returncode=rc, stdout=out.getvalue(), stderr=err.getvalue())
+
+
 @requires_db
 def test_guard_check_cli(tmp_path: Path) -> None:
     root = str(tmp_path)
@@ -429,21 +448,15 @@ def test_guard_check_cli(tmp_path: Path) -> None:
     assert r.returncode == 2, r.stdout + r.stderr
     assert json.loads(r.stdout)["rule"] == "rule-1"
     # An ordinary read is allowed (exit 0).
-    r = subprocess.run(
-        [str(VENV_BIN), "guard-check", "--tool", "Read",
-         "--path", os.path.join(root, "notes.md"),
-         "--cwd", root, "--project-root", root, "--role", "plane"],
-        capture_output=True, text=True, timeout=30,
-    )
+    r = _cli(["guard-check", "--tool", "Read",
+              "--path", os.path.join(root, "notes.md"),
+              "--cwd", root, "--project-root", root, "--role", "plane"])
     assert r.returncode == 0, r.stdout + r.stderr
     # Fail closed: an unreachable DB denies.
-    env = dict(os.environ, WORKFLOW_DB_DSN="postgresql://workflow@localhost:1/workflow")
-    r = subprocess.run(
-        [str(VENV_BIN), "guard-check", "--tool", "Read",
-         "--path", os.path.join(root, "notes.md"),
-         "--cwd", root, "--project-root", root, "--role", "plane"],
-        capture_output=True, text=True, timeout=30, env=env,
-    )
+    r = _cli(["guard-check", "--tool", "Read",
+              "--path", os.path.join(root, "notes.md"),
+              "--cwd", root, "--project-root", root, "--role", "plane"],
+             env={"WORKFLOW_DB_DSN": "postgresql://workflow@localhost:1/workflow"})
     assert r.returncode == 2, r.stdout + r.stderr
 
 
@@ -462,11 +475,8 @@ def test_guard_check_stdin_payload_preserves_embedded_quotes(tmp_path: Path) -> 
             "tool_input": {"command": command},
             "cwd": root,
         })
-        r = subprocess.run(
-            [str(VENV_BIN), "guard-check", "--stdin", "--tool", "Bash",
-             "--role", "plane"],
-            input=payload, capture_output=True, text=True, timeout=30,
-        )
+        r = _cli(["guard-check", "--stdin", "--tool", "Bash",
+                  "--role", "plane"], input=payload)
         assert r.returncode == 0, r.stdout + r.stderr
         assert json.loads(r.stdout)["allowed"] is True
 
@@ -475,19 +485,13 @@ def test_guard_check_stdin_payload_preserves_embedded_quotes(tmp_path: Path) -> 
         "tool_input": {"file_path": os.path.join(os.path.expanduser("~"), ".ssh", "id_rsa")},
         "cwd": root,
     })
-    r = subprocess.run(
-        [str(VENV_BIN), "guard-check", "--stdin", "--tool", "Read",
-         "--role", "plane"],
-        input=payload, capture_output=True, text=True, timeout=30,
-    )
+    r = _cli(["guard-check", "--stdin", "--tool", "Read",
+              "--role", "plane"], input=payload)
     assert r.returncode == 2, r.stdout + r.stderr
     assert json.loads(r.stdout)["rule"] == "rule-1"
 
-    r = subprocess.run(
-        [str(VENV_BIN), "guard-check", "--stdin", "--tool", "Bash",
-         "--role", "plane"],
-        input="{bad", capture_output=True, text=True, timeout=30,
-    )
+    r = _cli(["guard-check", "--stdin", "--tool", "Bash",
+              "--role", "plane"], input="{bad")
     assert r.returncode == 2, r.stdout + r.stderr
     assert "invalid hook input" in json.loads(r.stdout)["reason"]
 
@@ -534,19 +538,13 @@ def test_wake_check() -> None:
 @requires_db
 def test_wake_check_cli() -> None:
     # Nothing pending: the wake is blocked (exit 2).
-    r = subprocess.run(
-        [str(VENV_BIN), "wake-check", "--role", "plane"],
-        capture_output=True, text=True, timeout=30,
-    )
+    r = _cli(["wake-check", "--role", "plane"])
     assert r.returncode == 2, r.stdout + r.stderr
     assert json.loads(r.stdout)["needed"] is False
     # An unreachable DB lets the wake through (exit 0) — the agent wakes
     # and checks health instead of trusting a stale answer.
-    env = dict(os.environ, WORKFLOW_DB_DSN="postgresql://workflow@localhost:1/workflow")
-    r = subprocess.run(
-        [str(VENV_BIN), "wake-check", "--role", "plane"],
-        capture_output=True, text=True, timeout=30, env=env,
-    )
+    r = _cli(["wake-check", "--role", "plane"],
+             env={"WORKFLOW_DB_DSN": "postgresql://workflow@localhost:1/workflow"})
     assert r.returncode == 0, r.stdout + r.stderr
 
 
@@ -859,22 +857,19 @@ def test_drift_check_cli(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("HOME", str(home))
     env = dict(os.environ, HOME=str(home))
     install_static_resources("codex", str(project))
-    r = subprocess.run([str(VENV_BIN), "drift-check", "--harness", "codex",
-                        "--project-dir", str(project)],
-                       capture_output=True, text=True, timeout=30, env=env)
+    r = _cli(["drift-check", "--harness", "codex",
+              "--project-dir", str(project)], env={"HOME": str(home)})
     assert r.returncode == 0, r.stdout + r.stderr
     # Drift it (wipe the merged hooks entry), then the CLI exits 1.
     (project / ".codex" / "hooks.json").write_text("{}\n", encoding="utf-8")
-    r = subprocess.run([str(VENV_BIN), "drift-check", "--harness", "codex",
-                        "--project-dir", str(project)],
-                       capture_output=True, text=True, timeout=30, env=env)
+    r = _cli(["drift-check", "--harness", "codex",
+              "--project-dir", str(project)], env={"HOME": str(home)})
     assert r.returncode == 1, r.stdout + r.stderr
     # --repair restores it, and the CLI is clean again.
-    r = subprocess.run([str(VENV_BIN), "drift-check", "--harness", "codex",
-                        "--project-dir", str(project), "--repair"],
-                       capture_output=True, text=True, timeout=30, env=env)
+    r = _cli(["drift-check", "--harness", "codex",
+              "--project-dir", str(project), "--repair"],
+             env={"HOME": str(home)})
     assert r.returncode == 0, r.stdout + r.stderr
-    r = subprocess.run([str(VENV_BIN), "drift-check", "--harness", "codex",
-                        "--project-dir", str(project)],
-                       capture_output=True, text=True, timeout=30, env=env)
+    r = _cli(["drift-check", "--harness", "codex",
+              "--project-dir", str(project)], env={"HOME": str(home)})
     assert r.returncode == 0, r.stdout + r.stderr

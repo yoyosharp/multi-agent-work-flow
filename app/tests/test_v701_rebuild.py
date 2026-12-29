@@ -17,7 +17,7 @@ import pytest
 from workflow_app.backup import create_backup
 from workflow_app.config import Config, load_config
 from workflow_app.db import connect
-from workflow_app.selftest import create_scratch_db, drop_scratch_db
+from workflow_app.selftest import create_scratch_db, drop_scratch_db, ensure_template_db
 from workflow_app.update import apply_migrations
 from workflow_app.seeds import apply_seeds
 
@@ -63,11 +63,10 @@ requires_db = pytest.mark.skipif(not _db_available(), reason="no local Postgres"
 
 def _setup_scratch() -> tuple[object, Config]:
     """A fresh scratch DB with the schema (including 0010) and the seeds."""
-    _create_scratch_db()
+    create_scratch_db(load_config().db_dsn, SCRATCH_DB,
+                      template=ensure_template_db(load_config().db_dsn, APP_DIR))
     config = Config(db_dsn=_scratch_dsn())
     engine = connect(config.db_dsn)
-    apply_migrations(engine, MIGRATIONS_DIR)
-    apply_seeds(engine, SEEDS_DIR)
     return engine, config
 
 
