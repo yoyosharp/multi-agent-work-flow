@@ -495,21 +495,70 @@ def _kill_gate(
 
 _HEREDOC_RE = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
 _REDIRECT_OPS = {">", ">>", "1>", "1>>", "2>", "2>>", "&>", "&>>", "<>"}
-_NON_FILE_TARGETS = {"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"}
+_NON_FILE_TARGETS = {
+    "/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty",
+    # PowerShell / cmd null sinks (2026-12-29 defect: Codex on Windows
+    # runs PowerShell through this POSIX-shaped parser, so 2>$null was
+    # read as a write to a file literally named $null).
+    "$null", "nul",
+}
+
+
+def _is_non_file_target(target: str) -> bool:
+    return target.lower() in _NON_FILE_TARGETS
+
+
+_PS_HERESTRING_RE = re.compile(r"@(['\"])[ \t]*$")
+
+
+def _mask_quoted_gt(line: str) -> str:
+    """Replace ``>`` inside quoted strings with a placeholder.
+
+    A quoted ``>`` is data (``Select-String -Pattern '>'``, regex
+    patterns), never a redirect operator — but shlex with posix=True
+    strips the quotes, so the bare ``>`` token looked like one. The
+    placeholder keeps the token whole; write targets restore it.
+    A quote only opens a string at a token boundary (start, blank,
+    ``=``, ``(``, ``,``) so apostrophes inside words stay literal.
+    """
+    out, quote = [], None
+    for i, ch in enumerate(line):
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            out.append("\uFF1E" if ch == ">" else ch)
+            continue
+        if ch in ("'", '"') and (i == 0 or line[i - 1] in " \t=(,"):
+            quote = ch
+        out.append(ch)
+    return "".join(out)
 
 
 def _bash_command_lines(command: str) -> list[str]:
-    """Command lines with heredoc bodies removed (bodies are data)."""
-    lines, delim = [], None
+    """Command lines with heredoc / here-string bodies removed.
+
+    Bodies are data, not commands: POSIX heredocs (<<DELIM .. DELIM)
+    and PowerShell here-strings (@' .. '@, @" .. "@) are skipped, and
+    quoted ``>`` characters are masked (see _mask_quoted_gt).
+    """
+    lines, delim, ps_close = [], None, None
     for line in (command or "").splitlines():
         if delim is not None:
             if line.strip() == delim:
                 delim = None
             continue
-        lines.append(line)
+        if ps_close is not None:
+            if line.lstrip().startswith(ps_close):
+                ps_close = None
+            continue
+        lines.append(_mask_quoted_gt(line))
         match = _HEREDOC_RE.search(line)
         if match and "<<<" not in line:
             delim = match.group(1)
+            continue
+        ps = _PS_HERESTRING_RE.search(line.rstrip())
+        if ps:
+            ps_close = ps.group(1) + "@"
     return lines
 
 
@@ -550,7 +599,7 @@ def _bash_write_targets(command: str) -> list[str]:
         for i, token in enumerate(tokens):
             if token in _REDIRECT_OPS and i + 1 < len(tokens):
                 target = tokens[i + 1]
-                if target not in _NON_FILE_TARGETS and not target.startswith("&"):
+                if not _is_non_file_target(target) and not target.startswith("&"):
                     targets.append(target)
             elif token.startswith("of=") and len(token) > 3:
                 targets.append(token[3:])
@@ -580,8 +629,8 @@ def _bash_write_targets(command: str) -> list[str]:
                 targets.append(args[-1])
             elif head in ("touch", "mkdir"):
                 targets += args
-    # De-dupe, order kept.
-    return list(dict.fromkeys(targets))
+    # De-dupe, order kept; restore masked quoted > in real targets.
+    return list(dict.fromkeys(t.replace("\uFF1E", ">") for t in targets))
 
 
 # --- the engine -------------------------------------------------------------

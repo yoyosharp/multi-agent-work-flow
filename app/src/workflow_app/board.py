@@ -1478,7 +1478,8 @@ def _task_detail_html(engine: Engine, task_id: str,
 # mirrored here for the preview and annotated as such on the page.
 _FAIL_EDGES = {
     "plan-review": ["plan"], "human-approval": ["plan", "fix"],
-    "code-review": ["fix"], "section-3-1": ["fix"], "fix": ["code-review"],
+    "code-review": ["fix"], "impl": ["fix"], "section-3-1": ["fix"],
+    "fix": ["code-review"],
     "unit-test": ["fix"], "test-result-review": ["fix"],
     "smoke-test": ["fix"], "manual-test": ["fix"], "final-review": ["fix"],
     "re-scope": ["plan", "impl"], "fix-handling": ["adjudication"],

@@ -82,7 +82,7 @@ def test_review_dispatch_is_async_in_seed_and_migration_0044():
     plane = _templates()["plane"]
     for clause in (
         "and return immediately — never wait_agent, sleep, or poll;",
-        "its completion wakes you — never wait_agent, sleep, or poll;",
+        "While flying, never wait_agent, sleep, or poll; unrecorded slot wakes you;",
     ):
         assert clause in plane, clause
     for role in ("worker", "helper", "scoper"):

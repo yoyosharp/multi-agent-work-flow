@@ -47,11 +47,19 @@ from workflow_app.db import Engine, now_epoch, parse_json
 from workflow_app.roles import agent_live
 
 WAKE_MESSAGE = (
-    "workflow wake: pull get_notices and get_inbox, act on pending, "
+    "workflow wake: pull get_notices and get_inbox, act on pending "
+    "(incl. recording any finished review-subagent verdict), "
     "ack what you acted on"
 )
 QUEUE_TIMEOUT_SECONDS = 30
 MAX_QUEUE_FAILURES = 5
+# Unrecorded review slot reminder (2026-12-29/30 defect): the plane
+# dispatches a harness-native review-subagent and ends its turn; Codex
+# does not start a turn for the idle-thread subagent notification, and
+# the assignment notice was already acked — so nothing woke the plane
+# to record the verdict. An open slot (verdict IS NULL) older than
+# this threshold is wake-worthy once per slot (signature r<id>).
+REVIEW_REMINDER_AFTER_SECONDS = 180
 
 # Roles that get queued. Helper is human-bound maintenance, never woken.
 WAKE_ROLES = ("plane", "worker", "scoper")
@@ -61,23 +69,29 @@ Runner = Callable[[list[str]], Any]
 _WAKE_KEY_V2_RE = re.compile(
     r"^v2\|n(\d+)\|i(\d+)\|c(\d+)\|p[01]h[01]$"
 )
+_WAKE_KEY_V3_RE = re.compile(
+    r"^v3\|n(\d+)\|i(\d+)\|c(\d+)\|r(\d+)\|p[01]h[01]$"
+)
 _WAKE_KEY_V1_RE = re.compile(
     r"^n\d+:(None|\d+)\|i\d+:(None|\d+)\|c([01])\|p[01]h[01]$"
 )
 
 
-def _previous_wake_marks(raw_key: Any) -> tuple[int, int, int]:
-    """Return the last-delivered notice/inbox/claim high-water marks."""
+def _previous_wake_marks(raw_key: Any) -> tuple[int, int, int, int]:
+    """Return last-delivered notice/inbox/claim/review high-water marks."""
     key = str(raw_key or "")
+    match = _WAKE_KEY_V3_RE.match(key)
+    if match:
+        return tuple(int(match.group(i)) for i in (1, 2, 3, 4))  # type: ignore[return-value]
     match = _WAKE_KEY_V2_RE.match(key)
     if match:
-        return int(match.group(1)), int(match.group(2)), int(match.group(3))
+        return int(match.group(1)), int(match.group(2)), int(match.group(3)), 0
     match = _WAKE_KEY_V1_RE.match(key)
     if match:
         notice = 0 if match.group(1) == "None" else int(match.group(1))
         inbox = 0 if match.group(2) == "None" else int(match.group(2))
-        return notice, inbox, int(match.group(3))
-    return 0, 0, 0
+        return notice, inbox, int(match.group(3)), 0
+    return 0, 0, 0, 0
 
 
 def _config_value(engine: Engine, key: str) -> Any:
@@ -104,7 +118,8 @@ def _codex_binary(engine: Engine) -> str | None:
     return shutil.which(name) or (name if configured else None)
 
 
-def _pending(engine: Engine, agent: dict[str, Any]) -> dict[str, Any]:
+def _pending(engine: Engine, agent: dict[str, Any],
+             now: int | None = None) -> dict[str, Any]:
     """Pending wake-worthy rows for this agent + pause state.
 
     Returns the current counts/high-water ids and whether a wake is
@@ -160,7 +175,34 @@ def _pending(engine: Engine, agent: dict[str, Any]) -> dict[str, Any]:
         )
         claim_max = int((row or {}).get("max_id") or 0)
 
-    needed = bool(notices["n"] or inbox["n"] or claim_max or pause_wake)
+    # Open review slots awaiting record_review (plane only): aged past
+    # the reminder threshold so a still-running subagent is not poked
+    # instantly, scoped to the plane's project when declared.
+    review_max = 0
+    if role == "plane" and not held_on_paused:
+        cutoff = (now_epoch() if now is None else now) \
+            - REVIEW_REMINDER_AFTER_SECONDS
+        if project_id:
+            row = engine.fetchone(
+                """SELECT MAX(r.review_id) AS max_id FROM reviews r
+                   JOIN tasks t ON t.task_id = r.task_id
+                   WHERE r.verdict IS NULL AND r.created_at <= %s
+                     AND t.project_id = %s
+                     AND t.status NOT IN ('DONE', 'DELIVERED', 'CANCEL')""",
+                (cutoff, project_id),
+            )
+        else:
+            row = engine.fetchone(
+                """SELECT MAX(r.review_id) AS max_id FROM reviews r
+                   JOIN tasks t ON t.task_id = r.task_id
+                   WHERE r.verdict IS NULL AND r.created_at <= %s
+                     AND t.status NOT IN ('DONE', 'DELIVERED', 'CANCEL')""",
+                (cutoff,),
+            )
+        review_max = int((row or {}).get("max_id") or 0)
+
+    needed = bool(notices["n"] or inbox["n"] or claim_max or review_max
+                  or pause_wake)
     if held_on_paused:
         # Wound down already; only the resume queues (pause_wake is
         # False here by construction, pending rows wait for resume).
@@ -172,6 +214,7 @@ def _pending(engine: Engine, agent: dict[str, Any]) -> dict[str, Any]:
         "notice_max": int(notices["max_id"] or 0),
         "inbox_max": int(inbox["max_id"] or 0),
         "claim_max": claim_max,
+        "review_max": review_max,
         "paused": paused,
         "held": held,
     }
@@ -231,16 +274,17 @@ def queue_codex_wakes(
             worklog_at=agent.get("last_worklog"),
         ):
             continue
-        pending = _pending(engine, agent)
+        pending = _pending(engine, agent, now=now)
         if not pending["needed"]:
             continue
-        prev_notice, prev_inbox, prev_claim = _previous_wake_marks(
+        prev_notice, prev_inbox, prev_claim, prev_review = _previous_wake_marks(
             agent.get("wake_pending_key")
         )
         signature = (
-            f"v2|n{max(prev_notice, pending['notice_max'])}"
+            f"v3|n{max(prev_notice, pending['notice_max'])}"
             f"|i{max(prev_inbox, pending['inbox_max'])}"
             f"|c{max(prev_claim, pending['claim_max'])}"
+            f"|r{max(prev_review, pending['review_max'])}"
             f"|p{int(pending['paused'])}h{int(pending['held'])}"
         )
         same_signature = agent.get("wake_pending_key") == signature
@@ -267,9 +311,10 @@ def queue_codex_wakes(
                 if proc.returncode == 0:
                     result["queued"] = True
                     log.info("codex wake queued: agent %s session %s "
-                             "(pending notices %s, inbox %s)",
+                             "(pending notices %s, inbox %s, review %s)",
                              agent["agent_id"], agent["session_id"],
-                             pending["notices"], pending["inbox"])
+                             pending["notices"], pending["inbox"],
+                             pending["review_max"])
                 else:
                     result["error"] = (
                         f"codex queue exited {proc.returncode}: "

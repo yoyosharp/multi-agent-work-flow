@@ -531,6 +531,19 @@ def spawn(
                 "worker only for a worker-actor phase — the worker reads "
                 "the prepared requirements only"
             )
+    if role == "worker" and phase != task["phase"]:
+        # Spawn boundary (2026-12-30 defect): a worker can only claim
+        # the task's current phase, so spawning ahead of / behind the
+        # phase pointer strands the session (it cannot declare/claim).
+        # The plane moves the task first (legal transition), then spawns.
+        raise RoleError(
+            f"spawn phase {phase!r} is not the task's current phase "
+            f"{task['phase']!r} — a worker claims only the current phase; "
+            "legal route: transition the task to the phase first (FAIL "
+            "edge with evidence where the gate failed), then spawn; a "
+            "refused transition is surfaced to the human, never worked "
+            "around by spawning ahead of the pointer"
+        )
     slot_id: int | None = None
     if role == "reviewer":
         if review_id is not None:
@@ -1431,12 +1444,40 @@ def transition(
     # Form v2 FAIL/backward edges (evidence required, re-routing).
     fail_edges = {
         ("plan-review","plan"),("human-approval","plan"),("human-approval","fix"),
-        ("code-review","fix"),("section-3-1","fix"),("fix","code-review"),
+        ("code-review","fix"),("impl","fix"),("section-3-1","fix"),("fix","code-review"),
         ("fix","section-3-1"),("unit-test","fix"),("test-result-review","fix"),
         ("smoke-test","fix"),("manual-test","fix"),("final-review","fix"),
         ("re-scope","plan"),("re-scope","impl"),
     }
     fail_edge = (task["phase"], phase) in fail_edges
+    # impl -> fix is a FORWARD skip over code-review (2026-12-30
+    # defect): the review is requested while the task pointer is still
+    # impl (impl carries the code-review gate), so a recorded FAIL had
+    # no legal route. The edge is legal only with evidence AND a
+    # recorded FAIL verdict for the leaving phase's gate — it is not a
+    # gate skip for an unreviewed or PASSed impl.
+    if fail_edge and task["phase"] == "impl" and phase == "fix":
+        if not (evidence or "").strip():
+            raise ValueError(
+                "FAIL edge impl -> fix needs evidence (the recorded "
+                "code-review FAIL verdict/finding reference) — legal "
+                f"route: transition(task_id={task_id!r}, phase='fix', "
+                "evidence='<review FAIL reference>')")
+        gate_name = (_phase_entry(form, "impl") or {}).get("gate")
+        latest = engine.fetchone(
+            """SELECT verdict FROM reviews WHERE task_id = %s
+               AND (phase = 'impl' OR phase = %s OR phase = 'code-review')
+               AND verdict IS NOT NULL
+               ORDER BY review_id DESC LIMIT 1""",
+            (task_id, gate_name),
+        )
+        if latest is None or latest.get("verdict") != "FAIL":
+            raise ValueError(
+                "cannot leave phase 'impl' for 'fix': no recorded FAIL "
+                f"review for gate {gate_name!r} — legal routes: "
+                "request_review + record_review the verdict first (FAIL "
+                "opens impl -> fix with evidence; PASS opens impl -> "
+                "code-review); surface this refusal, never spawn around it")
     if target_index > current_index:
         pass  # forward move (a skip is allowed; the plane justifies it)
     elif target_index < current_index:

@@ -6,17 +6,18 @@
 command = {{MCP_COMMAND}}
 args = ["mcp"]
 
-# Context-tax trim (optional, low-risk): register per-role servers and
-# point each session at its role's server — it then pays schema chars
-# only for tools that role can call (worker 22/37 tools). The plain
-# [mcp_servers.workflow] above stays the all-tools fallback. Keep other
-# MCP servers (e.g. Idea) as they are; this trims workflow only.
-# [mcp_servers.workflow-worker]
-# command = {{MCP_COMMAND}}
-# args = ["mcp", "--role", "worker"]
-# [mcp_servers.workflow-plane]
-# command = {{MCP_COMMAND}}
-# args = ["mcp", "--role", "plane"]
+# Context-tax trim (role filter activation): keep this ONE
+# [mcp_servers.workflow] registration. The role comes from the
+# WORKFLOW_MCP_ROLE environment variable, read when the MCP server
+# starts: app-spawned sessions get it set per spawn (adapters._launch);
+# for a human-started session set it before launching the harness,
+# e.g. PowerShell: $env:WORKFLOW_MCP_ROLE='worker'; codex
+# POSIX: WORKFLOW_MCP_ROLE=worker codex
+# The session then pays schema chars only for that role's tools
+# (worker 22/37). Do NOT register per-role servers
+# (workflow-worker + workflow-plane) in the same global config:
+# every session loads BOTH servers — more tax, not less. Unset env
+# = all 37 tools (fallback). Keep other MCP servers (e.g. Idea).
 #
 # Codex Apps built-ins (pets / plugin management / safety settings /
 # document control, ~7k tok in the 2026-12-29 measurement): disable the

@@ -12,7 +12,8 @@ its form, attempts its moves in order through the app's own ``transition``
 (plane.transition, the production path — not a reimplementation), and checks
 the outcome against the move's ``expect``. A move's ``setup`` says what the
 runner satisfies on the LEAVING phase first: "full" (gate + required
-artifacts), "none", "gate-only", "artifacts-only". The setup uses the
+artifacts), "none", "gate-only", "artifacts-only", "fail-review" (a recorded
+FAIL verdict for the leaving gate). The setup uses the
 production paths where they exist (fill_decision + release_decision for
 human gates) and direct inserts where the gate check reads a table
 (reviews, close-evidence artifacts) — the setup is the harness arranging
@@ -288,6 +289,16 @@ def _satisfy_artifacts(engine: Engine, task_id: str, form: dict[str, Any], phase
 
 def _satisfy_phase(engine: Engine, task_id: str, form: dict[str, Any], phase: str, mode: str) -> None:
     """Satisfy the leaving phase per the move's setup mode."""
+    if mode == "fail-review":
+        # Record a FAIL verdict for the leaving phase's gate (the
+        # impl -> fix route: review requested while pointer is impl).
+        gate = _gate_for_phase(form, phase)
+        gate_name = gate["gate"] if gate else phase
+        engine.execute(
+            """INSERT INTO reviews (task_id, phase, reviewer, verdict, findings, created_at)
+               VALUES (%s, %s, 'eval', 'FAIL', '[]', %s)""",
+            (task_id, gate_name, now_epoch()),
+        )
     if mode in ("full", "gate-only"):
         _satisfy_gate(engine, task_id, form, phase)
     if mode in ("full", "artifacts-only"):
