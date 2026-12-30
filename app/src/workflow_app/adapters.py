@@ -93,7 +93,8 @@ class Adapter:
         return agent_from_cmdline(proc_cmdline(pid)) == self.harness
 
     def rejoin(
-        self, session_id: str, prompt: str, cwd: str, log_dir: str
+        self, session_id: str, prompt: str, cwd: str, log_dir: str,
+        role: str | None = None,
     ) -> SpawnResult:
         raise NotImplementedError
 
@@ -133,17 +134,67 @@ def _wait_for_session(log_path: Path, key: str, timeout_s: float = 5.0) -> str |
     return None
 
 
-def _launch(command: list[str], cwd: str, log_path: Path) -> subprocess.Popen:
-    """Start a detached agent process (new session, stdin closed, output to the log)."""
-    launch_command = _resolve_launch_command(command)
+def _prepare_launch(
+    command: list[str], windows: bool | None = None,
+) -> tuple[list[str], str | None]:
+    """Resolve the launch argv + optional stdin text.
+
+    Windows .cmd/.bat shims go through ``cmd.exe /c call`` — a newline
+    inside an argument is a command boundary there, so a multi-line
+    prompt was truncated at the first newline and the assignment never
+    reached the harness (2026-12-30 defect). On that path the prompt
+    (last multi-line argument) moves to stdin instead: codex exec
+    reads instructions from stdin when the prompt arg is ``-``, claude
+    --print reads piped stdin when no prompt arg is given. Other
+    multi-line arguments are flattened (content kept, one line).
+    """
+    launch = _resolve_launch_command(command, windows=windows)
+    is_windows = (os.name == "nt") if windows is None else windows
+    if not is_windows or len(launch) < 4 or launch[1:4] != ["/d", "/c", "call"]:
+        return launch, None
+    stdin_text: str | None = None
+    prepared: list[str] = []
+    head = Path(str(command[0])).name.lower() if command else ""
+    for arg in launch:
+        if "\n" in arg or "\r" in arg:
+            if stdin_text is None and arg == launch[-1]:
+                stdin_text = arg
+                if "codex" in head:
+                    prepared.append("-")
+                elif prepared and prepared[-1] == "--":
+                    prepared.pop()
+                # claude: omit the prompt arg, stdin carries it.
+                continue
+            arg = " ".join(arg.split())
+        prepared.append(arg)
+    return prepared, stdin_text
+
+
+def _launch(
+    command: list[str], cwd: str, log_path: Path,
+    role: str | None = None,
+) -> subprocess.Popen:
+    """Start a detached agent process (new session, output to the log).
+
+    ``role`` sets WORKFLOW_MCP_ROLE in the child environment so the
+    harness-spawned workflow MCP server exposes only that role's tools
+    (context-tax role filter activation: the env is read when the MCP
+    server starts, which the harness does as a child of this process).
+    """
+    launch_command, stdin_text = _prepare_launch(command)
     log_file = log_path.open("ab")
     try:
+        env = dict(os.environ)
+        if role:
+            env["WORKFLOW_MCP_ROLE"] = role
         options: dict[str, Any] = {
             "cwd": cwd,
-            "stdin": subprocess.DEVNULL,
+            "stdin": subprocess.PIPE if stdin_text is not None
+                     else subprocess.DEVNULL,
             "stdout": log_file,
             "stderr": subprocess.STDOUT,
             "close_fds": True,
+            "env": env,
         }
         if os.name == "nt":
             options["creationflags"] = (
@@ -153,18 +204,27 @@ def _launch(command: list[str], cwd: str, log_path: Path) -> subprocess.Popen:
         else:
             options["start_new_session"] = True
         proc = subprocess.Popen(launch_command, **options)
+        if stdin_text is not None and proc.stdin is not None:
+            try:
+                proc.stdin.write(stdin_text.encode("utf-8"))
+            except (BrokenPipeError, OSError):
+                pass
+            finally:
+                proc.stdin.close()
     finally:
         log_file.close()
     return proc
 
 
-def _resolve_launch_command(command: list[str]) -> list[str]:
+def _resolve_launch_command(
+    command: list[str], windows: bool | None = None,
+) -> list[str]:
     """Resolve Windows npm/shell shims into a directly spawnable command.
 
     CreateProcess does not execute .cmd/.bat or .ps1 files directly, and npm
     installs the harness CLIs as .cmd shims on Windows. POSIX commands pass
     through unchanged."""
-    if os.name != "nt" or not command:
+    if not ((os.name == "nt") if windows is None else windows) or not command:
         return command
     head = str(command[0])
     resolved = shutil.which(head) or head
@@ -210,12 +270,13 @@ class CodexAdapter(Adapter):
     ) -> SpawnResult:
         log = _log_path(log_dir, task_id, phase)
         command = self._command(prompt, cwd)
-        proc = _launch(command, cwd, log)
+        proc = _launch(command, cwd, log, role=role)
         session_id = _wait_for_session(log, "thread_id")
         return SpawnResult(proc.pid, "codex", session_id, str(log), command)
 
     def rejoin(
-        self, session_id: str, prompt: str, cwd: str, log_dir: str
+        self, session_id: str, prompt: str, cwd: str, log_dir: str,
+        role: str | None = None,
     ) -> SpawnResult:
         log = _log_path(log_dir, f"rejoin-{session_id[:8]}", "resume")
         command = [
@@ -230,7 +291,7 @@ class CodexAdapter(Adapter):
             "--approve-for-me",
             prompt,
         ]
-        proc = _launch(command, cwd, log)
+        proc = _launch(command, cwd, log, role=role)
         return SpawnResult(proc.pid, "codex", session_id, str(log), command)
 
 
@@ -248,12 +309,13 @@ class ClaudeAdapter(Adapter):
     ) -> SpawnResult:
         log = _log_path(log_dir, task_id, phase)
         command = self._command(prompt, cwd)
-        proc = _launch(command, cwd, log)
+        proc = _launch(command, cwd, log, role=role)
         session_id = _wait_for_session(log, "session_id")
         return SpawnResult(proc.pid, "claude", session_id, str(log), command)
 
     def rejoin(
-        self, session_id: str, prompt: str, cwd: str, log_dir: str
+        self, session_id: str, prompt: str, cwd: str, log_dir: str,
+        role: str | None = None,
     ) -> SpawnResult:
         log = _log_path(log_dir, f"rejoin-{session_id[:8]}", "resume")
         command = [
@@ -269,7 +331,7 @@ class ClaudeAdapter(Adapter):
             "--",
             prompt,
         ]
-        proc = _launch(command, cwd, log)
+        proc = _launch(command, cwd, log, role=role)
         return SpawnResult(proc.pid, "claude", session_id, str(log), command)
 
 

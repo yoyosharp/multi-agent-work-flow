@@ -602,12 +602,22 @@ def cmd_migrate(args: argparse.Namespace) -> int:
 
 def cmd_boot(_args: argparse.Namespace) -> int:
     """Start the daemon: connect, migrate, run until stopped."""
-    daemon = Daemon()
+    from workflow_app.daemon import DaemonBootError, boot_refusal
+
+    config = load_config()
+    refusal = boot_refusal(config)
+    if refusal:
+        print(f"boot: refused — {refusal}", file=sys.stderr)
+        return 1
+    daemon = Daemon(config)
     applied = daemon.start()
     print(f"boot: daemon pid {os.getpid()}; migrations applied: {applied or 'none pending'}", flush=True)
     print(f"boot: log file {daemon.log_path} (stream it: workflow-app logs --follow)", flush=True)
     try:
         daemon.run()
+    except DaemonBootError as exc:
+        print(f"boot: failed — {exc}", file=sys.stderr)
+        return 1
     finally:
         daemon.stop()
     print("boot: stopped cleanly")

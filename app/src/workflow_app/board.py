@@ -26,6 +26,7 @@ from __future__ import annotations
 import contextvars
 import html
 import json
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -1478,7 +1479,8 @@ def _task_detail_html(engine: Engine, task_id: str,
 # mirrored here for the preview and annotated as such on the page.
 _FAIL_EDGES = {
     "plan-review": ["plan"], "human-approval": ["plan", "fix"],
-    "code-review": ["fix"], "section-3-1": ["fix"], "fix": ["code-review"],
+    "code-review": ["fix"], "impl": ["fix"], "section-3-1": ["fix"],
+    "fix": ["code-review"],
     "unit-test": ["fix"], "test-result-review": ["fix"],
     "smoke-test": ["fix"], "manual-test": ["fix"], "final-review": ["fix"],
     "re-scope": ["plan", "impl"], "fix-handling": ["adjudication"],
@@ -3301,9 +3303,17 @@ class BoardHandler(BaseHTTPRequestHandler):
             engine.close()
 
 
+class _BoardServer(ThreadingHTTPServer):
+    # On Windows SO_REUSEADDR lets a second process bind a port that is
+    # already listening (two servers silently share it), so the board must
+    # not set it there; on POSIX it only allows rebinding a TIME_WAIT
+    # socket, which is what we want.
+    allow_reuse_address = os.name != "nt"
+
+
 def serve_board(config: Config | None = None, port: int | None = None) -> None:
     """Serve the board on 127.0.0.1 (the daemon's shape). Blocks."""
     cfg = config or load_env_config()
     BoardHandler.config = cfg
-    server = ThreadingHTTPServer((cfg.board_host, port or cfg.board_port), BoardHandler)
+    server = _BoardServer((cfg.board_host, port or cfg.board_port), BoardHandler)
     server.serve_forever()

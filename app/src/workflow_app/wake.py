@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from workflow_app.db import Engine
+from workflow_app.db import Engine, now_epoch
 from workflow_app.guard import _resolve_task_id
 
 
@@ -103,4 +103,30 @@ def wake_needed(engine: Engine, role: str, task_id: str | None = None,
         )
         if (inbox or {}).get("n"):
             reasons.append(f"{inbox['n']} pending inbox entr(ies) for role {role}")
+    # Plane parity with codex_wake: an unrecorded review slot aged past
+    # the reminder threshold is wake-worthy (the review-subagent may
+    # have finished while the plane was idle; record_review clears it).
+    if role == "plane" and not held_on_paused_node:
+        from workflow_app.codex_wake import REVIEW_REMINDER_AFTER_SECONDS
+
+        cutoff = now_epoch() - REVIEW_REMINDER_AFTER_SECONDS
+        if full_task_id is not None:
+            row = engine.fetchone(
+                """SELECT COUNT(*) AS n FROM reviews
+                   WHERE task_id = %s AND verdict IS NULL
+                     AND created_at <= %s""",
+                (full_task_id, cutoff),
+            )
+        else:
+            row = engine.fetchone(
+                """SELECT COUNT(*) AS n FROM reviews r
+                   JOIN tasks t ON t.task_id = r.task_id
+                   WHERE r.verdict IS NULL AND r.created_at <= %s
+                     AND t.status NOT IN ('DONE', 'DELIVERED', 'CANCEL')""",
+                (cutoff,),
+            )
+        if (row or {}).get("n"):
+            reasons.append(
+                f"{row['n']} unrecorded review slot(s) awaiting "
+                "record_review (review-subagent may have finished)")
     return {"needed": bool(reasons), "reasons": reasons}

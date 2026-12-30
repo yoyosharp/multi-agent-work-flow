@@ -55,19 +55,19 @@ def _ensure_project(engine) -> None:
 
 @requires_db
 def test_scenarios_table_and_seed() -> None:
-    """Migration 0008 creates the scenarios table; apply_seeds loads 13
+    """Migration 0008 creates the scenarios table; apply_seeds loads 14
     scenarios, idempotently (a second seed run adds none)."""
     engine = connect(load_config().db_dsn)
     try:
         apply_seeds(engine, SEEDS_DIR)
         count = engine.fetchone("SELECT count(*) AS n FROM scenarios")["n"]
-        assert count == 13
+        assert count == 14
         forms = engine.fetchone(
             "SELECT count(DISTINCT form_id) AS n FROM scenarios"
         )["n"]
         assert forms == 3
         apply_seeds(engine, SEEDS_DIR)
-        assert engine.fetchone("SELECT count(*) AS n FROM scenarios")["n"] == 13
+        assert engine.fetchone("SELECT count(*) AS n FROM scenarios")["n"] == 14
         loaded = load_scenarios(engine)
         assert [s["scenario_id"] for s in loaded] == sorted(
             s["scenario_id"] for s in loaded
@@ -79,14 +79,14 @@ def test_scenarios_table_and_seed() -> None:
 @requires_db
 def test_eval_full_run_passes() -> None:
     """The whole scenario suite passes against the production transition:
-    13 scenarios, every move checked (legal allowed, illegal refused)."""
+    14 scenarios, every move checked (legal allowed, illegal refused)."""
     engine = connect(load_config().db_dsn)
     try:
         apply_seeds(engine, SEEDS_DIR)
         result = run_eval(engine)
-        assert result["scenarios"] == 13, result
+        assert result["scenarios"] == 14, result
         assert result["failed"] == 0, result
-        assert result["passed"] == 13
+        assert result["passed"] == 14
         seed = json.loads((SEEDS_DIR / "scenarios.json").read_text(encoding="utf-8"))
         expected_moves = sum(len(s["moves"]) for s in seed["scenarios"])
         assert result["moves_checked"] == expected_moves

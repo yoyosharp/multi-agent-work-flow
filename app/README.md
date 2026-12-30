@@ -131,10 +131,10 @@ so no `install` or project row is needed either.
 ```bash
 .venv/bin/workflow-app update    # schema + seeds; runs eval as a gate
 .venv/bin/workflow-app selftest  # pytest + MCP contract + eval; must pass
-.venv/bin/workflow-app eval      # scenario suite; must be PASS 13/13, 70 moves
+.venv/bin/workflow-app eval      # scenario suite; must be PASS 14/14, 52 moves
 ```
 
-Expected: the pytest suite passes and eval is PASS 13/13. If either
+Expected: the pytest suite passes and eval is PASS 14/14. If either
 fails, stop and report it — do not proceed to the install.
 
 ### 3.4 Install command
@@ -504,9 +504,14 @@ unbound. An unregistered caller counts as the plane (unclaimed = plane).
 `WORKFLOW_MCP_ROLE`) exposes only that role's tools
 (`assembly.ROLE_TOOL_NAMES`): measured schema chars all 33,769 →
 plane 30,515 (33 tools), worker 19,082 (22), helper 10,533 (14),
-scoper 9,332 (12). Register per-role servers in the harness config
-(see the commented examples in `bootstrap/codex/mcp-servers.toml`)
-and point each session at its role's server. Default stays all 37
+scoper 9,332 (12). Activation is by environment, one registration: app-spawned
+sessions get `WORKFLOW_MCP_ROLE` set per spawn
+(`adapters._launch`); human-started sessions set it before launching
+the harness (`$env:WORKFLOW_MCP_ROLE='worker'; codex` /
+`WORKFLOW_MCP_ROLE=worker codex`). Never register per-role servers
+side by side in one global config — every session loads both.
+Verify on one session: worker tool count 22 vs 37 unfiltered.
+Default (unset) stays all 37
 tools; the daemon HTTP endpoint always serves all (role unknown at
 connect). Filtering is exposure only — per-call role enforcement is
 unchanged. Other MCP servers (e.g. Idea, kept for code discovery)

@@ -573,6 +573,10 @@ def test_codex_adapter_live_mechanics(tmp_path: Path) -> None:
         created = create_task(engine, "bugfix", "fix a bug", PROJECT, task_id=task_id)
         worktree = os.path.join(root, ".worktree", task_id)
         os.makedirs(worktree, exist_ok=True)
+        # Spawn boundary: worker spawns only at the current phase.
+        engine.execute(
+            "UPDATE tasks SET phase='impl',status='IN_PROGRESS' "
+            "WHERE task_id=%s", (task_id,))
         spawn_tool(engine, "worker", task_id, "impl")
         spawned = consume_spawn_notices(engine, "codex", str(tmp_path / "spawns"))
         assert len(spawned) == 1 and spawned[0]["spawned"], spawned

@@ -349,6 +349,7 @@ def test_codex_wake_still_reaches_waiting_plane_with_stale_heartbeat(
     assert dead_plane not in [r["agent_id"] for r in results]
     assert runner.calls[0][1:] == [
         "queue", "--thread", "sess-fix2", "--message",
-        "workflow wake: pull get_notices and get_inbox, act on pending, "
+        "workflow wake: pull get_notices and get_inbox, act on pending "
+        "(incl. recording any finished review-subagent verdict), "
         "ack what you acted on",
     ]
