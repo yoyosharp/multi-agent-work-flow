@@ -72,6 +72,7 @@ from workflow_app.roles import (
     REVIEWER_ROLE_REFUSAL,
     ROLES,
     _ladder_value,
+    agent_live,
     find_agent_pid as _find_agent_pid_impl,
     helper_binding_live,
     is_agent_cmd,
@@ -190,10 +191,11 @@ def resolve_role(
     .worktree/<slug> -> worker, else plane) -> plane default.
 
     A helper row governs only while human-bound and process-live
-    (exempt from heartbeat freshness). Any other row governs only while
-    its heartbeat is fresh (ladder stale_after minutes) — pid reuse does
-    not inherit a dead agent's role. Env WORKFLOW_ROLE=helper is not
-    honored: helper is human-declarable only.
+    (exempt from heartbeat freshness). Any other row governs while its
+    heartbeat is fresh or its live harness process still matches the
+    recorded harness — pid reuse does not inherit a dead agent's role.
+    Env WORKFLOW_ROLE=helper is not honored: helper is human-declarable
+    only.
     """
     if pid is not None:
         if harness:
@@ -213,7 +215,7 @@ def resolve_role(
                 (pid,),
             )
         stale_after = _ladder_value(engine, "stale_after", STALE_AFTER)
-        threshold = now_epoch() - stale_after * 60
+        now = now_epoch()
         for row in rows:
             role = row.get("role")
             if role not in ROLES:
@@ -222,8 +224,7 @@ def resolve_role(
                 if row.get("bound_by") == "human" and helper_binding_live(row):
                     return "helper", str(row.get("task_id") or "")
                 continue
-            heartbeat = row.get("last_heartbeat")
-            if heartbeat is not None and int(heartbeat) > threshold:
+            if agent_live(row, now=now, stale_after=stale_after):
                 return str(role), str(row.get("task_id") or "")
     role = env_role or os.environ.get("WORKFLOW_ROLE") or os.environ.get("WF_ROLE") or ""
     slug = env_slug or os.environ.get("WORKFLOW_SLUG") or os.environ.get("WF_SLUG") or ""

@@ -802,6 +802,76 @@ def helper_binding_live(row: dict[str, Any]) -> bool:
     return process_start_time(pid) == int(recorded)
 
 
+def agent_process_live(row: dict[str, Any]) -> bool:
+    """True when an agent row still names a live harness process.
+
+    A waiting Codex session does not call MCP tools while a long task
+    runs, so its heartbeat can age out while the process is still alive.
+    Heartbeat freshness is therefore not death evidence: a local row is
+    kept/woken while its pid is alive and its readable cmdline still
+    matches the recorded harness. Only real harness rows (claude/codex)
+    have process evidence; rows without a pid or with another harness
+    return False (the heartbeat path decides).
+    """
+    pid = row.get("pid")
+    if pid is None:
+        return False
+    harness = row.get("harness")
+    if harness not in ("claude", "codex"):
+        return False
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0 or not pid_alive(pid):
+        return False
+    cmdline = proc_cmdline(pid)
+    if cmdline and agent_from_cmdline(cmdline) != harness:
+        return False
+    return True
+
+
+def _signal_fresh(value: Any, now: int, stale_after: int) -> bool:
+    """True when an epoch-second liveness signal is within stale_after."""
+    if value is None:
+        return False
+    try:
+        return int(now) - int(value) <= int(stale_after) * 60
+    except (TypeError, ValueError):
+        return False
+
+
+def agent_live(
+    row: dict[str, Any] | None,
+    *,
+    now: int | None = None,
+    stale_after: int = STALE_AFTER,
+    worklog_at: Any = None,
+    local_node_id: str | None = None,
+) -> bool:
+    """The shared plane/worker liveness verdict.
+
+    An agent is live while any liveness evidence is fresh: its heartbeat
+    or latest worklog is within stale_after, or its local harness process
+    is still alive. A row on another node is not pid-probed locally when
+    local_node_id is supplied. The reaper, wake, routing, board, pause,
+    claim and liveness reporting paths all use this rule so a waiting
+    session cannot be called dead by one path while another keeps it.
+    """
+    if not row:
+        return False
+    now_value = now_epoch() if now is None else int(now)
+    if _signal_fresh(row.get("last_heartbeat"), now_value, stale_after):
+        return True
+    if _signal_fresh(worklog_at, now_value, stale_after):
+        return True
+    if local_node_id is not None:
+        row_node = row.get("node_id")
+        if row_node is not None and str(row_node) != str(local_node_id):
+            return False
+    return agent_process_live(row)
+
+
 def _check_pid(pid: int | None) -> None:
     """Reject pid 0 / negative pids (first-day phantom, 2026-12-17).
 
@@ -850,18 +920,33 @@ def _check_plane_uniqueness(
 
     (node_id, project_id) is unique among running orchestration units: two
     planes on the same node cannot claim the same project at the same time.
-    A stale plane (heartbeat older than stale_after) does not block — it has
-    effectively released the project. Re-declaring the same project by the
-    same agent is fine (self is excluded).
+    A dead plane (no fresh heartbeat/worklog and no live local harness
+    process) does not block — it has effectively released the project.
+    Re-declaring the same project by the same agent is fine (self is
+    excluded).
     """
     stale_after = _ladder_value(engine, "stale_after", STALE_AFTER)
-    threshold = now_epoch() - stale_after * 60
-    clash = engine.fetchone(
-        """SELECT agent_id FROM agents
-           WHERE role = 'plane' AND node_id = %s AND project_id = %s
-             AND agent_id <> %s AND last_heartbeat IS NOT NULL
-             AND last_heartbeat > %s""",
-        (node_id, project_id, agent_id, threshold),
+    now = now_epoch()
+    rows = engine.fetchall(
+        """SELECT a.agent_id, a.pid, a.harness, a.node_id,
+                  a.last_heartbeat,
+                  (SELECT MAX(w.created_at) FROM worklog w
+                   WHERE w.agent_id = a.agent_id) AS last_worklog
+           FROM agents a
+           WHERE a.role = 'plane' AND a.node_id = %s
+             AND a.project_id = %s AND a.agent_id <> %s""",
+        (node_id, project_id, agent_id),
+    )
+    clash = next(
+        (
+            row for row in rows
+            if agent_live(
+                row, now=now, stale_after=stale_after,
+                worklog_at=row.get("last_worklog"),
+                local_node_id=node_id,
+            )
+        ),
+        None,
     )
     if clash is not None:
         raise RoleError(

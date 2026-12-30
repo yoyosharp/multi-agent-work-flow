@@ -30,6 +30,7 @@ from typing import Any
 from workflow_app.audit import record_audit
 from workflow_app.db import Engine, epoch_to_iso, now_epoch, parse_json, use_actor
 from workflow_app.notices import emit_notice
+from workflow_app.roles import agent_live
 
 PARKED_STATUS = "ON_STALE"
 FINAL_STATUSES = ("DELIVERED", "CANCEL")
@@ -129,18 +130,34 @@ def _ladder_stale_after_minutes(engine: Engine) -> int:
 
 
 def live_claim(engine: Engine, task_id: str) -> dict[str, Any] | None:
-    """A holding claim whose worker is live (heartbeat within
-    ladder.stale_after), or None. A holding claim with a dead worker
-    does not block parking — the worker is gone, the task is idle."""
-    threshold = now_epoch() - _ladder_stale_after_minutes(engine) * 60
-    return engine.fetchone(
-        """SELECT c.claim_id, c.worker_id, c.phase, c.status
+    """A holding claim whose worker is live (heartbeat/worklog within
+    ladder.stale_after, or a live harness process), or None. A holding
+    claim with a dead worker does not block parking — the worker is
+    gone, the task is idle."""
+    now = now_epoch()
+    stale_after = _ladder_stale_after_minutes(engine)
+    rows = engine.fetchall(
+        """SELECT c.claim_id, c.worker_id, c.phase, c.status,
+                  a.pid, a.harness, a.node_id, a.last_heartbeat,
+                  (SELECT MAX(w.created_at) FROM worklog w
+                   WHERE w.agent_id = a.agent_id) AS last_worklog
            FROM claims c JOIN agents a ON a.agent_id = c.worker_id
            WHERE c.task_id = %s AND c.status = ANY(%s)
-             AND a.last_heartbeat IS NOT NULL AND a.last_heartbeat > %s
-           ORDER BY c.claim_id DESC LIMIT 1""",
-        (task_id, list(HOLDING_CLAIM_STATUSES), threshold),
+           ORDER BY c.claim_id DESC""",
+        (task_id, list(HOLDING_CLAIM_STATUSES)),
     )
+    for row in rows:
+        if agent_live(
+            row, now=now, stale_after=stale_after,
+            worklog_at=row.get("last_worklog"),
+        ):
+            return {
+                "claim_id": row["claim_id"],
+                "worker_id": row["worker_id"],
+                "phase": row["phase"],
+                "status": row["status"],
+            }
+    return None
 
 
 def stale_after_days(engine: Engine, project_id: str | None) -> float:
@@ -297,15 +314,15 @@ def mark_stale_tasks(engine: Engine, now: int | None = None) -> list[str]:
 # ---------------------------------------------------------------------------
 # Dead-agent clear — the heartbeat reaper for agents rows.
 #
-# A registered agent whose heartbeat is stale beyond ladder.stale_after
-# (config, minutes, default 30 — the same threshold that defines "live"
-# everywhere else) is dead: its session is gone and the row only
+# A registered agent with no fresh heartbeat or worklog within
+# ladder.stale_after (config, minutes, default 30) and no live local
+# harness process is dead: its session is gone and the row only
 # misleads liveness reads (a stale plane still reads as registered, a
 # stale worker still shows in status). The heartbeat loop deletes the
 # row, audited, with a notice to the plane so the disappearance is a
 # signal, not something discovered by re-reading state.
 #
-# Four guards, all must hold before a row is cleared:
+# All of these guards must hold before a row is cleared:
 # - not the helper: the binding is human-owned (board/CLI pid bind)
 #   and only the human unbinds it — a quiet helper is not a dead one;
 # - node not paused: a paused node's agents are wound down on purpose
@@ -318,6 +335,13 @@ def mark_stale_tasks(engine: Engine, now: int | None = None) -> list[str]:
 # - its task is not WAITING_FOR_REVIEW: the seat is expected back for
 #   the review arc (reviewer/author), so the row stays as the anchor
 #   for that wait even while the heartbeat is stale.
+# - no fresh worklog: worklog time is the second liveness signal, so a
+#   worker still writing work is not cleared even if its heartbeat aged;
+# - its local harness process is not alive: a waiting Codex session
+#   (e.g. the plane while a worker executes a long task) does not call
+#   MCP tools and its heartbeat ages out while the process is still
+#   waiting. A live process is not dead; only rows whose process is
+#   gone (or has no pid evidence) are cleared.
 #
 # An agent that never heartbeated (last_heartbeat NULL) is not cleared:
 # there is no staleness evidence, and registration paths that bind
@@ -348,26 +372,40 @@ def _dead_agent_guards(alias: str = "a") -> str:
             SELECT 1 FROM tasks t
             WHERE t.task_id = {alias}.task_id
               AND t.status = %s)
+        AND NOT EXISTS (
+            SELECT 1 FROM worklog w
+            WHERE w.agent_id = {alias}.agent_id
+              AND w.created_at >= %s)
     """
 
 
-def clear_dead_agents(engine: Engine, now: int | None = None) -> list[str]:
+def clear_dead_agents(
+    engine: Engine, now: int | None = None, node_id: str | None = None
+) -> list[str]:
     """Delete dead agents rows (see the guard list above).
 
     Returns the agent ids cleared by this pass. Each clear is one
     transaction: conditional DELETE + audit row + plane notice
-    (notice_type ``agent_cleared``) — all three or none.
+    (notice_type ``agent_cleared``) — all three or none. node_id is the
+    daemon's own node: process evidence inside agent_live is only
+    consulted for rows on that node (a remote node's pid is not
+    meaningful locally).
     """
     use_actor("system")
     now = now if now is not None else now_epoch()
     stale_after = _ladder_stale_after_minutes(engine)
-    # Live = heartbeat age <= stale_after (plane._worker_is_live), so
-    # dead is strictly beyond it: last_heartbeat < now - stale_after.
+    # The scan narrows to agents whose heartbeat is strictly beyond the
+    # window; worklog freshness and live process evidence are checked by
+    # the shared verdict before the conditional DELETE.
     threshold = now - stale_after * 60
-    guard_params = [list(HOLDING_CLAIM_STATUSES), WAITING_FOR_REVIEW_STATUS]
+    guard_params = [
+        list(HOLDING_CLAIM_STATUSES), WAITING_FOR_REVIEW_STATUS, threshold,
+    ]
     candidates = engine.fetchall(
-        f"""SELECT a.agent_id, a.role, a.task_id, a.node_id,
-                   a.last_heartbeat
+        f"""SELECT a.agent_id, a.role, a.task_id, a.node_id, a.pid,
+                   a.harness, a.last_heartbeat,
+                   (SELECT MAX(w.created_at) FROM worklog w
+                    WHERE w.agent_id = a.agent_id) AS last_worklog
             FROM agents a
             WHERE a.last_heartbeat IS NOT NULL
               AND a.last_heartbeat < %s
@@ -377,6 +415,12 @@ def clear_dead_agents(engine: Engine, now: int | None = None) -> list[str]:
     )
     cleared: list[str] = []
     for agent in candidates:
+        if agent_live(
+            agent, now=now, stale_after=stale_after,
+            worklog_at=agent.get("last_worklog"),
+            local_node_id=node_id,
+        ):
+            continue  # live waiting session; its heartbeat merely aged out
         with engine.transaction():
             deleted = engine.execute(
                 f"""DELETE FROM agents a

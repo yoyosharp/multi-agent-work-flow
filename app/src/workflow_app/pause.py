@@ -26,6 +26,7 @@ from typing import Any, Callable
 
 from workflow_app.audit import record_audit
 from workflow_app.db import Engine, epoch_to_iso, now_epoch, use_actor
+from workflow_app.roles import agent_live
 
 # Roles that count as pausable work on the node. Helper is excluded:
 # binding is unaffected and a helper is how maintenance gets done
@@ -131,28 +132,35 @@ def set_node_paused(engine: Engine, node_id: str, paused: bool,
 def pause_status(engine: Engine, node_id: str | None) -> dict[str, Any]:
     """Pause state + per-agent working / held / stale on the node.
 
-    Stale = no heartbeat within ladder.stale_after (the agent is gone
-    or asleep past the cap; either way it is not blocking a clean
-    shutdown). Held = reported held after the pause was set. Working
-    = living and not yet held. ``clean`` = paused and no living agent
-    still working — safe to update / shut down.
+    Stale = no fresh heartbeat or worklog within ladder.stale_after and
+    no live harness process (the agent is gone or asleep past the cap;
+    either way it is not blocking a clean shutdown). Held = reported
+    held after the pause was set. Working = living and not yet held.
+    ``clean`` = paused and no living agent still working — safe to
+    update / shut down.
     """
     state = node_pause_state(engine, node_id)
     stale_after = _stale_after_minutes(engine)
-    threshold = now_epoch() - stale_after * 60
+    now = now_epoch()
     agents: list[dict[str, Any]] = []
     if node_id:
         rows = engine.fetchall(
-            """SELECT agent_id, role, task_id, pid, harness,
-                      last_heartbeat, held_at
-               FROM agents
-               WHERE node_id = %s AND role = ANY(%s)
-               ORDER BY role, agent_id""",
+            """SELECT a.agent_id, a.role, a.task_id, a.pid, a.harness,
+                      a.node_id, a.last_heartbeat, a.held_at,
+                      (SELECT MAX(w.created_at) FROM worklog w
+                       WHERE w.agent_id = a.agent_id) AS last_worklog
+               FROM agents a
+               WHERE a.node_id = %s AND a.role = ANY(%s)
+               ORDER BY a.role, a.agent_id""",
             (node_id, list(PAUSABLE_ROLES)),
         )
         for row in rows:
             hb = row.get("last_heartbeat")
-            if hb is None or hb <= threshold:
+            if not agent_live(
+                row, now=now, stale_after=stale_after,
+                worklog_at=row.get("last_worklog"),
+                local_node_id=node_id,
+            ):
                 agent_state = "stale"
             elif row.get("held_at") is not None:
                 agent_state = "held"
