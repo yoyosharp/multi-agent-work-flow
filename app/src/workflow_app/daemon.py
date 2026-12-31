@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import socket
 import threading
 import time
 from pathlib import Path
@@ -198,12 +199,29 @@ class Daemon:
         two block inside anyio / serve_forever); the heartbeat loop is the
         daemon's only periodic DB poller (design §2.5). The process exits
         when the stop event is set and run() returns.
+
+        A server thread dying unexpectedly — e.g. a port collision that
+        slipped past the boot pre-flight — is fatal: the daemon stops and
+        run() raises DaemonBootError instead of lingering half-alive.
         """
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, lambda *_: self._stop.set())
-        mcp_thread = threading.Thread(target=self._serve_mcp, name="mcp-server", daemon=True)
+        errors: dict[str, BaseException] = {}
+
+        def guarded(name: str, target) -> None:
+            try:
+                target()
+            except BaseException as exc:  # noqa: BLE001 — the run loop decides
+                errors[name] = exc
+                self._stop.set()
+
+        mcp_thread = threading.Thread(
+            target=guarded, args=("mcp-server", self._serve_mcp),
+            name="mcp-server", daemon=True)
         mcp_thread.start()
-        board_thread = threading.Thread(target=self._serve_board, name="board", daemon=True)
+        board_thread = threading.Thread(
+            target=guarded, args=("board", self._serve_board),
+            name="board", daemon=True)
         board_thread.start()
         heartbeat_thread = threading.Thread(target=self._heartbeat, name="heartbeat", daemon=True)
         heartbeat_thread.start()
@@ -216,6 +234,20 @@ class Daemon:
             )
         while not self._stop.wait(timeout=1.0):
             time.sleep(0.01)
+            dead = [t.name for t in (mcp_thread, board_thread) if not t.is_alive()]
+            if dead:
+                errors.setdefault(
+                    "server",
+                    RuntimeError(f"server thread(s) died: {', '.join(dead)}"))
+                if self.logger is not None:
+                    self.logger.error(
+                        "daemon stopping: server thread(s) died: %s", ", ".join(dead))
+                self._stop.set()
+        if errors:
+            detail = "; ".join(f"{name}: {exc!r}" for name, exc in errors.items())
+            if self.logger is not None:
+                self.logger.error("daemon failed — %s", detail)
+            raise DaemonBootError(f"a server thread failed — {detail}")
 
     def _heartbeat(self) -> None:
         """The single heartbeat loop: MCP version check, Codex queue
@@ -259,6 +291,38 @@ class Daemon:
             self._pidfile = None
 
 
+class DaemonBootError(RuntimeError):
+    """A boot precondition failed (a daemon is already running, a port is
+    already bound, or a server thread died). A refused boot must leave the
+    running daemon untouched."""
+
+
+def _port_free(host: str, port: int) -> bool:
+    """True when a TCP listener can bind host:port right now.
+
+    No SO_REUSEADDR on Windows: there it lets a second bind share a port
+    that is already listening, so the probe must not set it. On POSIX it
+    mirrors the servers' own bind (SO_REUSEADDR there only lets a bind
+    pass a TIME_WAIT socket), so a just-stopped daemon's port is not
+    falsely reported busy. The socket is closed immediately — nothing is
+    served."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        if os.name != "nt":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((host, port))
+        except OSError:
+            return False
+    return True
+
+
+def _read_pid(pidfile: Path) -> int | None:
+    try:
+        return int(pidfile.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
 def is_daemon_running(config: Config | None = None) -> bool:
     """True when the daemon is running: the pidfile exists and its pid is
     alive. A stale pidfile (a dead pid) means the daemon is not running.
@@ -273,6 +337,33 @@ def is_daemon_running(config: Config | None = None) -> bool:
     except ValueError:
         return False
     return pid_alive(pid)
+
+
+def boot_refusal(config: Config | None = None) -> str | None:
+    """Why `workflow-app boot` must refuse here, or None when it may start.
+
+    Two pre-flight checks, both before Daemon.start() touches the pidfile
+    or the DB, so a refused boot never disturbs the running daemon: a live
+    daemon already recorded in daemon.pid, and either port (board / MCP)
+    already bound by any process (a daemon whose pidfile is gone, or
+    something else)."""
+    cfg = config or load_config()
+    pidfile = Path(cfg.run_dir) / "daemon.pid"
+    if is_daemon_running(cfg):
+        pid = _read_pid(pidfile)
+        return (
+            f"the daemon is already running (pid {pid}, pidfile {pidfile}); "
+            "stop it first with `workflow-app shutdown`"
+        )
+    for label, port in (("board", cfg.board_port), ("MCP", cfg.mcp_port)):
+        if not _port_free(cfg.board_host, port):
+            return (
+                f"the {label} port {cfg.board_host}:{port} is already in use — "
+                "another process is serving it (a daemon without a pidfile, "
+                "or something else); stop it first with `workflow-app shutdown` "
+                "or free the port"
+            )
+    return None
 
 
 def shutdown_daemon(config: Config | None = None) -> bool:
