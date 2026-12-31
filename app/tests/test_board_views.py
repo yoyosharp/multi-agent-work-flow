@@ -61,6 +61,20 @@ BUILDER_NAMES = [
     "build_settings",
     "build_general_info",
     "build_mcp_registration",
+    "build_slots",
+]
+
+QUERY_HELPER_NAMES = [
+    "living_workers",
+    "stale_after_minutes",
+    "migration_warnings",
+    "load_form_definition",
+    "phase_names_for",
+    "load_task_row",
+    "load_claims",
+    "load_decisions",
+    "load_reviews",
+    "load_artifacts",
 ]
 
 COMMAND_NAMES = [
@@ -94,10 +108,23 @@ class _ExplodingEngine:
 
 
 def test_every_builder_and_command_takes_explicit_caller():
-    for name in BUILDER_NAMES + COMMAND_NAMES:
+    for name in BUILDER_NAMES + QUERY_HELPER_NAMES + COMMAND_NAMES:
         fn = getattr(bv, name)
         params = inspect.signature(fn).parameters
         assert "caller" in params, f"{name} is missing an explicit caller parameter"
+
+
+def test_every_exported_engine_reader_takes_explicit_caller():
+    for name in bv.__all__:
+        fn = getattr(bv, name)
+        if not inspect.isfunction(fn):
+            continue
+        params = inspect.signature(fn).parameters
+        if "engine" not in params:
+            continue
+        assert "caller" in params, (
+            f"{name} reads from the engine without an explicit caller guard"
+        )
 
 
 def test_declared_agent_and_missing_caller_refused_without_engine_access():
@@ -127,6 +154,17 @@ def test_declared_agent_and_missing_caller_refused_without_engine_access():
         ("build_settings", lambda c: bv.build_settings(engine, c, config)),
         ("build_general_info", lambda c: bv.build_general_info(engine, c, config)),
         ("build_mcp_registration", lambda c: bv.build_mcp_registration(c)),
+        ("build_slots", lambda c: bv.build_slots(engine, c, {"task_id": "t"})),
+        ("living_workers", lambda c: bv.living_workers(engine, c)),
+        ("stale_after_minutes", lambda c: bv.stale_after_minutes(engine, c)),
+        ("migration_warnings", lambda c: bv.migration_warnings(engine, c)),
+        ("load_form_definition", lambda c: bv.load_form_definition(engine, c, "feature", 1)),
+        ("phase_names_for", lambda c: bv.phase_names_for(engine, c, "feature", 1)),
+        ("load_task_row", lambda c: bv.load_task_row(engine, c, "t")),
+        ("load_claims", lambda c: bv.load_claims(engine, c, "t")),
+        ("load_decisions", lambda c: bv.load_decisions(engine, c, "t")),
+        ("load_reviews", lambda c: bv.load_reviews(engine, c, "t")),
+        ("load_artifacts", lambda c: bv.load_artifacts(engine, c, "t")),
         ("submit_slots", lambda c: bv.submit_slots(engine, c, bv.SlotSubmitInput(task_id="t"))),
         ("fill_gate", lambda c: bv.fill_gate(engine, c, bv.GateFillInput(task_id="t", gate="g", verdict="v"))),
         ("release_gate", lambda c: bv.release_gate(engine, c, bv.GateReleaseInput(decision_id=1))),
@@ -472,6 +510,30 @@ def test_task_list_filters_facets_pagination_and_area_type(engine):
     assert item.step_id == "feature-v3-01-intake"
     assert item.tracks and item.tracks[0].implicit is True
     assert item.tracks[0].area_id == bv.implicit_area(PROJECT)
+
+
+@requires_db
+def test_exported_query_helpers_work_for_human_caller(engine):
+    task_id = PREFIX + "helpers"
+    _task(engine, "helpers")
+    caller = bv.human_caller()
+    assert isinstance(bv.living_workers(engine, caller), list)
+    assert bv.stale_after_minutes(engine, caller) >= 1
+    assert isinstance(bv.migration_warnings(engine, caller), list)
+    row = bv.load_task_row(engine, caller, task_id)
+    assert row is not None and row["task_id"] == task_id
+    definition = bv.load_form_definition(
+        engine, caller, row["form_id"], row["form_version"]
+    )
+    assert definition["found"] is True and definition["phases"]
+    assert bv.phase_names_for(
+        engine, caller, row["form_id"], row["form_version"]
+    ) == [str(entry.get("phase") or "") for entry in definition["phases"]]
+    assert bv.load_claims(engine, caller, task_id) == []
+    assert bv.load_decisions(engine, caller, task_id) == []
+    assert bv.load_reviews(engine, caller, task_id) == []
+    assert bv.load_artifacts(engine, caller, task_id) == []
+    assert bv.build_slots(engine, caller, dict(row)) == []
 
 
 @requires_db
