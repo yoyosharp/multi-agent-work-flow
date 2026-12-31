@@ -718,6 +718,29 @@ def cmd_board(_args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_bff(args: argparse.Namespace) -> int:
+    """Chạy Board BFF standalone (chỉ đọc) — cần extra ``board``."""
+    try:
+        from workflow_app.bff import serve_bff
+    except ImportError as exc:
+        print(
+            "bff: the board extra is not installed — run "
+            '`pip install -e ".[board]"` in the app folder first '
+            f"({exc})",
+            file=sys.stderr,
+        )
+        return 1
+    config = load_config()
+    port = int(args.port) if args.port is not None else config.board_port
+    try:
+        print(f"bff: serving on 127.0.0.1:{port} (Ctrl-C to stop)")
+        serve_bff(config=config, port=port)
+    except ValueError as exc:
+        print(f"bff: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_mcp(args: argparse.Namespace) -> int:
     """Serve the MCP server (stdio by default — the harness spawns it per session)."""
     if args.transport == "stdio":
@@ -1204,6 +1227,8 @@ def build_parser() -> argparse.ArgumentParser:
     uh_p.add_argument("--harness", default=None, choices=["claude", "codex"],
                       help="harness (default: any)")
     sub.add_parser("board", help="serve the board only (standalone, for testing the UI)")
+    bff_p = sub.add_parser("bff", help="serve the read-only Board BFF (FastAPI) standalone")
+    bff_p.add_argument("--port", type=int, default=None, help="port to listen on 127.0.0.1 (default: config.board_port)")
     ct_p = sub.add_parser("collect-tokens", help="collect token usage from harness transcripts (Claude) into token_usage")
     ct_p.add_argument("--claude-dir", default=None, help="Claude transcript root (default ~/.claude/projects)")
     sub.add_parser("version", help="print the version")
@@ -1228,6 +1253,7 @@ def main(argv: list[str] | None = None) -> int:
         "pause": cmd_pause,
         "mcp": cmd_mcp,
         "board": cmd_board,
+        "bff": cmd_bff,
         "guard-check": cmd_guard_check,
         "wake-check": cmd_wake_check,
         "spawn": cmd_spawn,
