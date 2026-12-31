@@ -43,6 +43,10 @@ def _templates() -> dict[str, str]:
 def test_review_dispatch_skeleton_in_plane_seed_only():
     templates = _templates()
     for clause in CLAUSES:
+        # 2026-12-31 parallel-dispatch wording supersedes this clause
+        # in the seed; migration 0036 keeps the historical text below.
+        if clause == "do not re-read unchanged state on ticks":
+            clause = "never poll ticks for it"
         assert clause in templates["plane"], clause
     for role in ("worker", "helper", "scoper"):
         assert "Review dispatch:" not in templates[role], role
@@ -78,15 +82,21 @@ def test_review_dispatch_skeleton_in_migration_0028():
         assert clause in down36, clause
 
 
-def test_review_dispatch_is_async_in_seed_and_migration_0044():
+def test_review_dispatch_is_parallel_in_seed_and_migration_0053():
+    # 2026-12-31: harness-parallel dispatch, act on delivery — the
+    # return-immediately/no-wait override is gone from the seed.
     plane = _templates()["plane"]
     for clause in (
-        "and return immediately — never wait_agent, sleep, or poll;",
-        "While flying, never wait_agent, sleep, or poll; unrecorded slot wakes you;",
+        "in parallel; never workflow spawn(); on delivery act at once",
+        "It runs in parallel (harness default); on delivery act at once;",
     ):
         assert clause in plane, clause
+    assert "wait_agent" not in plane and "return immediately" not in plane
     for role in ("worker", "helper", "scoper"):
         assert "wait_agent" not in _templates()[role], role
+    up53 = (APP_DIR / "migrations"
+            / "0053_instruction_parallel_review_missing_artifact.up.sql").read_text()
+    assert "on delivery act at once" in up53
 
     up = (APP_DIR / "migrations"
           / "0044_async_review_dispatch_template.up.sql").read_text()

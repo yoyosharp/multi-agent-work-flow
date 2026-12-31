@@ -28,6 +28,61 @@ from typing import Any
 from workflow_app.db import Engine, now_epoch
 from workflow_app.guard import _resolve_task_id
 
+# Stuck WAITING_FOR_REVIEW (2026-12-31 defect): task flipped to
+# WAITING_FOR_REVIEW but a required artifact for its phase is still
+# missing, so neither plane (waiting on human/verdict) nor worker
+# (waiting on plane) acts — both idle, no wake. Aged past this
+# threshold, the missing set is wake-worthy: plane owns routing a
+# directive to the worker (or surfacing a human-owned item), worker
+# owns producing what it can. Same threshold as the review reminder.
+STUCK_WAITING_AFTER_SECONDS = 180
+
+
+def stuck_waiting_missing(
+    engine: Engine,
+    *,
+    project_id: str | None = None,
+    task_id: str | None = None,
+    now: int | None = None,
+) -> list[dict[str, Any]]:
+    """WAITING_FOR_REVIEW tasks aged past the threshold whose current
+    phase still misses required artifacts. Returns one dict per task:
+    {task_id, phase, missing, updated_at}. Empty = nothing stuck."""
+    from workflow_app.plane import _recorded_form, _required_artifacts_for_phase
+
+    cutoff = (now_epoch() if now is None else now) - STUCK_WAITING_AFTER_SECONDS
+    where = ["status = 'WAITING_FOR_REVIEW'",
+             "COALESCE(updated_at, created_at, 0) <= %s"]
+    params: list[Any] = [cutoff]
+    if task_id:
+        where.append("task_id = %s")
+        params.append(task_id)
+    if project_id:
+        where.append("project_id = %s")
+        params.append(project_id)
+    rows = engine.fetchall(
+        "SELECT task_id, project_id, form_id, form_version, phase, "
+        "COALESCE(updated_at, created_at, 0) AS updated_at FROM tasks "
+        f"WHERE {' AND '.join(where)} ORDER BY task_id",
+        tuple(params),
+    )
+    stuck: list[dict[str, Any]] = []
+    for task in rows:
+        try:
+            form = _recorded_form(engine, task)
+        except ValueError:
+            continue  # unrecorded form: not this check's defect to surface
+        missing = _required_artifacts_for_phase(
+            engine, task["task_id"], form, task["phase"])["missing"]
+        if missing:
+            stuck.append({
+                "task_id": task["task_id"],
+                "phase": task["phase"],
+                "missing": missing,
+                "updated_at": int(task["updated_at"] or 0),
+            })
+    return stuck
+
 
 def wake_needed(engine: Engine, role: str, task_id: str | None = None,
                 agent_id: str | None = None) -> dict[str, Any]:
@@ -129,4 +184,22 @@ def wake_needed(engine: Engine, role: str, task_id: str | None = None,
             reasons.append(
                 f"{row['n']} unrecorded review slot(s) awaiting "
                 "record_review (review-subagent may have finished)")
+    # Stuck WAITING_FOR_REVIEW + missing required artifact: plane owns
+    # routing/surfacing, worker owns producing what it can — neither
+    # may idle waiting on the other.
+    if role in ("plane", "worker") and not held_on_paused_node:
+        if role == "worker" and full_task_id is None:
+            stuck = []
+        else:
+            stuck = stuck_waiting_missing(engine, task_id=full_task_id)
+        for item in stuck:
+            owner = ("route a directive to the live worker naming it "
+                     "(human-owned: surface to human)"
+                     if role == "plane" else
+                     "submit it if you can produce it, else send_inbox "
+                     "naming the human/plane-owned item")
+            reasons.append(
+                f"task {item['task_id']} WAITING_FOR_REVIEW at "
+                f"{item['phase']} missing required artifact(s): "
+                f"{', '.join(item['missing'])} — {owner}")
     return {"needed": bool(reasons), "reasons": reasons}

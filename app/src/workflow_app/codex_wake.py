@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import logging
 import re
+import zlib
 import shutil
 import subprocess
 from typing import Any, Callable
@@ -48,8 +49,9 @@ from workflow_app.roles import agent_live
 
 WAKE_MESSAGE = (
     "workflow wake: pull get_notices and get_inbox, act on pending "
-    "(incl. recording any finished review-subagent verdict), "
-    "ack what you acted on"
+    "(incl. recording any finished review-subagent verdict and "
+    "routing/submitting any missing required artifact on a "
+    "WAITING_FOR_REVIEW task), ack what you acted on"
 )
 QUEUE_TIMEOUT_SECONDS = 30
 MAX_QUEUE_FAILURES = 5
@@ -72,6 +74,9 @@ _WAKE_KEY_V2_RE = re.compile(
 _WAKE_KEY_V3_RE = re.compile(
     r"^v3\|n(\d+)\|i(\d+)\|c(\d+)\|r(\d+)\|p[01]h[01]$"
 )
+_WAKE_KEY_V4_RE = re.compile(
+    r"^v4\|n(\d+)\|i(\d+)\|c(\d+)\|r(\d+)\|a(\d+)\|p[01]h[01]$"
+)
 _WAKE_KEY_V1_RE = re.compile(
     r"^n\d+:(None|\d+)\|i\d+:(None|\d+)\|c([01])\|p[01]h[01]$"
 )
@@ -80,7 +85,7 @@ _WAKE_KEY_V1_RE = re.compile(
 def _previous_wake_marks(raw_key: Any) -> tuple[int, int, int, int]:
     """Return last-delivered notice/inbox/claim/review high-water marks."""
     key = str(raw_key or "")
-    match = _WAKE_KEY_V3_RE.match(key)
+    match = _WAKE_KEY_V4_RE.match(key) or _WAKE_KEY_V3_RE.match(key)
     if match:
         return tuple(int(match.group(i)) for i in (1, 2, 3, 4))  # type: ignore[return-value]
     match = _WAKE_KEY_V2_RE.match(key)
@@ -201,8 +206,27 @@ def _pending(engine: Engine, agent: dict[str, Any],
             )
         review_max = int((row or {}).get("max_id") or 0)
 
+    # Stuck WAITING_FOR_REVIEW + missing required artifact (plane
+    # routes/surfaces, worker produces): digest of task/phase/missing/
+    # updated_at so one wake per stuck state, re-armed when it changes.
+    stuck_digest = 0
+    if role in ("plane", "worker") and not held_on_paused:
+        from workflow_app.wake import stuck_waiting_missing
+
+        stuck = stuck_waiting_missing(
+            engine,
+            project_id=project_id if role == "plane" else None,
+            task_id=task_id if role == "worker" else None,
+            now=now,
+        ) if role == "plane" or task_id else []
+        if stuck:
+            raw = ";".join(
+                f"{i['task_id']}:{i['phase']}:{','.join(i['missing'])}"
+                f":{i['updated_at']}" for i in stuck)
+            stuck_digest = zlib.crc32(raw.encode()) or 1
+
     needed = bool(notices["n"] or inbox["n"] or claim_max or review_max
-                  or pause_wake)
+                  or stuck_digest or pause_wake)
     if held_on_paused:
         # Wound down already; only the resume queues (pause_wake is
         # False here by construction, pending rows wait for resume).
@@ -215,6 +239,7 @@ def _pending(engine: Engine, agent: dict[str, Any],
         "inbox_max": int(inbox["max_id"] or 0),
         "claim_max": claim_max,
         "review_max": review_max,
+        "stuck_digest": stuck_digest,
         "paused": paused,
         "held": held,
     }
@@ -281,10 +306,11 @@ def queue_codex_wakes(
             agent.get("wake_pending_key")
         )
         signature = (
-            f"v3|n{max(prev_notice, pending['notice_max'])}"
+            f"v4|n{max(prev_notice, pending['notice_max'])}"
             f"|i{max(prev_inbox, pending['inbox_max'])}"
             f"|c{max(prev_claim, pending['claim_max'])}"
             f"|r{max(prev_review, pending['review_max'])}"
+            f"|a{pending['stuck_digest']}"
             f"|p{int(pending['paused'])}h{int(pending['held'])}"
         )
         same_signature = agent.get("wake_pending_key") == signature
