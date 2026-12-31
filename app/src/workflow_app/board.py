@@ -504,7 +504,7 @@ def _artifact_slot_view_html(slot: ArtifactSlotView, task_id: str) -> tuple[str,
     size_chip = (
         f' <span class="art-size{" art-over" if size and size > 8000 else ""}">'
         f'{size:,}/8,000 chars</span>'
-    ) if size is not None else ""
+    ) if size is not None and slot.show_size else ""
     extra = size_chip
     if state == ART_FRESH:
         extra = (

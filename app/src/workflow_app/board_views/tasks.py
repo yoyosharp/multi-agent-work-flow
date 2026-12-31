@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -722,11 +723,15 @@ def build_task_detail(
             live_worker_owns=live_worker is not None,
         )
 
-        detail_artifact_slots: list[ArtifactSlotView] = []
-        for phase in sequence.phases:
-            for slot in phase.artifact_slots:
-                slot.show_phase = True
-                detail_artifact_slots.append(slot)
+        # Danh sách phẳng hiển thị nhãn phase nhưng không hiện kích thước
+        # (legacy không chọn size_chars ở danh sách phẳng); slot trong modal
+        # giữ show_phase=False, show_size=True. Sao chép thay vì sửa trực
+        # tiếp để không ảnh hưởng slot dùng chung.
+        detail_artifact_slots: list[ArtifactSlotView] = [
+            replace(slot, show_phase=True, show_size=False)
+            for phase in sequence.phases
+            for slot in phase.artifact_slots
+        ]
         extra_artifacts = [
             artifact
             for phase in sequence.phases

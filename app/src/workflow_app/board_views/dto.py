@@ -177,6 +177,7 @@ class ArtifactSlotView(ViewModel):
     required: bool = True
     upcoming: bool = False
     show_phase: bool = False
+    show_size: bool = True
     area_id: str | None = None
     area_type: str = IMPLICIT_AREA_TYPE
     track_id: str | None = None
