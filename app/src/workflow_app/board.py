@@ -2715,6 +2715,25 @@ def _token_rows(engine: Engine, since_epoch: int | None) -> list[dict[str, Any]]
             GROUP BY day_epoch ORDER BY day_epoch""", params)
 
 
+def _token_category_rows(engine: Engine, since_epoch: int | None) -> list[dict[str, Any]]:
+    """Per-category (workflow/classifier) token aggregates."""
+    exists = engine.fetchone(
+        "SELECT 1 AS ok FROM information_schema.columns "
+        "WHERE table_name = 'token_usage' AND column_name = 'category'")
+    if exists is None:
+        return []
+    where = "WHERE day_epoch >= %s" if since_epoch is not None else ""
+    params = [since_epoch] if since_epoch is not None else []
+    return engine.fetchall(
+        f"""SELECT category, SUM(calls) AS calls, SUM(fresh) AS fresh,
+                   SUM(cache_read) AS cache_read,
+                   SUM(cache_creation) AS cache_creation,
+                   SUM(output_tokens) AS output_tokens,
+                   SUM(cold_miss_calls) AS cold_miss_calls
+            FROM token_usage {where}
+            GROUP BY category ORDER BY category""", params)
+
+
 def _summary_data(engine: Engine, days: int | None) -> dict[str, Any]:
     now = now_epoch()
     since = now - days * 86400 if days else None
@@ -2765,7 +2784,28 @@ def _summary_data(engine: Engine, days: int | None) -> dict[str, Any]:
             if gates and gates.get("oldest") else None),
         "workers": workers, "fresh_today": fresh_today,
         "token_days": token_days, "trend": trend, "projects": projects,
+        "token_categories": _token_category_rows(engine, since),
     }
+
+
+def _token_category_line(rows: list[dict[str, Any]]) -> str:
+    if not rows:
+        return ""
+    from workflow_app.tokens import summarize_categories
+    summary = summarize_categories(rows)
+    parts = []
+    for cat in ("workflow", "classifier"):
+        agg = summary[cat]
+        if not agg["calls"]:
+            continue
+        parts.append(
+            f"{cat}: {_fmt_tokens(agg['input_all'])} input-all, "
+            f"{agg['cache_ratio']:.1%} cache-read, "
+            f"{agg['cold_miss_calls']} cold misses, "
+            f"{agg['cost_share']:.1%} cost-weighted share")
+    if not parts:
+        return ""
+    return f'<p class="supporting">{" · ".join(parts)}</p>'
 
 
 def _summary_html(engine: Engine, query: dict[str, list[str]]) -> str:
@@ -2840,6 +2880,7 @@ def _summary_html(engine: Engine, query: dict[str, list[str]]) -> str:
             f'output {_fmt_tokens(totals["output_tokens"])} · '
             f'{totals["calls"]} calls · idle floor '
             f'{_fmt_tokens(idle_floor)} fresh/day (lowest day in range)</p>'
+            + _token_category_line(data.get("token_categories") or [])
             + token_bars)
     else:
         token_panel = ('<p class="supporting">No token usage collected yet — '

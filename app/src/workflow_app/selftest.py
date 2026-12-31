@@ -272,12 +272,36 @@ def _parse_pytest_tail(output: str) -> dict[str, Any]:
     passed = re.search(r"(\d+) passed", output)
     failed = re.search(r"(\d+) failed", output)
     skipped = re.search(r"(\d+) skipped", output)
+    # Full failure list: the last-5-lines tail hid failures beyond it
+    # (2026-12-28 fix8 report: a 5th failure invisible in the tail).
+    failures = [line.strip() for line in output.splitlines()
+                if line.startswith("FAILED ")]
+    errors = [line.strip() for line in output.splitlines()
+              if line.startswith("ERROR ")]
     return {
         "passed": int(passed.group(1)) if passed else 0,
         "failed": int(failed.group(1)) if failed else 0,
         "skipped": int(skipped.group(1)) if skipped else 0,
+        "failures": failures,
+        "errors": errors,
         "tail": output.strip().splitlines()[-5:] if output.strip() else [],
     }
+
+
+def _selftest_env(scratch_dsn: str) -> dict[str, str]:
+    """Subprocess env for the suite: no live .env / shell workflow
+    config leaks in. Every WORKFLOW_* key is dropped (harness, ports,
+    run dir, spawn settings — a live WORKFLOW_HARNESS=claude made
+    test_adoption fail on a healthy package), the db parts are dropped,
+    then only the scratch DSN + absent dotenv are set."""
+    import os
+
+    env = {k: v for k, v in os.environ.items()
+           if not k.upper().startswith("WORKFLOW_")
+           and k.lower() not in {"db_url", "db_username", "db_password"}}
+    env["WORKFLOW_DOTENV_PATH"] = "/nonexistent/workflow-selftest.env"
+    env["WORKFLOW_DB_DSN"] = scratch_dsn
+    return env
 
 
 def _run_pytest(app_dir: Path, scratch_dsn: str) -> dict[str, Any]:
@@ -290,15 +314,7 @@ def _run_pytest(app_dir: Path, scratch_dsn: str) -> dict[str, Any]:
     WORKFLOW_DOTENV_PATH points at an absent file. Without this, the
     suite's destructive schema fixtures run against the real DB on any
     machine with a real .env."""
-    import os
-
-    env = dict(os.environ)
-    db_part_keys = {"db_url", "db_username", "db_password"}
-    for key in list(env):
-        if key.lower() in db_part_keys:
-            env.pop(key, None)
-    env["WORKFLOW_DOTENV_PATH"] = "/nonexistent/workflow-selftest.env"
-    env["WORKFLOW_DB_DSN"] = scratch_dsn
+    env = _selftest_env(scratch_dsn)
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", str(app_dir / "tests"), "-q"],
         cwd=str(app_dir), env=env, capture_output=True, text=True, timeout=600,

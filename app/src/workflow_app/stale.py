@@ -230,19 +230,21 @@ def park_task(
 def resume_task(
     engine: Engine, task_id: str, actor: str = "human"
 ) -> dict[str, Any]:
-    """Touch a parked task: status back to the phase-derived status,
-    last_action_at stamped. A non-parked task is just touched."""
+    """Resume a parked task: status back to the phase-derived status.
+    Resume is a board/human lifecycle action, not task action — it does
+    NOT stamp last_action_at (idle clock keeps last real action; audit
+    updated_at bumps and mark_stale_tasks graces on it). Non-parked:
+    no-op (touch_task is the stamping path)."""
     use_actor(actor)
     task = _task(engine, task_id)
     if task["status"] != PARKED_STATUS:
-        touch_task(engine, task_id, actor)
-        return _task(engine, task_id)
+        return task
     derived = phase_derived_status(engine, task)
     with engine.transaction():
         moved = engine.execute(
-            "UPDATE tasks SET status = %s, last_action_at = %s "
+            "UPDATE tasks SET status = %s "
             "WHERE task_id = %s AND status = 'ON_STALE'",
-            (derived, now_epoch(), task_id),
+            (derived, task_id),
         )
         if moved == 0:
             raise ValueError(
@@ -265,7 +267,6 @@ def touch_task(engine: Engine, task_id: str, actor: str | None = None) -> None:
         return
     if task["status"] == PARKED_STATUS:
         resume_task(engine, task_id, actor or "human")
-        return
     engine.execute(
         "UPDATE tasks SET last_action_at = %s WHERE task_id = %s",
         (now_epoch(), task_id),
@@ -281,7 +282,11 @@ def mark_stale_tasks(engine: Engine, now: int | None = None) -> list[str]:
     use_actor("system")
     now = now if now is not None else now_epoch()
     candidates = engine.fetchall(
-        """SELECT task_id, project_id, status, last_action_at FROM tasks
+        """SELECT task_id, project_id, status, last_action_at,
+                  (SELECT MAX(created_at) FROM audit_trail
+                   WHERE entity='task' AND entity_id=tasks.task_id
+                     AND action LIKE 'resume:%%') AS resumed_at
+           FROM tasks
            WHERE status = ANY(%s) AND last_action_at IS NOT NULL
            ORDER BY last_action_at""",
         (list(ELIGIBLE_STATUSES),),
@@ -292,7 +297,10 @@ def mark_stale_tasks(engine: Engine, now: int | None = None) -> list[str]:
         project_id = task.get("project_id")
         if project_id not in thresholds:
             thresholds[project_id] = stale_after_days(engine, project_id)
-        idle_seconds = now - int(task["last_action_at"])
+        # Grace: resumed task keeps old last_action_at; resume audit
+        # time floors idle so it is not instantly re-parked.
+        idle_seconds = now - max(int(task["last_action_at"]),
+                                 int(task.get("resumed_at") or 0))
         if idle_seconds < thresholds[project_id] * 86400:
             continue
         if live_claim(engine, task["task_id"]) is not None:

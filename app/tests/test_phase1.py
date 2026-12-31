@@ -270,6 +270,15 @@ def test_migrations_roll_forward_and_back() -> None:
         assert "0043_feature_v3_plan_review_gate" in applied_migrations(engine)
         assert "0044_async_review_dispatch_template" in applied_migrations(engine)
         assert "0045_v706_fix1_templates" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0054_eta_wake_actor_handoff_token_category")
+        rollback_migration(engine, MIGRATIONS_DIR, "0053_instruction_parallel_review_missing_artifact")
+        rollback_migration(engine, MIGRATIONS_DIR, "0052_review_wake_fail_route_spawn_boundary")
+        rollback_migration(engine, MIGRATIONS_DIR, "0051_cleanup_convention_templates_forms")
+        rollback_migration(engine, MIGRATIONS_DIR, "0050_bugfix_review_v3_plane_intake_charter")
+        rollback_migration(engine, MIGRATIONS_DIR, "0049_feature_v4_plane_intake_charter")
+        rollback_migration(engine, MIGRATIONS_DIR, "0048_neutralize_template_codenames")
+        rollback_migration(engine, MIGRATIONS_DIR, "0047_close_semantics")
+        rollback_migration(engine, MIGRATIONS_DIR, "0046_phase_reference_cleanup")
         rollback_migration(engine, MIGRATIONS_DIR, "0045_v706_fix1_templates")
         rollback_migration(engine, MIGRATIONS_DIR,
                            "0044_async_review_dispatch_template")
@@ -341,6 +350,15 @@ def test_migrations_roll_forward_and_back() -> None:
             "0043_feature_v3_plan_review_gate",
             "0044_async_review_dispatch_template",
             "0045_v706_fix1_templates",
+            "0046_phase_reference_cleanup",
+            "0047_close_semantics",
+            "0048_neutralize_template_codenames",
+            "0049_feature_v4_plane_intake_charter",
+            "0050_bugfix_review_v3_plane_intake_charter",
+            "0051_cleanup_convention_templates_forms",
+            "0052_review_wake_fail_route_spawn_boundary",
+            "0053_instruction_parallel_review_missing_artifact",
+            "0054_eta_wake_actor_handoff_token_category",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)

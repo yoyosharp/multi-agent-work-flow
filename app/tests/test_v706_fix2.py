@@ -352,5 +352,7 @@ def test_codex_wake_still_reaches_waiting_plane_with_stale_heartbeat(
         "workflow wake: pull get_notices and get_inbox, act on pending "
         "(incl. recording any finished review-subagent verdict and "
         "routing/submitting any missing required artifact on a "
-        "WAITING_FOR_REVIEW task), ack what you acted on",
+        "WAITING_FOR_REVIEW task; ETA wake point due => check the "
+        "awaited result, extend heartbeat eta_seconds if still running), "
+        "ack what you acted on",
     ]

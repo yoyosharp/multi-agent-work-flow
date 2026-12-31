@@ -1157,7 +1157,9 @@ def record_review(
 
 def heartbeat(engine: Engine, agent_id: str | None = None,
               held: bool | None = None, handoff: str | None = None,
-              successor_note: str | None = None) -> dict[str, Any]:
+              successor_note: str | None = None,
+              eta_seconds: int | None = None,
+              awaiting: str | None = None) -> dict[str, Any]:
     """Record a heartbeat (any registered agent).
 
     Updates last_heartbeat to now. An unregistered agent must register
@@ -1180,6 +1182,23 @@ def heartbeat(engine: Engine, agent_id: str | None = None,
             f"no such agent: {agent_id!r} (register via register_agent first)"
         )
     now = now_epoch()
+    if eta_seconds is not None:
+        from workflow_app.wake import ETA_MAX_SECONDS
+        if eta_seconds < 0 or eta_seconds > ETA_MAX_SECONDS:
+            raise ValueError(
+                f"eta_seconds must be 0..{ETA_MAX_SECONDS} "
+                "(0 clears the ETA wake point)")
+        if eta_seconds == 0:
+            engine.execute(
+                "UPDATE agents SET wake_eta_at = NULL, "
+                "wake_awaiting = NULL, wake_eta_set_at = NULL "
+                "WHERE agent_id = %s", (agent_id,))
+        else:
+            engine.execute(
+                "UPDATE agents SET wake_eta_at = %s, wake_awaiting = %s, "
+                "wake_eta_set_at = %s WHERE agent_id = %s",
+                (now + int(eta_seconds), (awaiting or "").strip() or None,
+                 now, agent_id))
     if held is None:
         engine.execute(
             "UPDATE agents SET last_heartbeat = %s WHERE agent_id = %s",
@@ -1198,7 +1217,8 @@ def heartbeat(engine: Engine, agent_id: str | None = None,
             (now, agent_id),
         )
     row = engine.fetchone(
-        """SELECT agent_id, role, task_id, node_id, last_heartbeat, held_at
+        """SELECT agent_id, role, task_id, node_id, last_heartbeat, held_at,
+                  wake_eta_at, wake_awaiting
            FROM agents WHERE agent_id = %s""",
         (agent_id,),
     )

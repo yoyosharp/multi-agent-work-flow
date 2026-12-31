@@ -865,6 +865,11 @@ def agent_live(
         return True
     if _signal_fresh(worklog_at, now_value, stale_after):
         return True
+    # Registered ETA wake point: a declared long-running wait is
+    # liveness evidence until ETA + backoff horizon, not death.
+    eta_at = row.get("wake_eta_at")
+    if eta_at and now_value <= int(eta_at) + 3600:
+        return True
     if local_node_id is not None:
         row_node = row.get("node_id")
         if row_node is not None and str(row_node) != str(local_node_id):

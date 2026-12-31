@@ -37,6 +37,52 @@ from workflow_app.guard import _resolve_task_id
 # owns producing what it can. Same threshold as the review reminder.
 STUCK_WAITING_AFTER_SECONDS = 180
 
+# ETA wake registration (2026-12-31 ruling): an agent submitting a
+# parallel have-to-wait task registers its expected completion via
+# heartbeat(eta_seconds=..., awaiting=<artifact/label>). At ETA+grace
+# the tick nudges it if the awaited artifact still does not exist;
+# a little-late completion is not a failure — nudges re-arm with
+# backoff (grace, then +3m, +10m, +30m, hourly) and the agent extends
+# the ETA by heartbeat while still running. A registered ETA also
+# counts as liveness evidence (agent_live), so a long-running agent
+# is not mistaken for a dead one.
+ETA_GRACE_SECONDS = 60
+ETA_BACKOFF_SECONDS = (60, 240, 840, 2640)  # cumulative past ETA
+ETA_MAX_SECONDS = 4 * 3600
+
+
+def eta_bucket(eta_at: Any, now: int | None = None) -> int:
+    """0 = not due; else 1..len(backoff)+1, rising as backoff points
+    pass. Bucket change is the re-nudge signal (signature component)."""
+    if not eta_at:
+        return 0
+    overdue = (now_epoch() if now is None else now) - int(eta_at)
+    if overdue < ETA_GRACE_SECONDS:
+        return 0
+    return sum(1 for point in ETA_BACKOFF_SECONDS if overdue >= point)
+
+
+def eta_due(engine: Engine, agent: dict[str, Any],
+            now: int | None = None) -> dict[str, Any] | None:
+    """Due ETA for this agent row, or None. Clears itself (returns
+    None) when the awaited artifact now exists on the agent's task."""
+    eta_at = agent.get("wake_eta_at")
+    bucket = eta_bucket(eta_at, now)
+    if not bucket:
+        return None
+    awaiting = str(agent.get("wake_awaiting") or "").strip()
+    task_id = agent.get("task_id")
+    if awaiting and task_id:
+        row = engine.fetchone(
+            "SELECT COUNT(*) AS n FROM artifacts "
+            "WHERE task_id = %s AND name = %s",
+            (task_id, awaiting))
+        if (row or {}).get("n"):
+            return None  # awaited artifact arrived; no nudge
+    return {"eta_at": int(eta_at), "awaiting": awaiting or None,
+            "bucket": bucket,
+            "overdue_seconds": (now_epoch() if now is None else now) - int(eta_at)}
+
 
 def stuck_waiting_missing(
     engine: Engine,
@@ -184,6 +230,21 @@ def wake_needed(engine: Engine, role: str, task_id: str | None = None,
             reasons.append(
                 f"{row['n']} unrecorded review slot(s) awaiting "
                 "record_review (review-subagent may have finished)")
+    # ETA wake point passed (+grace/backoff) and awaited artifact
+    # still missing: nudge the waiter to check/extend/escalate.
+    if agent_id and not held_on_paused_node:
+        agent = engine.fetchone(
+            "SELECT agent_id, task_id, wake_eta_at, wake_awaiting "
+            "FROM agents WHERE agent_id = %s", (agent_id,))
+        due = eta_due(engine, agent) if agent else None
+        if due:
+            reasons.append(
+                f"ETA wake point passed ({due['overdue_seconds']}s "
+                f"overdue, backoff step {due['bucket']}) awaiting "
+                f"{due['awaiting'] or 'parallel result'} — check for "
+                "the result; still running => extend via "
+                "heartbeat(eta_seconds=...), done => act on it, "
+                "stuck => surface/escalate")
     # Stuck WAITING_FOR_REVIEW + missing required artifact: plane owns
     # routing/surfacing, worker owns producing what it can — neither
     # may idle waiting on the other.

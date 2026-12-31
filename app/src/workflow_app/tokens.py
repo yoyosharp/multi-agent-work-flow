@@ -1,5 +1,17 @@
 """Token-usage collector: harness transcripts -> token_usage aggregates.
 
+Calculation (2026-12-31 redesign, CommandCode billing shape):
+INPUT ALL = uncached + cache-read + cache-write; cost is
+cost-weighted per class — cost = (uncached*input_rate +
+cache_read*cache_read_rate + cache_write*cache_write_rate +
+output*output_rate)/1M, peak windows multiply rates. Cache-read is
+~2% of the input rate on DeepSeek Flash, so a raw token/cache ratio
+misstates spend; cold misses (cache_read=0 on a large input) are
+counted separately. Classifier traffic (DeepSeek-route classified
+requests) is its own category, never ignored or folded into
+workflow. Provider/gateway accounting remains billing ground truth;
+transcript fields are the per-class inputs to the same formula.
+
 Ground truth is the harness transcript (design Layer 3 Q2). Claude
 transcripts (~/.claude/projects/**/*.jsonl) carry per-message usage;
 the collector dedupes by message id, aggregates per (session, day),
@@ -22,6 +34,63 @@ from workflow_app.db import Engine, use_actor
 
 HEARTBEAT_BYTE_CAP = 8 * 1024 * 1024
 
+# Relative rate weights (input rate = 1.0). Defaults from CommandCode
+# DeepSeek Flash: cache-read 2% of input, output 4x input; cache-write
+# 1.25x (Luna shape; DeepSeek lists no cache-write rate).
+RATE_WEIGHTS = {"uncached": 1.0, "cache_read": 0.02,
+                "cache_write": 1.25, "output": 4.0}
+CATEGORIES = ("workflow", "classifier")
+
+
+def categorize(model: str | None, row: dict[str, Any] | None = None) -> str:
+    """Classifier is a category, not noise: DeepSeek-route classified
+    requests and anything explicitly labelled classifier."""
+    text = " ".join(str(x or "") for x in (
+        model, (row or {}).get("type"), (row or {}).get("category"))).lower()
+    if "classifier" in text or "deepseek" in text:
+        return "classifier"
+    return "workflow"
+
+
+def cost_weighted(usage: dict[str, Any], *, peak: bool = False,
+                  weights: dict[str, float] | None = None) -> float:
+    """Cost-weighted input-equivalent tokens for one usage bucket.
+    Accepts transcript names (fresh/cache_read/cache_creation/
+    output_tokens) or provider names (uncached/cache_write/output).
+    Peak multiplies every rate (CommandCode peak = 2x)."""
+    w = {**RATE_WEIGHTS, **(weights or {})}
+    uncached = usage.get("uncached", usage.get("fresh", 0)) or 0
+    cache_read = usage.get("cache_read", 0) or 0
+    cache_write = usage.get("cache_write",
+                            usage.get("cache_creation", 0)) or 0
+    output = usage.get("output", usage.get("output_tokens", 0)) or 0
+    total = (uncached * w["uncached"] + cache_read * w["cache_read"]
+             + cache_write * w["cache_write"] + output * w["output"])
+    return total * (2.0 if peak else 1.0)
+
+
+def summarize_categories(rows: list[dict[str, Any]], *,
+                         peak: bool = False) -> dict[str, Any]:
+    """Per-category totals + cost-weighted share + cold misses.
+    Rows carry category/calls/fresh/cache_read/cache_creation/
+    output_tokens (cold_miss_calls optional)."""
+    out: dict[str, Any] = {}
+    for cat in CATEGORIES:
+        sel = [r for r in rows if (r.get("category") or "workflow") == cat]
+        agg = {k: sum(int(r.get(k) or 0) for r in sel) for k in
+               ("calls", "fresh", "cache_read", "cache_creation",
+                "output_tokens", "cold_miss_calls")}
+        agg["input_all"] = agg["fresh"] + agg["cache_read"] + agg["cache_creation"]
+        agg["cache_ratio"] = (agg["cache_read"] / agg["input_all"]
+                              if agg["input_all"] else 0.0)
+        agg["cost_weighted"] = cost_weighted(agg, peak=peak)
+        out[cat] = agg
+    total_cost = sum(v["cost_weighted"] for v in out.values()) or 1.0
+    for agg in out.values():
+        agg["cost_share"] = agg["cost_weighted"] / total_cost
+    out["total_cost_weighted"] = total_cost if rows else 0.0
+    return out
+
 
 def _day_epoch(timestamp: str | None, fallback_mtime: float) -> int:
     if timestamp:
@@ -39,13 +108,13 @@ def _day_epoch(timestamp: str | None, fallback_mtime: float) -> int:
     return int(day.timestamp())
 
 
-def parse_claude_transcript(path: Path) -> dict[tuple[str, int], dict[str, Any]]:
-    """Aggregate one transcript per (session_id, day_epoch).
+def parse_claude_transcript(path: Path) -> dict[tuple[str, int, str], dict[str, Any]]:
+    """Aggregate one transcript per (session_id, day_epoch, category).
 
     Dedupes repeated usage lines by message id (first wins). Lines
     without usage are ignored; a malformed line never aborts the file.
     """
-    aggregates: dict[tuple[str, int], dict[str, Any]] = {}
+    aggregates: dict[tuple[str, int, str], dict[str, Any]] = {}
     seen_messages: set[str] = set()
     fallback_mtime = path.stat().st_mtime
     with path.open(encoding="utf-8", errors="replace") as handle:
@@ -72,9 +141,11 @@ def parse_claude_transcript(path: Path) -> dict[tuple[str, int], dict[str, Any]]
                 seen_messages.add(str(message_id))
             session_id = str(row.get("sessionId") or path.stem)
             day = _day_epoch(row.get("timestamp"), fallback_mtime)
-            bucket = aggregates.setdefault((session_id, day), {
-                "cwd": row.get("cwd"), "calls": 0, "fresh": 0,
-                "cache_read": 0, "cache_creation": 0, "output_tokens": 0,
+            category = categorize(message.get("model"), row)
+            bucket = aggregates.setdefault((session_id, day, category), {
+                "cwd": row.get("cwd"), "category": category, "calls": 0,
+                "fresh": 0, "cache_read": 0, "cache_creation": 0,
+                "output_tokens": 0, "cold_miss_calls": 0,
             })
             if not bucket.get("cwd") and row.get("cwd"):
                 bucket["cwd"] = row["cwd"]
@@ -84,6 +155,9 @@ def parse_claude_transcript(path: Path) -> dict[tuple[str, int], dict[str, Any]]
             bucket["cache_creation"] += int(
                 usage.get("cache_creation_input_tokens") or 0)
             bucket["output_tokens"] += int(usage.get("output_tokens") or 0)
+            if not usage.get("cache_read_input_tokens") and \
+                    int(usage.get("input_tokens") or 0) > 0:
+                bucket["cold_miss_calls"] += 1
     return aggregates
 
 
@@ -156,22 +230,25 @@ def collect_tokens(
         spent += stat.st_size
         report["bytes_parsed"] += stat.st_size
         with engine.transaction():
-            for (session_id, day), bucket in aggregates.items():
+            for (session_id, day, category), bucket in aggregates.items():
                 project_id = _project_for_cwd(engine, node_id, bucket.get("cwd"))
                 engine.execute(
                     """INSERT INTO token_usage
                          (node_id, harness, session_id, project_id, day_epoch,
-                          calls, fresh, cache_read, cache_creation, output_tokens)
-                       VALUES (%s, 'claude', %s, %s, %s, %s, %s, %s, %s, %s)
-                       ON CONFLICT (node_id, harness, session_id, day_epoch)
+                          category, calls, fresh, cache_read, cache_creation,
+                          output_tokens, cold_miss_calls)
+                       VALUES (%s, 'claude', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                       ON CONFLICT (node_id, harness, session_id, day_epoch, category)
                        DO UPDATE SET project_id = EXCLUDED.project_id,
                          calls = EXCLUDED.calls, fresh = EXCLUDED.fresh,
                          cache_read = EXCLUDED.cache_read,
                          cache_creation = EXCLUDED.cache_creation,
-                         output_tokens = EXCLUDED.output_tokens""",
-                    (node_id, session_id, project_id, day, bucket["calls"],
-                     bucket["fresh"], bucket["cache_read"],
-                     bucket["cache_creation"], bucket["output_tokens"]),
+                         output_tokens = EXCLUDED.output_tokens,
+                         cold_miss_calls = EXCLUDED.cold_miss_calls""",
+                    (node_id, session_id, project_id, day, category,
+                     bucket["calls"], bucket["fresh"], bucket["cache_read"],
+                     bucket["cache_creation"], bucket["output_tokens"],
+                     bucket["cold_miss_calls"]),
                 )
                 report["rows_upserted"] += 1
             engine.execute(

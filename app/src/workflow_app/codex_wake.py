@@ -51,7 +51,9 @@ WAKE_MESSAGE = (
     "workflow wake: pull get_notices and get_inbox, act on pending "
     "(incl. recording any finished review-subagent verdict and "
     "routing/submitting any missing required artifact on a "
-    "WAITING_FOR_REVIEW task), ack what you acted on"
+    "WAITING_FOR_REVIEW task; ETA wake point due => check the "
+    "awaited result, extend heartbeat eta_seconds if still running), "
+    "ack what you acted on"
 )
 QUEUE_TIMEOUT_SECONDS = 30
 MAX_QUEUE_FAILURES = 5
@@ -77,6 +79,9 @@ _WAKE_KEY_V3_RE = re.compile(
 _WAKE_KEY_V4_RE = re.compile(
     r"^v4\|n(\d+)\|i(\d+)\|c(\d+)\|r(\d+)\|a(\d+)\|p[01]h[01]$"
 )
+_WAKE_KEY_V5_RE = re.compile(
+    r"^v5\|n(\d+)\|i(\d+)\|c(\d+)\|r(\d+)\|a(\d+)\|e(\d+)\|p[01]h[01]$"
+)
 _WAKE_KEY_V1_RE = re.compile(
     r"^n\d+:(None|\d+)\|i\d+:(None|\d+)\|c([01])\|p[01]h[01]$"
 )
@@ -85,7 +90,8 @@ _WAKE_KEY_V1_RE = re.compile(
 def _previous_wake_marks(raw_key: Any) -> tuple[int, int, int, int]:
     """Return last-delivered notice/inbox/claim/review high-water marks."""
     key = str(raw_key or "")
-    match = _WAKE_KEY_V4_RE.match(key) or _WAKE_KEY_V3_RE.match(key)
+    match = (_WAKE_KEY_V5_RE.match(key) or _WAKE_KEY_V4_RE.match(key)
+             or _WAKE_KEY_V3_RE.match(key))
     if match:
         return tuple(int(match.group(i)) for i in (1, 2, 3, 4))  # type: ignore[return-value]
     match = _WAKE_KEY_V2_RE.match(key)
@@ -225,8 +231,17 @@ def _pending(engine: Engine, agent: dict[str, Any],
                 f":{i['updated_at']}" for i in stuck)
             stuck_digest = zlib.crc32(raw.encode()) or 1
 
+    # ETA wake point due (+grace/backoff bucket): nudge the waiter.
+    eta_digest = 0
+    if not held_on_paused:
+        from workflow_app.wake import eta_due
+        due = eta_due(engine, agent, now=now)
+        if due:
+            eta_digest = zlib.crc32(
+                f"{agent['agent_id']}:{due['eta_at']}:{due['bucket']}"
+                .encode()) or 1
     needed = bool(notices["n"] or inbox["n"] or claim_max or review_max
-                  or stuck_digest or pause_wake)
+                  or stuck_digest or eta_digest or pause_wake)
     if held_on_paused:
         # Wound down already; only the resume queues (pause_wake is
         # False here by construction, pending rows wait for resume).
@@ -240,6 +255,7 @@ def _pending(engine: Engine, agent: dict[str, Any],
         "claim_max": claim_max,
         "review_max": review_max,
         "stuck_digest": stuck_digest,
+        "eta_digest": eta_digest,
         "paused": paused,
         "held": held,
     }
@@ -306,11 +322,11 @@ def queue_codex_wakes(
             agent.get("wake_pending_key")
         )
         signature = (
-            f"v4|n{max(prev_notice, pending['notice_max'])}"
+            f"v5|n{max(prev_notice, pending['notice_max'])}"
             f"|i{max(prev_inbox, pending['inbox_max'])}"
             f"|c{max(prev_claim, pending['claim_max'])}"
             f"|r{max(prev_review, pending['review_max'])}"
-            f"|a{pending['stuck_digest']}"
+            f"|a{pending['stuck_digest']}|e{pending['eta_digest']}"
             f"|p{int(pending['paused'])}h{int(pending['held'])}"
         )
         same_signature = agent.get("wake_pending_key") == signature

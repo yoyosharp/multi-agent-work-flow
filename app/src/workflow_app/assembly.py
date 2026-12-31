@@ -49,7 +49,7 @@ ROLE_TOOLS: dict[str, list[str]] = {
         "ack_notice(notice addressed to the plane; bulk by notice_type/before)",
         "resolve_slot(task, Q/D/F, ref, outcome) — decisiveness attempts/resolutions/escalations",
         "node_pause(paused) — pause/resume this node cleanly (update / shutdown)",
-        "heartbeat(held) — report held when the node is paused",
+        "heartbeat(held, eta_seconds, awaiting) — held report; ETA wake point for parallel waits",
     ],
     "worker": [
         "claim(task, phase, worker)",
@@ -57,7 +57,7 @@ ROLE_TOOLS: dict[str, list[str]] = {
         "log_work",
         "send_inbox",
         "ask_qa",
-        "heartbeat(held) — node_paused rides the response; held=true reports wind-down done",
+        "heartbeat(held, eta_seconds, awaiting) — node_paused in response; ETA wake point",
         "liveness",
         "ack_decision(decision)",
         "ack_notice(notice addressed to the worker; bulk by notice_type/before)",

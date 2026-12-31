@@ -1005,10 +1005,12 @@ def build_server(
         held: bool | None = None,
         handoff: str | None = None,
         successor_note: str | None = None,
+        eta_seconds: int | None = None,
+        awaiting: str | None = None,
     ) -> dict[str, Any]:
-        """Heartbeat; shutdown: finish atomic step, clear cron, heartbeat(held=true,handoff=...,successor_note=<plane>) records handoff, sets node pause, removes registry row."""
+        """Heartbeat; eta_seconds+awaiting registers an ETA wake point for a parallel wait (extend while running, 0 clears); shutdown: finish atomic step, clear cron, heartbeat(held=true,handoff=...,successor_note=<plane>) records handoff, sets node pause, removes registry row."""
         with _engine(cfg) as engine:
-            return _heartbeat(engine, agent_id, held=held, handoff=handoff, successor_note=successor_note)
+            return _heartbeat(engine, agent_id, held=held, handoff=handoff, successor_note=successor_note, eta_seconds=eta_seconds, awaiting=awaiting)
 
     @tool()
     def node_pause(
