@@ -611,6 +611,46 @@ def test_task_detail_tracks_areas_slots_actions_and_gate_form(engine):
 
 
 @requires_db
+def test_task_detail_show_phase_and_size_parity(engine):
+    task_id = PREFIX + "showphase"
+    _task(engine, "showphase")
+    engine.execute(
+        "INSERT INTO artifacts (task_id, name, phase, kind, content_ref, "
+        "created_at, created_by) VALUES (%s, 'plan.md', 'plan', 'document', "
+        "%s, %s, 'human')",
+        (task_id, "# Plan\n" + ("x" * 120), now_epoch()),
+    )
+    view = bv.build_task_detail(
+        engine, bv.human_caller(node_id=NODE), task_id, NODE
+    )
+    assert view.phase_sequence is not None
+    modal_slots = [
+        slot
+        for phase in view.phase_sequence.phases
+        for slot in phase.artifact_slots
+    ]
+    assert modal_slots and view.artifact_slots
+    assert all(slot.show_phase is False for slot in modal_slots)
+    assert all(slot.show_phase is True for slot in view.artifact_slots)
+    assert all(slot.show_size is True for slot in modal_slots)
+    assert all(slot.show_size is False for slot in view.artifact_slots)
+    assert not (
+        {id(slot) for slot in modal_slots}
+        & {id(slot) for slot in view.artifact_slots}
+    ), "flat-list slots must be copies, not the modal slot objects"
+
+    from workflow_app.board import _render_task_detail_html
+
+    html = _render_task_detail_html(view)
+    artifacts_at = html.index("<h2>Artifacts</h2>")
+    before, after = html[:artifacts_at], html[artifacts_at:]
+    assert 'art-age">phase ' not in before
+    assert 'art-age">phase ' in after
+    assert 'class="art-size' in before
+    assert 'class="art-size' not in after
+
+
+@requires_db
 def test_task_detail_actions_for_parked_and_cancelled(engine):
     task_id = PREFIX + "actions"
     _task(engine, "actions")
