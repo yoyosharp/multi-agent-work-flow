@@ -1035,19 +1035,35 @@ def ratify(
     task = _task_or_raise(engine, claim["task_id"])
     _check_plane_scope(engine, agent_id, task)
     require_not_parked(task)
-    checks: dict[str, Any] = {}
-    if claim["status"] not in ("DECLARED", "CHALLENGED"):
-        checks["claim_state"] = {
-            "ok": False,
-            "reason": f"claim is {claim['status']!r}, not DECLARED/CHALLENGED",
-        }
-    else:
-        checks["claim_state"] = {"ok": True}
-        # RC5: a DECLARED claim whose worker is already
-        # executing (post-grant activity in worklog/artifacts) is live —
-        # ratifying over it mid-execution stamp-grabs credit for work the
-        # plane cannot see and pulls the claim out from under the worker.
-        # A post-grant close needs NO ratify: closecheck → verify → transition. Refuse here.
+    # One ratification per phase (2026-12-31): re-ratifying a claim that
+    # is already EXECUTING, a phase that already has an EXECUTING claim,
+    # or a live DECLARED claim with post-grant activity is a no-op
+    # refusal — never DENY/revoke the live claim out from under the
+    # worker (that deadlocked closecheck: no holding claim remained).
+    # The plane waits for the phase to finish; closecheck/transition
+    # are the legal route from here.
+    def _noop(reason: str, *, ratified: bool) -> dict[str, Any]:
+        return {"claim_id": claim_id, "ratified": ratified,
+                "status": claim["status"], "already_ratified": True,
+                "reason": reason,
+                "checks": {"claim_state": {"ok": False, "reason": reason}}}
+    if claim["status"] == "EXECUTING":
+        return _noop(
+            "claim already EXECUTING — one ratification per phase; "
+            "no-op, claim unchanged. Wait for the phase to finish: "
+            "closecheck → verify evidence → fill gate → transition",
+            ratified=True)
+    if claim["status"] in ("DECLARED", "CHALLENGED"):
+        other = engine.fetchone(
+            """SELECT claim_id FROM claims WHERE task_id = %s AND phase = %s
+               AND status = 'EXECUTING' AND claim_id <> %s LIMIT 1""",
+            (claim["task_id"], claim["phase"], claim_id))
+        if other is not None:
+            return _noop(
+                f"phase {claim['phase']!r} already ratified "
+                f"(claim {other['claim_id']} EXECUTING) — one "
+                "ratification per phase; no-op, this claim unchanged",
+                ratified=False)
         activity = engine.fetchone(
             """SELECT 1 AS ok FROM (
                  SELECT created_at FROM worklog
@@ -1068,15 +1084,22 @@ def ratify(
             (claim["worker_id"], claim["task_id"], claim["created_at"]),
         )
         if activity is not None:
-            checks["claim_state"] = {
-                "ok": False,
-                "reason": "claim is DECLARED but its worker has post-grant "
-                          "activity (worklog/artifact after the claim) — the "
-                          "worker is live on this phase; post-grant closes "
-                          "need NO ratify (12-24 ruling). Legal route: "
-                          "closecheck → verify evidence → fill gate → "
-                          "transition (transition releases the claim)",
-            }
+            return _noop(
+                "claim is DECLARED but its worker has post-grant "
+                "activity (worklog/artifact after the claim) — the "
+                "worker is live on this phase; post-grant closes "
+                "need NO ratify. No-op, claim unchanged (not DENIED). "
+                "Legal route: closecheck → verify evidence → fill "
+                "gate → transition (transition releases the claim)",
+                ratified=False)
+    checks: dict[str, Any] = {}
+    if claim["status"] not in ("DECLARED", "CHALLENGED"):
+        checks["claim_state"] = {
+            "ok": False,
+            "reason": f"claim is {claim['status']!r}, not DECLARED/CHALLENGED",
+        }
+    else:
+        checks["claim_state"] = {"ok": True}
     if claim["phase"] != task["phase"]:
         checks["phase_matches_task"] = {
             "ok": False,

@@ -324,6 +324,11 @@ def test_ratify_grants_first_phase_and_reverifies_previous_close_evidence():
             """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref)
                VALUES (%s, 'close-evidence', 'impl', 'document', false, %s)""",
             ("test-phase3-ratify3", json.dumps(evidence_impl)))
+        # One ratification per phase: claim3 must leave EXECUTING
+        # before a second ratify of the same phase can grant again
+        # (DENIED here so the previous-phase lookup still sees impl).
+        engine.execute("UPDATE claims SET status='DENIED' WHERE claim_id=%s",
+                       (claim3,))
         claim4 = _insert_claim(engine, "test-phase3-ratify3", "code-review",
                                "test:99996")
         result4 = ratify(engine, claim4)
