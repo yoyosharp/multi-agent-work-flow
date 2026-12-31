@@ -64,12 +64,12 @@ from workflow_app.db import Engine, parse_json_fields
 
 
 def _phase_entries_from_task(
-    engine: Engine, task: dict[str, Any]
+    engine: Engine, caller: CallerContext, task: dict[str, Any]
 ) -> list[dict[str, Any]]:
     if task.get("form_id") is None or task.get("form_version") is None:
         return []
     return load_form_definition(
-        engine, task["form_id"], task["form_version"]
+        engine, caller, task["form_id"], task["form_version"]
     )["phases"]
 
 
@@ -265,7 +265,7 @@ def build_task_list(
         if filters.project_id and filters.project_id not in project_values:
             project_values.append(filters.project_id)
 
-        workers = living_workers(engine)
+        workers = living_workers(engine, caller)
         worker_by_task: dict[str, WorkerView] = {}
         for row in workers:
             worker_view = WorkerView(
@@ -283,7 +283,7 @@ def build_task_list(
             key = (task.get("form_id"), task.get("form_version"))
             if key not in form_cache:
                 definition = load_form_definition(
-                    engine, task["form_id"], task["form_version"]
+                    engine, caller, task["form_id"], task["form_version"]
                 )
                 form_cache[key] = definition["phases"]
                 phase_names_cache[key] = [
@@ -361,12 +361,12 @@ def build_task_list(
                 )
                 for row in workers
             ],
-            warnings=migration_warnings(engine),
+            warnings=migration_warnings(engine, caller),
         )
 
 
 def _assemble_phase_sequence(
-    engine: Engine, task: dict[str, Any]
+    engine: Engine, caller: CallerContext, task: dict[str, Any]
 ) -> tuple[
     PhaseSequenceView,
     list[ClaimView],
@@ -378,7 +378,7 @@ def _assemble_phase_sequence(
 ]:
     task_id = str(task["task_id"])
     definition = load_form_definition(
-        engine, task.get("form_id"), task.get("form_version")
+        engine, caller, task.get("form_id"), task.get("form_version")
     )
     entries = definition["phases"]
     names = [str(entry.get("phase") or "") for entry in entries]
@@ -387,16 +387,16 @@ def _assemble_phase_sequence(
     area_id = implicit_area(project_id)
     track_id = f"{area_id}:main"
 
-    artifacts = load_artifacts(engine, task_id, with_size=True)
+    artifacts = load_artifacts(engine, caller, task_id, with_size=True)
     for artifact in artifacts:
         artifact.area_id = area_id
         artifact.area_type = IMPLICIT_AREA_TYPE
         artifact.track_id = track_id
     artifact_dicts = [artifact.to_dict() for artifact in artifacts]
     artifact_by_id = {artifact.artifact_id: artifact for artifact in artifacts}
-    claims = load_claims(engine, task_id)
-    decisions = load_decisions(engine, task_id)
-    reviews = load_reviews(engine, task_id)
+    claims = load_claims(engine, caller, task_id)
+    decisions = load_decisions(engine, caller, task_id)
+    reviews = load_reviews(engine, caller, task_id)
     for claim in claims:
         claim.area_id = area_id
         claim.area_type = IMPLICIT_AREA_TYPE
@@ -417,7 +417,7 @@ def _assemble_phase_sequence(
             review.step_id
             or step_id_for_phase(entries, review.phase, task)
         )
-    slots = build_slots(engine, task, entries=entries)
+    slots = build_slots(engine, caller, task, entries=entries)
     worklog = engine.fetchall(
         """SELECT agent_id, entry, created_at FROM worklog
            WHERE task_id = %s ORDER BY worklog_id DESC LIMIT 100""",
@@ -549,7 +549,7 @@ def build_phase_sequence(
 ) -> PhaseSequenceView:
     require_human(caller)
     with db_guard():
-        sequence, *_rest = _assemble_phase_sequence(engine, task)
+        sequence, *_rest = _assemble_phase_sequence(engine, caller, task)
         return sequence
 
 
@@ -669,7 +669,7 @@ def build_task_detail(
 ) -> TaskDetailView:
     require_human(caller)
     with db_guard():
-        task = load_task_row(engine, task_id)
+        task = load_task_row(engine, caller, task_id)
         if task is None:
             raise BoardNotFoundError(
                 f"no such task: {task_id!r}", resource="task", identifier=task_id
@@ -682,10 +682,10 @@ def build_task_detail(
             slots,
             artifacts,
             worklog,
-        ) = _assemble_phase_sequence(engine, task)
+        ) = _assemble_phase_sequence(engine, caller, task)
         entries = sequence.entries
         definition = load_form_definition(
-            engine, task.get("form_id"), task.get("form_version")
+            engine, caller, task.get("form_id"), task.get("form_version")
         )
         project_id = str(task.get("project_id") or "")
         area_id = implicit_area(project_id)
@@ -707,7 +707,7 @@ def build_task_detail(
                 area_type=IMPLICIT_AREA_TYPE,
                 live=True,
             )
-            for row in living_workers(engine)
+            for row in living_workers(engine, caller)
             if row.get("task_id") == task_id
         ]
         live_worker = workers[0] if workers else None
@@ -806,7 +806,7 @@ def build_task_trace(
     """Combined worklog + audit, newest first, cursor-paginated (lazy)."""
     require_human(caller)
     with db_guard():
-        task = load_task_row(engine, task_id)
+        task = load_task_row(engine, caller, task_id)
         if task is None:
             raise BoardNotFoundError(
                 f"no such task: {task_id!r}", resource="task", identifier=task_id

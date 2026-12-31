@@ -22,6 +22,7 @@ from workflow_app.board_views.dto import (
     ReviewView,
     SlotView,
 )
+from workflow_app.board_views.context import CallerContext, require_human
 from workflow_app.board_views.errors import is_db_connection_error
 from workflow_app.db import (
     Engine,
@@ -55,7 +56,8 @@ def to_iso(value: Any) -> str | None:
     return epoch_to_iso(value)
 
 
-def stale_after_minutes(engine: Engine) -> int:
+def stale_after_minutes(engine: Engine, caller: CallerContext) -> int:
+    require_human(caller)
     row = engine.fetchone(
         "SELECT config_value FROM config WHERE scope = 'global' "
         "AND config_key = %s",
@@ -67,9 +69,10 @@ def stale_after_minutes(engine: Engine) -> int:
         return 30
 
 
-def living_workers(engine: Engine) -> list[dict[str, Any]]:
+def living_workers(engine: Engine, caller: CallerContext) -> list[dict[str, Any]]:
     """Workers with a live heartbeat (within ladder.stale_after)."""
-    stale_after = stale_after_minutes(engine)
+    require_human(caller)
+    stale_after = stale_after_minutes(engine, caller)
     threshold = now_epoch() - stale_after * 60
     return engine.fetchall(
         """SELECT agent_id, task_id, last_heartbeat FROM agents
@@ -122,9 +125,10 @@ def _optional_query(
 
 
 def load_form_definition(
-    engine: Engine, form_id: str, form_version: Any
+    engine: Engine, caller: CallerContext, form_id: str, form_version: Any
 ) -> dict[str, Any]:
     """Recorded form's phases/gates; absent form -> empty structure."""
+    require_human(caller)
     form = engine.fetchone(
         "SELECT phases, gates FROM forms WHERE form_id = %s AND form_version = %s",
         (form_id, form_version),
@@ -143,11 +147,14 @@ def load_form_definition(
 
 
 def phase_names_for(
-    engine: Engine, form_id: str, form_version: Any
+    engine: Engine, caller: CallerContext, form_id: str, form_version: Any
 ) -> list[str]:
+    require_human(caller)
     return [
         str(entry.get("phase") or "")
-        for entry in load_form_definition(engine, form_id, form_version)["phases"]
+        for entry in load_form_definition(
+            engine, caller, form_id, form_version
+        )["phases"]
     ]
 
 
@@ -175,8 +182,11 @@ def step_id_for_phase(
     return phase
 
 
-def load_task_row(engine: Engine, task_id: str) -> dict[str, Any] | None:
+def load_task_row(
+    engine: Engine, caller: CallerContext, task_id: str
+) -> dict[str, Any] | None:
     """Task row with the optional step_id column read safely."""
+    require_human(caller)
     try:
         return engine.fetchone(
             """SELECT t.task_id, t.project_id, t.form_id, t.form_version,
@@ -196,8 +206,11 @@ def load_task_row(engine: Engine, task_id: str) -> dict[str, Any] | None:
         )
 
 
-def migration_warnings(engine: Engine) -> list[MigrationWarning]:
+def migration_warnings(
+    engine: Engine, caller: CallerContext
+) -> list[MigrationWarning]:
     """Incomplete tasks whose recorded form version trails the latest."""
+    require_human(caller)
     rows = engine.fetchall(
         """SELECT t.task_id, t.form_id, t.form_version, f.latest
            FROM tasks t
@@ -225,7 +238,10 @@ def migration_warnings(engine: Engine) -> list[MigrationWarning]:
     return out
 
 
-def load_claims(engine: Engine, task_id: str) -> list[ClaimView]:
+def load_claims(
+    engine: Engine, caller: CallerContext, task_id: str
+) -> list[ClaimView]:
+    require_human(caller)
     rows = engine.fetchall(
         """SELECT claim_id, worker_id, phase, status, reason, created_at
            FROM claims WHERE task_id = %s ORDER BY claim_id""",
@@ -234,7 +250,10 @@ def load_claims(engine: Engine, task_id: str) -> list[ClaimView]:
     return [ClaimView(**row) for row in rows]
 
 
-def load_decisions(engine: Engine, task_id: str) -> list[DecisionView]:
+def load_decisions(
+    engine: Engine, caller: CallerContext, task_id: str
+) -> list[DecisionView]:
+    require_human(caller)
     rows = _optional_query(
         engine,
         """SELECT d.decision_id, d.gate, d.verdict, d.decided_by, d.status,
@@ -252,7 +271,10 @@ def load_decisions(engine: Engine, task_id: str) -> list[DecisionView]:
     return [DecisionView(**row) for row in rows]
 
 
-def load_reviews(engine: Engine, task_id: str) -> list[ReviewView]:
+def load_reviews(
+    engine: Engine, caller: CallerContext, task_id: str
+) -> list[ReviewView]:
+    require_human(caller)
     rows = _optional_query(
         engine,
         """SELECT r.review_id, r.phase, r.reviewer, r.verdict, r.findings,
@@ -284,8 +306,9 @@ def load_reviews(engine: Engine, task_id: str) -> list[ReviewView]:
 
 
 def load_artifacts(
-    engine: Engine, task_id: str, *, with_size: bool = False
+    engine: Engine, caller: CallerContext, task_id: str, *, with_size: bool = False
 ) -> list[ArtifactView]:
+    require_human(caller)
     if with_size:
         rows = engine.fetchall(
             """SELECT artifact_id, name, phase, kind, content_ref,
@@ -336,16 +359,18 @@ def _row_to_dict(value: Any) -> Any:
 
 def build_slots(
     engine: Engine,
+    caller: CallerContext,
     task: dict[str, Any],
     *,
     entries: list[dict[str, Any]] | None = None,
 ) -> list[SlotView]:
     """Unified Qn/Fn/Dn slot views, last-updated first, stable labels."""
+    require_human(caller)
     task_id = task["task_id"]
     if entries is None:
         if task.get("form_id") is not None and task.get("form_version") is not None:
             entries = load_form_definition(
-                engine, task["form_id"], task["form_version"]
+                engine, caller, task["form_id"], task["form_version"]
             )["phases"]
         else:
             entries = []

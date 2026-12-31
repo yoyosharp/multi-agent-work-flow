@@ -379,7 +379,7 @@ def _living_workers(engine: Engine) -> list[dict[str, Any]]:
     """Workers with a live heartbeat (within ladder.stale_after, default 30 min)."""
     from workflow_app.board_views.queries import living_workers
 
-    return living_workers(engine)
+    return living_workers(engine, human_caller())
 
 
 def _migration_warning(engine: Engine) -> str:
@@ -1050,7 +1050,7 @@ def _slot_fields(engine: Engine, task: dict[str, Any]) -> list[tuple[str | None,
             int(to_epoch(slot.updated_at) or 0),
             _slot_html(slot),
         )
-        for slot in build_slots(engine, task)
+        for slot in build_slots(engine, human_caller(), task)
     ]
 
 
@@ -1080,7 +1080,7 @@ def _slots_html(engine: Engine, task: dict[str, Any]) -> str:
     last-updated first, one Submit writes the batch and releases it.
     No autosave. Submitting on a parked task resumes it. Phase modals
     show their subset of the same editors."""
-    return _slots_html_from_slots(task, build_slots(engine, task))
+    return _slots_html_from_slots(task, build_slots(engine, human_caller(), task))
 
 def _submit_slots(
     engine: Engine, task_id: str, form: dict[str, str]

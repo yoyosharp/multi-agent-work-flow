@@ -40,14 +40,14 @@ def build_migration_warnings(
 ) -> list[MigrationWarning]:
     require_human(caller)
     with db_guard():
-        return migration_warnings(engine)
+        return migration_warnings(engine, caller)
 
 
 def build_status_strip(engine: Engine, caller: CallerContext) -> StatusStripView:
     require_human(caller)
     with db_guard():
-        workers = len(living_workers(engine))
-        stale_after = stale_after_minutes(engine)
+        workers = len(living_workers(engine, caller))
+        stale_after = stale_after_minutes(engine, caller)
         plane = engine.fetchone(
             """SELECT COUNT(*) AS n FROM agents WHERE role = 'plane'
                AND last_heartbeat IS NOT NULL AND last_heartbeat > %s""",
@@ -387,13 +387,13 @@ def build_dashboard(
                 last_heartbeat=row.get("last_heartbeat"),
                 live=True,
             )
-            for row in living_workers(engine)
+            for row in living_workers(engine, caller)
         ]
         return DashboardView(
             node_id=node_id,
             strip=build_status_strip(engine, caller),
             node_pause=build_node_pause(engine, caller, node_id),
-            warnings=migration_warnings(engine),
+            warnings=migration_warnings(engine, caller),
             living_workers=workers,
             task_list=task_list,
             gates=build_gates(engine, caller),

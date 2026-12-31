@@ -73,7 +73,7 @@ def build_summary(
             """SELECT COUNT(*) AS n, MIN(created_at) AS oldest
                FROM decisions WHERE status = 'HELD'"""
         )
-        workers = len(living_workers(engine))
+        workers = len(living_workers(engine, caller))
         today = now - (now % 86400)
         token_days = _token_rows(engine, since)
         fresh_today = sum(
