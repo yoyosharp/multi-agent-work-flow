@@ -270,6 +270,7 @@ def test_migrations_roll_forward_and_back() -> None:
         assert "0043_feature_v3_plan_review_gate" in applied_migrations(engine)
         assert "0044_async_review_dispatch_template" in applied_migrations(engine)
         assert "0045_v706_fix1_templates" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0056_supersede_report_artifact_templates")
         rollback_migration(engine, MIGRATIONS_DIR, "0055_project_notes_guidance_templates")
         rollback_migration(engine, MIGRATIONS_DIR, "0054_eta_wake_actor_handoff_token_category")
         rollback_migration(engine, MIGRATIONS_DIR, "0053_instruction_parallel_review_missing_artifact")
@@ -361,6 +362,7 @@ def test_migrations_roll_forward_and_back() -> None:
             "0053_instruction_parallel_review_missing_artifact",
             "0054_eta_wake_actor_handoff_token_category",
             "0055_project_notes_guidance_templates",
+            "0056_supersede_report_artifact_templates",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)

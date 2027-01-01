@@ -69,6 +69,7 @@ full run is verified when the transition rule is decided.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -103,6 +104,22 @@ ROW_ARTIFACT_TOOLS = {
 
 # Document artifacts whose content_ref is a JSON array of commit SHAs.
 COMMIT_LIST_ARTIFACTS = ("impl-commits", "fix-commits", "TEST_-commits", "test-commits")
+
+# Earlier-phase report/evidence documents a current-phase claim holder
+# may SUPERSEDE when a review finding's remedy is corrected report text
+# (2027-01-01 drift: report-impl.md could not be corrected during fix).
+# Deliberately narrow: plan.md / sdd-ledger are the approved spec,
+# commit lists are phase evidence of record, intake/charter are
+# plane-owned — none of those may be rewritten from a later phase.
+SUPERSEDABLE_ARTIFACTS = frozenset({
+    "report-impl.md", "report-test.md", "evidence-api.md",
+})
+_MANUAL_EVIDENCE_RE = re.compile(r"manual-test-evidence(?:-\d+)?\.md")
+
+
+def _is_supersedable_artifact(name: str) -> bool:
+    return name in SUPERSEDABLE_ARTIFACTS or bool(
+        _MANUAL_EVIDENCE_RE.fullmatch(name))
 
 # Artifact size budget (2026-12-21): submit_artifact warns — never
 # refuses — when an artifact exceeds the configured budget. The value
@@ -665,10 +682,16 @@ def submit_artifact(
     The artifact must be declared in the task's form; row-kind artifacts
     are recorded by their own tools, not here. The worker must hold a claim
     (DECLARED or EXECUTING) for the task + phase. Re-submitting updates
-    the row (the latest content wins). One exception: a MISSING artifact
-    of an earlier phase may be backfilled by the worker holding the
-    task's current-phase claim (imported tasks resumed past a phase;
-    commit lists are not imported).
+    the row (the latest content wins). Two earlier-phase exceptions for
+    the worker holding the task's CURRENT-phase claim: a MISSING
+    artifact may be backfilled (imported tasks resumed past a phase;
+    commit lists are not imported), and an EXISTING report/evidence
+    document (report-impl.md / report-test.md / evidence-api.md /
+    manual-test-evidence*.md) may be superseded when a review finding
+    targets its text. Plan/commit-list/plane-owned artifacts keep
+    phase strictness. Backfill/supersede never flip the task to
+    WAITING_FOR_REVIEW — only a current-phase close artifact does
+    (fix closes with fix-commits, not with a corrected impl report).
 
     Document artifacts are inline only: content_ref is the full
     multiline document text, never a file path (commit lists stay
@@ -777,49 +800,75 @@ def submit_artifact(
             f"submit_artifact(task_id={task_id!r}, name={name!r}, "
             "content_ref='# <title>\\n<full document text>', "
             "agent_id='<your agent_id>')")
-    backfill = False
+    submission = "submit"
     if not plane_owned:
         holding = _holding_claim(engine, task_id, effective_phase)
         if holding is None or holding.get("worker_id") != agent_id:
-            # Backfill (importer remediation, first-day fix 2026-12-17): an
-            # imported task resumed past a phase can be missing that phase's
-            # required artifacts (commit lists are not imported), and no one
-            # can claim the old phase to submit them — transition/ratify
-            # would refuse forever. A worker holding the claim on the task's
-            # CURRENT phase may submit a MISSING artifact of an earlier
-            # phase. Existing artifacts are never overwritten this way, and
-            # the artifact must still be submitted with real content, so
-            # DONE criteria are unchanged for non-imported tasks.
+            # Earlier-phase routes for the CURRENT-phase claim holder:
+            # (a) Backfill (importer remediation, 2026-12-17): an imported
+            # task resumed past a phase can be missing that phase's
+            # required artifacts (commit lists are not imported), and no
+            # one can claim the old phase to submit them.
+            # (b) Supersede (2027-01-01): a review finding whose remedy is
+            # corrected text in an EXISTING earlier report/evidence
+            # document (report-impl.md during fix) was unclosable — the
+            # artifact exists, so backfill refused, and no other route
+            # was legal. Narrow whitelist only: plan/sdd (approved
+            # spec), commit lists, and plane-owned docs keep strictness.
             phase_order = _phase_names(form)
             existing_artifact = engine.fetchone(
                 "SELECT 1 AS ok FROM artifacts WHERE task_id = %s AND name = %s",
                 (task_id, name),
             )
             current_holding = _holding_claim(engine, task_id, task["phase"])
-            if (
-                existing_artifact is None
-                and current_holding is not None
+            holds_current = (
+                current_holding is not None
                 and current_holding.get("worker_id") == agent_id
                 and effective_phase in phase_order
                 and task["phase"] in phase_order
-                and phase_order.index(effective_phase)
-                <= phase_order.index(task["phase"])
+            )
+            earlier_or_same = holds_current and (
+                phase_order.index(effective_phase)
+                <= phase_order.index(task["phase"]))
+            strictly_earlier = holds_current and (
+                phase_order.index(effective_phase)
+                < phase_order.index(task["phase"]))
+            if existing_artifact is None and earlier_or_same:
+                submission = "backfill"
+            elif (
+                existing_artifact is not None
+                and strictly_earlier
+                and _is_supersedable_artifact(name)
             ):
-                backfill = True
+                submission = "supersede"
             else:
                 raise ValueError(
                     f"no holding claim for task {task_id!r} phase "
                     f"{effective_phase!r} by this worker — claim the phase "
-                    "first (a missing earlier-phase artifact may be "
-                    "backfilled by the worker holding the task's current "
-                    "phase claim)"
+                    "first (legal earlier-phase routes for the worker "
+                    "holding the task's current phase claim: backfill a "
+                    "MISSING earlier-phase artifact, or supersede an "
+                    "existing earlier report/evidence document — "
+                    "report-impl.md / report-test.md / evidence-api.md / "
+                    "manual-test-evidence*.md; plan, commit-list and "
+                    "plane-owned artifacts keep phase strictness)"
                 )
+    previous_digest = None
     with engine.transaction():
         existing = engine.fetchone(
-            """SELECT artifact_id FROM artifacts WHERE task_id = %s AND name = %s
+            """SELECT artifact_id, content_ref FROM artifacts
+               WHERE task_id = %s AND name = %s
                ORDER BY artifact_id DESC LIMIT 1""",
             (task_id, name),
         )
+        if submission == "supersede" and existing is None:
+            # Row vanished between eligibility check and transaction:
+            # this is a backfill, not a supersession of record.
+            submission = "backfill"
+        if submission == "supersede":
+            previous_digest = hashlib.sha256(
+                str(existing.get("content_ref") or "").encode("utf-8")
+            ).hexdigest()
         if existing is None:
             row = engine.fetchone(
                 """INSERT INTO artifacts (task_id, name, phase, kind, required, content_ref, created_at)
@@ -844,7 +893,20 @@ def submit_artifact(
                 (existing["artifact_id"],),
             )
         assert row is not None
-        if task.get("form_version",0) >= 2 and effective_phase in ("plan","impl","fix","unit-test","smoke-test"):
+        # Status guard (2027-01-01): backfill/supersede repair an
+        # EARLIER phase's evidence — they are not the current phase's
+        # close signal and must never flip WAITING_FOR_REVIEW (in fix
+        # the required close set is empty, so a naive flip would fire
+        # on the corrected impl report before the fix itself lands).
+        # Only a current-phase close artifact flips: fix closes with
+        # fix-commits, not with a superseded report-impl.md.
+        if (
+            submission == "submit"
+            and effective_phase == task["phase"]
+            and task.get("form_version", 0) >= 2
+            and effective_phase in ("plan", "impl", "fix", "unit-test",
+                                    "smoke-test")
+        ):
             # RC2: the flip fires ONLY when the phase's
             # close proof is complete (closeproof = same set closecheck and
             # the fill seam check). A pre-campaign charter, or a partial
@@ -877,11 +939,40 @@ def submit_artifact(
                                        "transition to route; see templates",
                     })
         actor_id = agent_id or ("plane" if plane_owned else "worker")
+        if submission == "supersede" and task["status"] == "WAITING_FOR_REVIEW":
+            # Already awaiting adjudication: status stays, but the
+            # plane must re-verify the corrected evidence before it
+            # adjudicates/transitions on the stale text. Distinct
+            # notice type — this is NOT a phase-close signal.
+            emit_notice(engine, task_id, "plane", "artifact_superseded", {
+                "task_id": task_id,
+                "phase": effective_phase,
+                "current_phase": task["phase"],
+                "artifact": name,
+                "artifact_id": row["artifact_id"],
+                "previous_sha256": previous_digest,
+                "status": task["status"],
+                "instruction": "earlier report/evidence artifact "
+                               "superseded while WAITING_FOR_REVIEW; "
+                               "re-verify the corrected body "
+                               "(get_artifact) before adjudication or "
+                               "transition; not a phase close",
+            })
         touch_task(engine, task_id, actor_id)
+        audit_action = (
+            f"supersede:{name}:prev_sha256:{previous_digest}"
+            if submission == "supersede"
+            else f"backfill:{name}" if submission == "backfill"
+            else f"submit:{name}")
         record_audit(engine, "artifact", str(row["artifact_id"]),
-                     f"backfill:{name}" if backfill else f"submit:{name}",
-                     actor_id)
+                     audit_action, actor_id)
     result = _serialise(row)
+    result["submission"] = submission
+    if submission == "supersede":
+        result["superseded"] = True
+        result["previous_sha256"] = previous_digest
+    elif submission == "backfill":
+        result["backfilled"] = True
     warning = _artifact_budget_warning(engine, task, name, content_ref, agent_id)
     if warning is not None:
         result.update(warning)
