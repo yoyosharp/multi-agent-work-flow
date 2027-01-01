@@ -766,7 +766,7 @@ def build_server(
         config_value: Any = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Load / apply configuration without restarting the app (plane-only)."""
+        """Load / apply configuration without restarting the app (plane-only). config_key='project_notes' with project_id appends standing project guidance (deduped, capped) delivered to every agent in the project via boot_state/assembled instruction."""
         with _engine(cfg) as engine:
             return _load_config_tool(engine, project_id, config_key, config_value, agent_id)
 

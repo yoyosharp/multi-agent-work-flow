@@ -105,7 +105,7 @@ def _fake_agent(tmp_path: Path, name: str = "claude") -> subprocess.Popen:
 def _pytest_collect(env_extra: dict[str, str]) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     cleared = {
-        "db_url", "db_username", "db_password",
+        "db_url", "db_username", "db_password", "workflow_db_dsn",
         "workflow_allow_real_db_tests", "workflow_dotenv_path",
     }
     for key in list(env):

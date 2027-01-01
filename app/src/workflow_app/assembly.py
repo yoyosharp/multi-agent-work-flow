@@ -15,7 +15,10 @@ keeps its recorded form/version.
 
 The plane has no single task, so its assembly is the template + the
 transition table + the config (global only — no project scope), with the task
-state read via the tools after declare_role.
+state read via the tools after declare_role. Project guidance
+(``project_notes``) rides task assembly as a prominent section; in
+role-only assembly it is delivered by declare_role's boot_state once
+the project is declared.
 """
 
 from __future__ import annotations
@@ -23,6 +26,10 @@ from __future__ import annotations
 from typing import Any
 
 from workflow_app.db import Engine, parse_json, parse_json_fields
+from workflow_app.project_notes import (
+    PROJECT_NOTES_KEY,
+    normalize_project_notes,
+)
 from workflow_app.tools import _serialise
 
 # What each role may call (design §4). The tools themselves land phase by
@@ -164,8 +171,19 @@ def _effective_config(engine: Engine, project_id: str | None) -> list[dict[str, 
         # Global rows sort before project rows for the same key, so the
         # project row overwrites the global one. config_value is stored
         # as TEXT JSON (design §3.1): parse it back at the fetch site.
+        value = parse_json(row.get("config_value"))
+        if row["config_key"] == PROJECT_NOTES_KEY:
+            # Standing guidance is project scope only: a global row is
+            # never any project's notes. Canonical list shape (a legacy
+            # string row reads as one note); malformed reads as none.
+            if row["scope"] != "project":
+                continue
+            try:
+                value = normalize_project_notes(value)
+            except ValueError:
+                value = []
         effective[row["config_key"]] = _serialise({
-            **row, "config_value": parse_json(row.get("config_value")),
+            **row, "config_value": value,
         })
     return [effective[key] for key in sorted(effective)]
 
@@ -181,9 +199,17 @@ def _format_transition_order(order: list[dict[str, Any]]) -> str:
 def _format_config(config: list[dict[str, Any]]) -> str:
     lines = []
     for row in config:
+        if row["config_key"] == PROJECT_NOTES_KEY:
+            # Rendered as the prominent project-guidance section, not
+            # buried as a generic config row.
+            continue
         scope = f"{row['scope']}" + (f" / {row['project_id']}" if row.get("project_id") else "")
         lines.append(f"- {row['config_key']} [{scope}]: {row['config_value']}")
     return "\n".join(lines) if lines else "- (no config rows)"
+
+
+def _format_project_notes(notes: list[str]) -> str:
+    return "\n".join(f"- {note}" for note in notes)
 
 
 def _format_form(form: dict[str, Any]) -> str:
@@ -266,7 +292,29 @@ def compose_assembled_instruction(
                 "assembled_for_task is project-scoped; helper exempt, "
                 "undeclared caller unscoped")
         parts += [f"**Task:** {task['task_id']}", f"**Project:** {task['project_id']}", ""]
+        config = _effective_config(engine, task["project_id"])
+    else:
+        # Role-only assembly has no project context: no specific
+        # project's notes can ride here — declare_role boot_state is
+        # the delivery path once the project is declared.
+        config = _effective_config(engine, None)
     parts += ["## 1. Your role — " + role, "", template, ""]
+    if task_id is not None:
+        notes = next(
+            (row["config_value"] for row in config
+             if row["config_key"] == PROJECT_NOTES_KEY),
+            [],
+        )
+        if notes:
+            parts += [
+                "## Project guidance (project_notes)",
+                "",
+                "Standing guidance for every agent in this project, "
+                "recorded by the plane/human — follow it:",
+                "",
+                _format_project_notes(notes),
+                "",
+            ]
     if task_id is not None:
         form = engine.fetchone(
             """SELECT form_id, form_version, schema_version, phases, gates, artifacts,
@@ -331,9 +379,6 @@ def compose_assembled_instruction(
             ),
         ]
         parts += ["## 3. Where the task is right now", "", *state_lines, ""]
-        config = _effective_config(engine, task["project_id"])
-    else:
-        config = _effective_config(engine, None)
     parts += [
         "## 4. Transition table (the pipeline order)",
         "",

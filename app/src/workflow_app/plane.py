@@ -70,6 +70,12 @@ from workflow_app.evidence import verify_close_evidence
 from workflow_app.human import defer_covered
 from workflow_app.notices import claim_change_notice
 from workflow_app.pause import require_agent_not_paused, require_not_paused
+from workflow_app.project_notes import (
+    MAX_PROJECT_NOTES_CHARS,
+    PROJECT_NOTES_KEY,
+    normalize_project_notes,
+    project_notes_chars,
+)
 from workflow_app.roles import ROLES, RoleError, agent_live, require_role
 
 # Row-kind artifacts (form artifacts[] kind "row") and the table that holds
@@ -327,9 +333,21 @@ def load_config_tool(
     returns that key's effective value. A key with a value upserts the row
     (scope 'project' when a project_id is given, else 'global') and records
     the change in the audit trail. The form registry is NOT served here.
+
+    ``project_notes`` is the recognized standing-guidance key: project
+    scope only, and a write APPENDS the note(s) to the existing list
+    (exact repeats deduped, legacy string value read as one note, total
+    capped — refused beyond the cap, never truncated) instead of
+    replacing prior guidance.
     """
     use_actor(agent_id or "plane")
     require_role(engine, agent_id, "plane")
+    if config_key == PROJECT_NOTES_KEY and project_id is None:
+        raise ValueError(
+            "project_notes is project-scoped standing guidance — pass "
+            "project_id: load_config(project_id='<project>', "
+            "config_key='project_notes', config_value='<note>')"
+        )
     if config_key is not None and config_value is not None:
         if project_id is not None:
             project = engine.fetchone(
@@ -340,22 +358,48 @@ def load_config_tool(
         scope = "project" if project_id is not None else "global"
         with engine.transaction():
             existing = engine.fetchone(
-                """SELECT config_id FROM config
+                """SELECT config_id, config_value FROM config
                    WHERE scope = %s AND COALESCE(project_id, '') = COALESCE(%s, '')
                    AND config_key = %s""",
                 (scope, project_id, config_key),
             )
+            stored_value = config_value
+            if config_key == PROJECT_NOTES_KEY:
+                new_notes = normalize_project_notes(config_value)
+                if not new_notes:
+                    raise ValueError(
+                        "project_notes write needs a non-empty note — "
+                        "example: load_config(project_id='<project>', "
+                        "config_key='project_notes', "
+                        "config_value='never run pytest against the live DB')"
+                    )
+                prior = normalize_project_notes(
+                    parse_json(existing["config_value"]) if existing else None
+                )
+                merged = prior + [n for n in new_notes if n not in prior]
+                total = project_notes_chars(merged)
+                if total > MAX_PROJECT_NOTES_CHARS:
+                    raise ValueError(
+                        f"project_notes for {project_id!r} would grow to "
+                        f"{total} chars, over the "
+                        f"{MAX_PROJECT_NOTES_CHARS}-char cap (current "
+                        f"{project_notes_chars(prior)} chars, "
+                        f"{len(prior)} note(s)) — refused, nothing "
+                        "written; consolidate the guidance instead of "
+                        "appending past the cap"
+                    )
+                stored_value = merged
             if existing is None:
                 engine.execute(
                     """INSERT INTO config (config_key, scope, project_id, config_value, updated_at)
                        VALUES (%s, %s, %s, %s, %s)""",
-                    (config_key, scope, project_id, json.dumps(config_value), now_epoch()),
+                    (config_key, scope, project_id, json.dumps(stored_value), now_epoch()),
                 )
             else:
                 engine.execute(
                     """UPDATE config SET config_value = %s, updated_at = %s
                        WHERE config_id = %s""",
-                    (json.dumps(config_value), now_epoch(), existing["config_id"]),
+                    (json.dumps(stored_value), now_epoch(), existing["config_id"]),
                 )
             record_audit(
                 engine, "config", f"{scope}/{project_id or ''}/{config_key}",
@@ -365,8 +409,18 @@ def load_config_tool(
     if config_key is not None:
         for row in effective:
             if row["config_key"] == config_key:
-                return {"config_key": config_key, "value": row["config_value"],
+                value = row["config_value"]
+                if config_key == PROJECT_NOTES_KEY:
+                    # Canonical list shape even for a legacy string row;
+                    # a global row is not project guidance.
+                    if row["scope"] != "project":
+                        continue
+                    value = normalize_project_notes(value)
+                return {"config_key": config_key, "value": value,
                         "scope": row["scope"], "project_id": row.get("project_id")}
+        if config_key == PROJECT_NOTES_KEY:
+            return {"config_key": config_key, "value": [],
+                    "scope": "project", "project_id": project_id}
         raise ValueError(f"no such config key: {config_key!r} — load_config(project_id='<project>') lists the effective keys")
     return {"project_id": project_id, "config": effective,
             "app_version": __version__}

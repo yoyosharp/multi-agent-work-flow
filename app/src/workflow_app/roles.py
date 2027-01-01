@@ -55,6 +55,7 @@ from typing import Any
 from workflow_app import __version__
 from workflow_app.config import HOT, STALE_AFTER
 from workflow_app.db import Engine, now_epoch, use_actor
+from workflow_app.project_notes import fetch_project_notes
 
 ROLES = ("plane", "worker", "helper", "scoper")
 
@@ -1277,6 +1278,11 @@ def boot_state(engine: Engine, row: dict[str, Any]) -> dict[str, Any]:
     class). Pending counts are scoped like the read tools: plane =
     declared project (+ global rows), worker = declared task
     (+ global rows), helper/scoper = recipient role only.
+
+    ``project_notes`` carries the standing project guidance for the
+    agent's project (plane/scoper: declared project; worker: declared
+    task's project; helper: only an explicitly bound project — helper
+    is unscoped and must not receive a project's notes by default).
     """
     role = str(row.get("role") or "plane")
     task_id = row.get("task_id")
@@ -1337,6 +1343,13 @@ def boot_state(engine: Engine, row: dict[str, Any]) -> dict[str, Any]:
     except Exception:  # noqa: BLE001 — app_meta may not exist yet
         db_version = None
     hot_minutes = _ladder_value(engine, "hot", HOT)
+    notes_project_id = project_id
+    if role == "worker" and task_id:
+        task = engine.fetchone(
+            "SELECT project_id FROM tasks WHERE task_id = %s", (task_id,)
+        )
+        if task is not None and task.get("project_id"):
+            notes_project_id = task["project_id"]
     return {
         "version": __version__,
         "db_version": db_version,
@@ -1345,6 +1358,8 @@ def boot_state(engine: Engine, row: dict[str, Any]) -> dict[str, Any]:
         "project_id": project_id,
         "task_id": task_id,
         "role": role,
+        "project_notes": fetch_project_notes(engine, notes_project_id),
+        "project_notes_project_id": notes_project_id,
         "pending": {
             "notices": pending_notices,
             "inbox": pending_inbox,
