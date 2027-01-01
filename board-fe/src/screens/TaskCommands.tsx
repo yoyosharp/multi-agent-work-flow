@@ -498,6 +498,13 @@ export function TaskActionBar({
   const canSpawn = Boolean(spawn?.allowed) && !cancelled;
   const spawnReason =
     actions?.refusals?.spawn ?? spawn?.reason ?? (cancelled ? readOnlyReason : "");
+  const targetPhase = spawnPhase.trim();
+  const missingSpawnPhase = targetPhase === "";
+  const spawnBlockedReason = !canSpawn
+    ? spawnReason
+    : missingSpawnPhase
+      ? "spawn phase is required — enter the phase to spawn"
+      : "";
 
   const finish = () => {
     setConfirm(null);
@@ -535,7 +542,7 @@ export function TaskActionBar({
     else setConfirm(null);
   };
   const doSpawn = async () => {
-    const targetPhase = (spawnPhase || spawn?.phase || phase).trim();
+    if (targetPhase === "") return;
     const result = await command.run(() =>
       boardClient.spawnTaskWorker(
         detail.task_id,
@@ -606,8 +613,8 @@ export function TaskActionBar({
           <button
             type="button"
             className="btn"
-            disabled={!canSpawn || command.pending}
-            title={spawnReason}
+            disabled={!canSpawn || missingSpawnPhase || command.pending}
+            title={spawnBlockedReason}
             onClick={() => setConfirm("spawn")}
           >
             Spawn worker
@@ -615,6 +622,11 @@ export function TaskActionBar({
           {!canSpawn && spawnReason ? (
             <span className="muted small" data-testid="spawn-reason">
               {spawnReason}
+            </span>
+          ) : null}
+          {canSpawn && missingSpawnPhase ? (
+            <span className="muted small" data-testid="spawn-phase-reason">
+              {spawnBlockedReason}
             </span>
           ) : null}
         </div>
@@ -690,14 +702,19 @@ export function TaskActionBar({
           <div className="stack">
             <p>
               Spawn a worker for {detail.task_id} on this node (phase{" "}
-              {spawnPhase || phase})? This records the DB spawn intent; the
+              {targetPhase || "—"})? This records the DB spawn intent; the
               node adapter launches the process.
             </p>
+            {missingSpawnPhase ? (
+              <p className="banner banner-warn" role="status">
+                {spawnBlockedReason}
+              </p>
+            ) : null}
             <div className="cmd-row">
               <button
                 type="button"
                 className="btn btn-primary"
-                disabled={command.pending}
+                disabled={command.pending || missingSpawnPhase}
                 onClick={doSpawn}
               >
                 Confirm spawn
