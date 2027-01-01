@@ -155,6 +155,53 @@ def test_events_disconnect_does_not_hang_server(sse_env):
     assert result.status == 200
 
 
+def test_event_stream_keepalive_not_starved_by_continuous_churn():
+    """Churn mỗi vòng poll không được đẩy keepalive ra vô hạn (INFO review 528)."""
+    import asyncio
+
+    from workflow_app.bff import sse as sse_mod
+
+    class _Engine:
+        def close(self) -> None:
+            pass
+
+    counter = {"n": 0}
+
+    def fake_open(engine_factory, dsn):
+        counter["n"] += 1
+        return {"dashboard": f"v{counter['n']}"}
+
+    async def fake_sleep(_seconds: float) -> None:
+        pass
+
+    async def scenario() -> list[str]:
+        orig_sleep = sse_mod.asyncio.sleep
+        orig_open = sse_mod.open_snapshot
+        sse_mod.asyncio.sleep = fake_sleep
+        sse_mod.open_snapshot = fake_open
+        try:
+            stream = sse_mod.event_stream(
+                lambda dsn: _Engine(),
+                "dsn",
+                {"dashboard": "v0"},
+                poll_seconds=0.01,
+                heartbeat_seconds=0.0,
+            )
+            items = [await stream.__anext__() for _ in range(4)]
+            await stream.aclose()
+            return items
+        finally:
+            sse_mod.asyncio.sleep = orig_sleep
+            sse_mod.open_snapshot = orig_open
+
+    items = asyncio.run(scenario())
+    # heartbeat_seconds=0 => mỗi vòng churn vẫn kèm keepalive, không bị đói
+    assert items[0].startswith("event: board.invalidate")
+    assert items[1] == ": keepalive\n\n"
+    assert items[2].startswith("event: board.invalidate")
+    assert items[3] == ": keepalive\n\n"
+
+
 @requires_db
 def test_events_db_down_returns_503_json_before_first_byte(tmp_path):
     run = tmp_path / "run"

@@ -318,3 +318,21 @@ def test_ts_client_has_typed_params_interfaces_and_events_helper():
     assert "params?: GetSettingsParams" in text
     assert 'export const BOARD_V1_EVENTS_PATH = BOARD_V1_BASE + "/events";' in text
     assert "export function boardV1EventsUrl(): string" in text
+
+
+def _interface_block(text: str, name: str) -> str:
+    start = text.index(f"export interface {name} extends QueryParams {{")
+    end = text.index("}", start)
+    return text[start:end]
+
+
+def test_ts_params_interfaces_include_query_task_id_and_skip_path_params():
+    text = (REPO_ROOT / CLIENT_RELPATH).read_text(encoding="utf-8")
+    ledger = _interface_block(text, "GetLedgerParams")
+    assert "task_id?: string;" in ledger
+    assert "resolver?: string;" in ledger
+    assert "limit?: number;" in ledger
+    trace = _interface_block(text, "GetTaskTraceParams")
+    assert "task_id" not in trace
+    assert "cursor?: string;" in trace
+    assert "limit?: number;" in trace

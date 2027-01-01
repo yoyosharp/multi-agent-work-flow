@@ -99,3 +99,18 @@ def test_static_traversal_is_refused(static_env):
     direct = http_request(port, "/assets/../index.html")
     assert direct.status == 200
     assert '<div id="root"></div>' in direct.text
+
+
+@requires_db
+def test_asset_cache_is_immutable_only_under_assets_dir(static_env):
+    """Cache immutable chỉ cho file con trực tiếp của assets/ (INFO review 528)."""
+    port = static_env.port
+    from workflow_app.bff.static import DEFAULT_STATIC_DIR
+
+    index = http_request(port, "/")
+    assert index.status == 200
+    assert index.header("cache-control") == "no-cache"
+    asset = next((DEFAULT_STATIC_DIR / "assets").glob("*.js"))
+    ok = http_request(port, f"/assets/{asset.name}")
+    assert ok.status == 200
+    assert "immutable" in (ok.header("cache-control") or "")
