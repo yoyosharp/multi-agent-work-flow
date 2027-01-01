@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { boardClient } from "../api/client";
+import {
+  commandErrorText,
+  newIdempotencyKey,
+  useCommand,
+} from "../api/command";
 import type {
   BootstrapResponse,
   ControlSummaryResponse,
@@ -79,6 +84,20 @@ export function DashboardScreen({
     const timer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 5000);
     return () => clearInterval(timer);
   }, []);
+  const nodeCommand = useCommand();
+  const [confirmPause, setConfirmPause] = useState(false);
+
+  const toggleNodePause = async (paused: boolean) => {
+    const result = await nodeCommand.run(() =>
+      paused
+        ? boardClient.pauseNode({}, { idempotencyKey: newIdempotencyKey("node-pause") })
+        : boardClient.resumeNode({}, { idempotencyKey: newIdempotencyKey("node-resume") }),
+    );
+    if (result) {
+      setConfirmPause(false);
+      dashboard.reload();
+    }
+  };
 
   const down = dbDown || dashboard.dbDown || summary.dbDown || status.dbDown;
   if (down) {
@@ -169,6 +188,58 @@ export function DashboardScreen({
                   paused {formatEpoch(pause.paused_at)} by{" "}
                   {pause.paused_by ?? "—"}
                 </p>
+              ) : null}
+              <div className="cmd-row">
+                {pause.paused ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={nodeCommand.pending}
+                    onClick={() => toggleNodePause(false)}
+                  >
+                    {nodeCommand.pending ? "Resuming…" : "Resume node"}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={nodeCommand.pending}
+                    onClick={() => setConfirmPause(true)}
+                  >
+                    Pause node…
+                  </button>
+                )}
+              </div>
+              {nodeCommand.error ? (
+                <p className="banner banner-warn" role="alert">
+                  {commandErrorText(nodeCommand.error)}
+                </p>
+              ) : null}
+              {confirmPause ? (
+                <div className="dialog" role="dialog" aria-modal="true" aria-label="Pause node">
+                  <p>
+                    Pause this node? New work stops on this node; human board
+                    actions stay allowed. Held agents keep their state until
+                    resume.
+                  </p>
+                  <div className="cmd-row">
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={nodeCommand.pending}
+                      onClick={() => toggleNodePause(true)}
+                    >
+                      Confirm pause
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => setConfirmPause(false)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
               ) : null}
             </div>
           ) : (

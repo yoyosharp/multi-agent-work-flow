@@ -199,6 +199,51 @@ export class BoardV1Client {
   async getEvents(): Promise<string> {
     return boardV1EventsUrl();
   }
+
+  private csrfToken = "";
+
+  /** Shell giữ token CSRF từ bootstrap và truyền vào client (Phase 4). */
+  setCsrfToken(token: string | null): void {
+    this.csrfToken = token ?? "";
+  }
+
+  private async requestCommand<T>(
+    path: string,
+    body: unknown,
+    options?: CommandOptions,
+  ): Promise<T> {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    };
+    if (this.csrfToken) headers["X-Board-CSRF"] = this.csrfToken;
+    if (options?.idempotencyKey) {
+      headers["Idempotency-Key"] = options.idempotencyKey;
+    }
+    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers,
+      body: JSON.stringify(body ?? {}),
+    });
+    if (!response.ok) {
+      let body: ErrorResponse | null = null;
+      try {
+        body = (await response.json()) as ErrorResponse;
+      } catch {
+        body = null;
+      }
+      throw new BoardV1Error(response.status, body);
+    }
+    return (await response.json()) as T;
+  }
+
+@@COMMAND_METHODS@@
+}
+
+export interface CommandOptions {
+  /** Một khoá cho mỗi ý định Submit; dùng lại khi thử lại. */
+  idempotencyKey?: string;
 }
 """
 
@@ -322,6 +367,96 @@ def render_params_interfaces(schema: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _schema_ref_name(schema: Any) -> str:
+    if isinstance(schema, dict) and "$ref" in schema:
+        return str(schema["$ref"]).rsplit("/", 1)[-1]
+    return "unknown"
+
+
+def _path_param_type(param: dict[str, Any]) -> str:
+    schema = param.get("schema") or {}
+    return _ts_type(schema, "")
+
+
+def _command_operations(schema: dict[str, Any]) -> list[dict[str, Any]]:
+    """Các operation POST (lệnh ghi) của hợp đồng, theo operationId."""
+    out: list[dict[str, Any]] = []
+    for path, item in sorted((schema.get("paths") or {}).items()):
+        operation = item.get("post")
+        if not isinstance(operation, dict):
+            continue
+        op_id = operation.get("operationId")
+        if not op_id:
+            continue
+        params = [
+            param
+            for param in (operation.get("parameters") or [])
+            if param.get("in") == "path"
+        ]
+        request_schema = (
+            ((operation.get("requestBody") or {}).get("content") or {})
+            .get("application/json", {})
+            .get("schema")
+        )
+        response_schema = (
+            ((operation.get("responses") or {}).get("200") or {})
+            .get("content")
+            or {}
+        ).get("application/json", {}).get("schema")
+        out.append(
+            {
+                "operation_id": str(op_id),
+                "path": path,
+                "path_params": params,
+                "body_type": _schema_ref_name(request_schema),
+                "response_type": _schema_ref_name(response_schema),
+            }
+        )
+    return out
+
+
+def _camel(text: str) -> str:
+    parts = [part for part in str(text).split("_") if part]
+    return parts[0] + "".join(part[:1].upper() + part[1:] for part in parts[1:])
+
+
+_BASE_PREFIX = "/api/board/v1"
+
+
+def _client_path(path: str) -> str:
+    """OpenAPI path -> đường dẫn tương đối với ``BOARD_V1_BASE``."""
+    relative = path[len(_BASE_PREFIX):] if path.startswith(_BASE_PREFIX) else path
+    out = relative
+    for part in relative.split("/"):
+        if part.startswith("{") and part.endswith("}"):
+            name = _camel(part[1:-1])
+            out = out.replace(part, "${encodeURIComponent(" + name + ")}")
+    return out
+
+
+def render_command_methods(schema: dict[str, Any]) -> str:
+    """Phương thức lệnh ghi có kiểu, sinh từ OpenAPI (Phase 4)."""
+    lines: list[str] = []
+    for op in _command_operations(schema):
+        args: list[str] = []
+        for param in op["path_params"]:
+            name = _camel(str(param["name"]))
+            args.append(f"{name}: {_path_param_type(param)}")
+        args.append(f"body: {op['body_type']}")
+        args.append("options?: CommandOptions")
+        method = _camel(op["operation_id"])
+        lines.append(
+            f"  async {method}({', '.join(args)}): Promise<{op['response_type']}> {{"
+        )
+        lines.append(
+            f"    return this.requestCommand<{op['response_type']}>("
+            f"`{_client_path(op['path'])}`, body, options);"
+        )
+        lines.append("  }")
+        lines.append("")
+    return "\n".join(lines).rstrip("\n")
+
+
 def render_client(schema: dict[str, Any]) -> str:
     components = dict(
         (schema.get("components") or {}).get("schemas") or {}
@@ -349,7 +484,10 @@ def render_client(schema: dict[str, Any]) -> str:
             lines.append(f"export type {name} = {_ts_type(component)};")
         lines.append("")
     lines.extend(render_params_interfaces(schema))
-    lines.append(_CLIENT_BODY.rstrip("\n"))
+    body = _CLIENT_BODY.replace(
+        "@@COMMAND_METHODS@@", render_command_methods(schema)
+    )
+    lines.append(body.rstrip("\n"))
     return "\n".join(lines) + "\n"
 
 

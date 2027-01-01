@@ -42,6 +42,7 @@ export default function App() {
       .bootstrap()
       .then((value) => {
         setBootstrap(value);
+        boardClient.setCsrfToken(value.csrf_token ?? null);
         setDbDown(false);
         setBootstrapError("");
       })
@@ -60,6 +61,17 @@ export default function App() {
   useEffect(() => {
     loadBootstrap();
   }, [loadBootstrap]);
+
+  // A command hitting 503 (db_unavailable) flips the shell into the
+  // fail-closed banner state instead of letting a stale screen sit there.
+  useEffect(() => {
+    const onDbDown = () => {
+      setDbDown(true);
+      setBootstrapError("503 db_unavailable");
+    };
+    window.addEventListener("board:db-down", onDbDown);
+    return () => window.removeEventListener("board:db-down", onDbDown);
+  }, []);
 
   const toggleTheme = () => {
     setTheme((current) => {
@@ -104,7 +116,7 @@ export default function App() {
         <div className="brand">
           <span className="brand-mark">▦</span>
           <span>Board</span>
-          <span className="muted small">read-only</span>
+          <span className="muted small">human board</span>
         </div>
         <nav className="nav">
           {NAV.map((item) => (
@@ -186,5 +198,4 @@ export default function App() {
     </div>
   );
 }
-
 

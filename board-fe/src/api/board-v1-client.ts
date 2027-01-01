@@ -76,6 +76,10 @@ export interface BootstrapVersions {
   mismatch?: boolean;
 }
 
+export interface CancelTaskRequest {
+  evidence?: string | null;
+}
+
 export interface Claim {
   area_id?: string | null;
   area_type?: string | null;
@@ -161,6 +165,25 @@ export interface Gate {
   verdict?: string | null;
 }
 
+export interface GateFillReleaseRequest {
+  area_id?: string | null;
+  decided_by?: string | null;
+  expires_at?: string | null;
+  gate: string;
+  task_id: string;
+  verdict: string;
+}
+
+export interface GateFillReleaseResponse {
+  decided_by?: string | null;
+  decision_id: number;
+  expires_at?: number | string | null;
+  gate: string;
+  status: string;
+  task_id: string;
+  verdict: string;
+}
+
 export interface GateForm {
   gate_name?: string | null;
   is_human_decision?: boolean;
@@ -168,6 +191,15 @@ export interface GateForm {
   mode?: string;
   task_id?: string | null;
   verdicts?: Array<string>;
+}
+
+export interface GateReleaseRequest {
+}
+
+export interface GateReleaseResponse {
+  decision_id: number;
+  status: string;
+  task_id?: string | null;
 }
 
 export interface GatesResponse {
@@ -275,6 +307,19 @@ export interface NodePauseAgent {
   task_id?: string | null;
 }
 
+export interface NodePauseCommandRequest {
+}
+
+export interface NodePauseCommandResponse {
+  agents?: Array<NodePauseAgent>;
+  clean?: boolean;
+  counts?: Record<string, number>;
+  node_id?: string | null;
+  paused?: boolean;
+  paused_at?: number | string | null;
+  paused_by?: string | null;
+}
+
 export interface PausedNode {
   node_id: string;
   paused_at?: number | string | null;
@@ -285,6 +330,19 @@ export interface PendingAreaResponse {
   available?: boolean;
   items?: Array<PendingItem>;
   unavailable_reason?: string | null;
+}
+
+export interface PendingDecisionResponse {
+  pending?: PendingItem | null;
+  pending_id: number;
+  state: string;
+  status?: string;
+  task?: Record<string, unknown> | null;
+  task_id?: string | null;
+}
+
+export interface PendingDismissRequest {
+  reason?: string | null;
 }
 
 export interface PendingItem {
@@ -299,6 +357,10 @@ export interface PendingItem {
   state: string;
   updated_at?: number | string | null;
   updated_by?: string | null;
+}
+
+export interface PendingPromoteRequest {
+  project_id?: string | null;
 }
 
 export interface Phase {
@@ -430,6 +492,44 @@ export interface Slot {
   value?: string;
 }
 
+export interface SlotAnswerRequest {
+  base_updated_at: number;
+  finding_index?: number | null;
+  finding_ref?: string | null;
+  legacy_ref?: string | null;
+  review_id?: number | null;
+  slot_id: number;
+  slot_ref?: string | null;
+  slot_type: string;
+  value?: string;
+}
+
+export interface SlotApplied {
+  legacy_ref?: string | null;
+  slot_id: number;
+  slot_ref?: string;
+  slot_type: string;
+  value?: string;
+}
+
+export interface SlotSkipped {
+  legacy_ref?: string | null;
+  reason?: string;
+  slot_id?: number | null;
+  slot_ref?: string | null;
+  slot_type?: string;
+}
+
+export interface SlotSubmitRequest {
+  answers?: Array<SlotAnswerRequest>;
+}
+
+export interface SlotSubmitResponse {
+  applied?: Array<SlotApplied>;
+  skipped?: Array<SlotSkipped>;
+  task_status?: string;
+}
+
 export interface SpawnAffordance {
   allowed: boolean;
   area_id?: string | null;
@@ -443,6 +543,24 @@ export interface SpawnAlert {
   notice_id: number;
   notice_type?: string;
   task_id?: string | null;
+}
+
+export interface SpawnTaskRequest {
+  area_id?: string | null;
+  phase: string;
+}
+
+export interface SpawnTaskResponse {
+  area_id?: string | null;
+  form_id?: string | null;
+  form_version?: number | null;
+  notice_id?: number | null;
+  phase: string;
+  review_id?: number | null;
+  role?: string;
+  spawned?: boolean;
+  task_id: string;
+  warning?: string | null;
 }
 
 export interface StatusNode {
@@ -494,6 +612,9 @@ export interface SummaryResponse {
   total?: number;
   trend?: Array<Record<string, unknown>>;
   workers?: number;
+}
+
+export interface TaskActionRequest {
 }
 
 export interface TaskActions {
@@ -584,6 +705,12 @@ export interface TaskListResponse {
   shown?: number;
   total?: number;
   warnings?: Array<MigrationWarning>;
+}
+
+export interface TaskStatusResponse {
+  previous_status?: string | null;
+  status: string;
+  task_id: string;
 }
 
 export interface TraceEvent {
@@ -851,4 +978,91 @@ export class BoardV1Client {
   async getEvents(): Promise<string> {
     return boardV1EventsUrl();
   }
+
+  private csrfToken = "";
+
+  /** Shell giữ token CSRF từ bootstrap và truyền vào client (Phase 4). */
+  setCsrfToken(token: string | null): void {
+    this.csrfToken = token ?? "";
+  }
+
+  private async requestCommand<T>(
+    path: string,
+    body: unknown,
+    options?: CommandOptions,
+  ): Promise<T> {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    };
+    if (this.csrfToken) headers["X-Board-CSRF"] = this.csrfToken;
+    if (options?.idempotencyKey) {
+      headers["Idempotency-Key"] = options.idempotencyKey;
+    }
+    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers,
+      body: JSON.stringify(body ?? {}),
+    });
+    if (!response.ok) {
+      let body: ErrorResponse | null = null;
+      try {
+        body = (await response.json()) as ErrorResponse;
+      } catch {
+        body = null;
+      }
+      throw new BoardV1Error(response.status, body);
+    }
+    return (await response.json()) as T;
+  }
+
+  async releaseGateDecision(decisionId: number, body: GateReleaseRequest, options?: CommandOptions): Promise<GateReleaseResponse> {
+    return this.requestCommand<GateReleaseResponse>(`/gates/${encodeURIComponent(decisionId)}/release`, body, options);
+  }
+
+  async fillReleaseGate(body: GateFillReleaseRequest, options?: CommandOptions): Promise<GateFillReleaseResponse> {
+    return this.requestCommand<GateFillReleaseResponse>(`/gates:fill-release`, body, options);
+  }
+
+  async pauseNode(body: NodePauseCommandRequest, options?: CommandOptions): Promise<NodePauseCommandResponse> {
+    return this.requestCommand<NodePauseCommandResponse>(`/node/pause`, body, options);
+  }
+
+  async resumeNode(body: NodePauseCommandRequest, options?: CommandOptions): Promise<NodePauseCommandResponse> {
+    return this.requestCommand<NodePauseCommandResponse>(`/node/resume`, body, options);
+  }
+
+  async dismissPendingItem(pendingId: number, body: PendingDismissRequest, options?: CommandOptions): Promise<PendingDecisionResponse> {
+    return this.requestCommand<PendingDecisionResponse>(`/pending-area/${encodeURIComponent(pendingId)}/dismiss`, body, options);
+  }
+
+  async promotePendingItem(pendingId: number, body: PendingPromoteRequest, options?: CommandOptions): Promise<PendingDecisionResponse> {
+    return this.requestCommand<PendingDecisionResponse>(`/pending-area/${encodeURIComponent(pendingId)}/promote`, body, options);
+  }
+
+  async cancelTask(taskId: string, body: CancelTaskRequest, options?: CommandOptions): Promise<TaskStatusResponse> {
+    return this.requestCommand<TaskStatusResponse>(`/tasks/${encodeURIComponent(taskId)}/cancel`, body, options);
+  }
+
+  async parkTask(taskId: string, body: TaskActionRequest, options?: CommandOptions): Promise<TaskStatusResponse> {
+    return this.requestCommand<TaskStatusResponse>(`/tasks/${encodeURIComponent(taskId)}/park`, body, options);
+  }
+
+  async resumeTask(taskId: string, body: TaskActionRequest, options?: CommandOptions): Promise<TaskStatusResponse> {
+    return this.requestCommand<TaskStatusResponse>(`/tasks/${encodeURIComponent(taskId)}/resume`, body, options);
+  }
+
+  async submitSlots(taskId: string, body: SlotSubmitRequest, options?: CommandOptions): Promise<SlotSubmitResponse> {
+    return this.requestCommand<SlotSubmitResponse>(`/tasks/${encodeURIComponent(taskId)}/slots:submit`, body, options);
+  }
+
+  async spawnTaskWorker(taskId: string, body: SpawnTaskRequest, options?: CommandOptions): Promise<SpawnTaskResponse> {
+    return this.requestCommand<SpawnTaskResponse>(`/tasks/${encodeURIComponent(taskId)}/spawn`, body, options);
+  }
+}
+
+export interface CommandOptions {
+  /** Một khoá cho mỗi ý định Submit; dùng lại khi thử lại. */
+  idempotencyKey?: string;
 }

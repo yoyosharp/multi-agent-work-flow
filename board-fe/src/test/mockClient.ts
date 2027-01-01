@@ -97,6 +97,88 @@ export function resetClient() {
     items: [],
     inline_length: 20,
   });
+  // Phase 4 command surface mocks (11 POST endpoints).
+  vi.spyOn(boardClient, "setCsrfToken").mockImplementation(() => undefined);
+  vi.spyOn(boardClient, "submitSlots").mockResolvedValue({
+    applied: [],
+    skipped: [],
+    task_status: "IN_PROGRESS",
+  });
+  vi.spyOn(boardClient, "fillReleaseGate").mockResolvedValue({
+    decision_id: 1,
+    status: "RELEASED",
+    task_id: "task-a",
+    gate: "plan-approval",
+    verdict: "APPROVE",
+    decided_by: "human",
+    expires_at: null,
+  });
+  vi.spyOn(boardClient, "releaseGateDecision").mockResolvedValue({
+    decision_id: 1,
+    status: "RELEASED",
+    task_id: "task-a",
+  });
+  vi.spyOn(boardClient, "parkTask").mockResolvedValue({
+    task_id: "task-a",
+    status: "ON_STALE",
+    previous_status: "IN_PROGRESS",
+  });
+  vi.spyOn(boardClient, "resumeTask").mockResolvedValue({
+    task_id: "task-a",
+    status: "IN_PROGRESS",
+    previous_status: "ON_STALE",
+  });
+  vi.spyOn(boardClient, "cancelTask").mockResolvedValue({
+    task_id: "task-a",
+    status: "CANCEL",
+    previous_status: "IN_PROGRESS",
+  });
+  vi.spyOn(boardClient, "spawnTaskWorker").mockResolvedValue({
+    task_id: "task-a",
+    area_id: null,
+    phase: "impl",
+    notice_id: 5,
+    spawned: true,
+    role: "worker",
+    form_id: null,
+    form_version: null,
+    review_id: null,
+    warning: null,
+  });
+  vi.spyOn(boardClient, "promotePendingItem").mockResolvedValue({
+    pending_id: 1,
+    state: "PROMOTED",
+    status: "PROMOTED",
+    task_id: "task-new",
+    pending: null,
+    task: null,
+  });
+  vi.spyOn(boardClient, "dismissPendingItem").mockResolvedValue({
+    pending_id: 1,
+    state: "DISMISSED",
+    status: "DISMISSED",
+    task_id: null,
+    pending: null,
+    task: null,
+  });
+  vi.spyOn(boardClient, "pauseNode").mockResolvedValue({
+    node_id: "node-1",
+    paused: true,
+    paused_at: 1766300000,
+    paused_by: "human",
+    counts: { working: 0, held: 0, stale: 0 },
+    clean: true,
+    agents: [],
+  });
+  vi.spyOn(boardClient, "resumeNode").mockResolvedValue({
+    node_id: "node-1",
+    paused: false,
+    paused_at: null,
+    paused_by: null,
+    counts: { working: 0, held: 0, stale: 0 },
+    clean: true,
+    agents: [],
+  });
   vi.spyOn(boardClient, "getTaskTrace").mockResolvedValue({
     task_id: "task-a",
     events: [],

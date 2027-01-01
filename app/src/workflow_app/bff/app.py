@@ -21,7 +21,9 @@ from workflow_app.board_views.errors import (
 )
 from workflow_app.board_views.queries import to_epoch
 from workflow_app.board_views.settings import node_id_from_config
+from workflow_app.bff.command_routes import command_router
 from workflow_app.bff.errors import BffHttpError, error_body, new_request_id
+from workflow_app.bff.idempotency import IdempotencyStore
 from workflow_app.bff.routes import router
 from workflow_app.bff.security import SecurityMiddleware
 from workflow_app.bff.static import DEFAULT_STATIC_DIR, build_static_router
@@ -80,6 +82,7 @@ def create_app(
     app.state.local_node_id = node_id_from_config(cfg)
     app.state.engine_factory = engine_factory or connect
     app.state.csrf_token = csrf_token or secrets.token_urlsafe(32)
+    app.state.idempotency = IdempotencyStore()
     app.state.clock = clock
     app.state.sse_poll_seconds = float(sse_poll_seconds)
     app.state.sse_heartbeat_seconds = float(sse_heartbeat_seconds)
@@ -169,6 +172,7 @@ def create_app(
         )
 
     app.include_router(router)
+    app.include_router(command_router)
     resolved_static = (
         Path(static_dir) if static_dir is not None else DEFAULT_STATIC_DIR
     )

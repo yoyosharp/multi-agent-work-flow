@@ -680,3 +680,146 @@ class SettingsResponse(BaseModel):
     tab: str = "general"
     general: GeneralInfo | None = None
     mcp: McpRegistration | None = None
+
+
+# ---------------------------------------------------------------------------
+# Lệnh ghi (POST) — hợp đồng §4 (Phase 4)
+# ---------------------------------------------------------------------------
+
+
+class SlotAnswerRequest(BaseModel):
+    """Một câu trả lời slot trong batch Submit (Qn/Fn/Dn).
+
+    ``base_updated_at`` là BẮT BUỘC (hợp đồng §4): thiếu → 422
+    validation_error, không được lặng lẽ bỏ qua chốt stale cả batch.
+    """
+
+    slot_type: str
+    slot_id: int
+    value: str = ""
+    finding_ref: str | None = None
+    base_updated_at: int
+    review_id: int | None = None
+    finding_index: int | None = None
+    slot_ref: str | None = None
+    legacy_ref: str | None = None
+
+
+class SlotSubmitRequest(BaseModel):
+    answers: list[SlotAnswerRequest] = Field(default_factory=list)
+
+
+class SlotApplied(BaseModel):
+    slot_type: str
+    slot_id: int
+    slot_ref: str = ""
+    legacy_ref: str | None = None
+    value: str = ""
+
+
+class SlotSkipped(BaseModel):
+    slot_type: str = ""
+    slot_id: int | None = None
+    slot_ref: str | None = None
+    legacy_ref: str | None = None
+    reason: str = ""
+
+
+class SlotSubmitResponse(BaseModel):
+    applied: list[SlotApplied] = Field(default_factory=list)
+    skipped: list[SlotSkipped] = Field(default_factory=list)
+    task_status: str = ""
+
+
+class GateFillReleaseRequest(BaseModel):
+    task_id: str
+    area_id: str | None = None
+    gate: str
+    verdict: str
+    decided_by: str | None = None
+    expires_at: str | None = None
+
+
+class GateFillReleaseResponse(BaseModel):
+    decision_id: int
+    status: str
+    task_id: str
+    gate: str
+    verdict: str
+    decided_by: str | None = None
+    expires_at: Timestamp = None
+
+
+class GateReleaseRequest(BaseModel):
+    """Thân rỗng ``{}`` cho lệnh release quyết định."""
+
+
+class GateReleaseResponse(BaseModel):
+    decision_id: int
+    status: str
+    task_id: str | None = None
+
+
+class TaskActionRequest(BaseModel):
+    """Thân rỗng ``{}`` cho park / resume."""
+
+
+class CancelTaskRequest(BaseModel):
+    evidence: str | None = None
+
+
+class TaskStatusResponse(BaseModel):
+    task_id: str
+    status: str
+    previous_status: str | None = None
+
+
+class SpawnTaskRequest(BaseModel):
+    area_id: str | None = None
+    phase: str
+
+
+class SpawnTaskResponse(BaseModel):
+    task_id: str
+    area_id: str | None = None
+    phase: str
+    notice_id: int | None = None
+    spawned: bool = True
+    role: str = "worker"
+    form_id: str | None = None
+    form_version: int | None = None
+    review_id: int | None = None
+    warning: str | None = None
+
+
+class PendingPromoteRequest(BaseModel):
+    project_id: str | None = None
+
+
+class PendingDismissRequest(BaseModel):
+    reason: str | None = None
+
+
+class PendingDecisionResponse(BaseModel):
+    pending_id: int
+    state: str
+    status: str = ""
+    task_id: str | None = None
+    pending: PendingItem | None = None
+    task: dict[str, Any] | None = None
+
+
+class NodePauseCommandRequest(BaseModel):
+    """Thân rỗng ``{}`` — node_id luôn do server suy ra từ node cục bộ."""
+
+
+class NodePauseCommandResponse(BaseModel):
+    node_id: str | None = None
+    paused: bool = False
+    paused_at: Timestamp = None
+    paused_by: str | None = None
+    counts: dict[str, int] = Field(
+        default_factory=lambda: {"working": 0, "held": 0, "stale": 0}
+    )
+    clean: bool = False
+    agents: list[NodePauseAgent] = Field(default_factory=list)

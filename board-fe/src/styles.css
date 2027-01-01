@@ -650,3 +650,62 @@ h2 {
   background: var(--ok);
   border-radius: 999px;
 }
+
+.cmd-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.cmd-row input,
+.cmd-row select {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  border-radius: var(--radius);
+  padding: 4px 8px;
+  font-size: 13px;
+}
+
+.slot-edit {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.slot-label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.slot-label input {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  border-radius: var(--radius);
+  padding: 5px 8px;
+  font-size: 13px;
+}
+
+.group-head {
+  font-size: 12px;
+  margin: 6px 0 4px;
+  color: var(--muted);
+}
+
+.dialog {
+  border: 1px solid var(--warn);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.btn-danger {
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--line));
+  color: var(--warn);
+}

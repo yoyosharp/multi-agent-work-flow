@@ -1,6 +1,12 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { boardClient } from "../api/client";
+import {
+  GateFormPanel,
+  HeldDecisionRelease,
+  SlotsPanel,
+  TaskActionBar,
+} from "./TaskCommands";
 import type {
   Artifact,
   ArtifactContentResponse,
@@ -67,6 +73,14 @@ export function TaskDetailScreen({
   const data = detail.data;
   const task = data.task as Record<string, unknown>;
   const goal = String(task.goal ?? "");
+  const taskStatus = String(task.status ?? "");
+  const readOnly = taskStatus === "CANCEL" || taskStatus === "DELIVERED";
+  const readOnlyReason =
+    taskStatus === "CANCEL"
+      ? "Task is CANCEL (terminal) — read-only."
+      : taskStatus === "DELIVERED"
+        ? "Task is DELIVERED (terminal) — read-only."
+        : "";
   const phaseSequence = data.phase_sequence;
   const phases = data.phases ?? [];
   const slots = data.slots ?? [];
@@ -110,6 +124,12 @@ export function TaskDetailScreen({
           </span>
         </div>
       </header>
+
+      {String(task.status ?? "") === "CANCEL" ? (
+        <p className="banner banner-warn" role="status">
+          Task is CANCEL (terminal) — the board is read-only for this task.
+        </p>
+      ) : null}
 
       <article className="card goal-card">
         <h2>Goal</h2>
@@ -186,6 +206,26 @@ export function TaskDetailScreen({
         </div>
       </article>
 
+      <TaskActionBar
+        detail={data}
+        readOnlyReason={readOnlyReason}
+        onDone={() => detail.reload()}
+      />
+
+      <GateFormPanel
+        detail={data}
+        readOnly={readOnly}
+        readOnlyReason={readOnlyReason}
+        onDone={() => detail.reload()}
+      />
+
+      <SlotsPanel
+        detail={data}
+        readOnly={readOnly}
+        readOnlyReason={readOnlyReason}
+        onDone={() => detail.reload()}
+      />
+
       <article className="card">
         <h2>Slots ({slots.length})</h2>
         <div className="card-body">
@@ -260,8 +300,18 @@ export function TaskDetailScreen({
                 <li key={decision.decision_id} className="list-row">
                   <Pill label={decision.gate} />{" "}
                   <span className="muted small">
-                    {decision.verdict ?? "—"} by {decision.decided_by ?? "—"}
+                    {decision.verdict ?? "—"} by {decision.decided_by ?? "—"} ·{" "}
+                    {decision.status ?? "—"}
                   </span>
+                  {String(decision.status ?? "") === "HELD" && !readOnly ? (
+                    <>
+                      {" "}
+                      <HeldDecisionRelease
+                        decision={decision}
+                        onDone={() => detail.reload()}
+                      />
+                    </>
+                  ) : null}
                 </li>
               ))}
               {reviews.map((review) => (
