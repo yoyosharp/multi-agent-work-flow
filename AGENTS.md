@@ -1,7 +1,7 @@
 # Codex entry point
 
 This repository contains the v7 multi-agent workflow application
-(`app/`, version 7.0.5). Use the v7 application-driven workflow; pre-v7
+(`app/`, version 7.0.6). Use the v7 application-driven workflow; pre-v7
 workflow files, scripts, docs, and locks are archived under
 `archive/pre-v7/` and are not entry points.
 
@@ -22,8 +22,8 @@ When the user asks you to operate as a workflow agent:
 
 The project-scoped Codex entries are installed under
 `.agents/skills/<name>/SKILL.md`: `control-plane` (role `plane`),
-`worker`, `reviewer`, `grill` (role `scoper`), `helper`, and
-`shutdown`. Invoke them as `$control-plane`, `$worker`, `$reviewer`,
+`worker`, ~~`reviewer`~~, `grill` (role `scoper`), `helper`, and
+`shutdown`. Invoke them as `$control-plane`, `$worker`, ~~`$reviewer`~~ad,
 `$grill`, `$helper`, and `$shutdown`. The equivalent Claude Code
 entries live under `.claude/commands/`; `.workflow/boot-instruction.md`
 is the harness-neutral fallback boot instruction.
@@ -56,3 +56,21 @@ items, and acknowledge what you acted on. Scope reads with the role,
 - Do not commit `app/.env` or database credentials. Do not push to
   `main`, create tags, or create Releases unless the user explicitly
   authorizes it.
+
+## Decision base: follow the app's instructions; this repo is reference only
+
+This checkout (`board/fastapi-react-bff`) is the upgrade workspace for the
+workflow-app. When reasoning about workflow behaviour — roles, guards, gates,
+forms, transitions, wake/inbox, instructions — treat the instructions the
+running app gives you as the source of truth:
+
+- Your role instruction loaded from the app (`workflow://instructions/<role>`)
+  and the app's tool responses/board state govern. Follow them as given.
+- This repository is a reference for the upgrade work only. Do not derive
+  current workflow behaviour, rules, or instruction text from this tree's
+  `app/`, `AGENTS.md`, `README.md`, `ADOPT.md`, version markers, tests, or
+  static files — they describe the upgrade target, not what the app does now.
+- Do not reverse-engineer the running app (its installation, source, DB, or
+  files) to answer a workflow question. If the app's instruction and this tree
+  disagree, the app's instruction wins: report the divergence to the human
+  instead of reconciling it yourself.
