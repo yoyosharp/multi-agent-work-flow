@@ -1,0 +1,14 @@
+[project]
+name = "workflow-test-suite"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["pytest>=8.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+  "p0: every version",
+  "p1: release candidate",
+  "preview: v7.1 preview only, never blocks parity",
+  "phase4: command surface, skips until Phase 4 routes merge",
+]
