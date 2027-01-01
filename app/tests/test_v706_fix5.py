@@ -58,9 +58,9 @@ def test_actor_handoff_and_eta_templates_and_migration():
     roles = {r["name"]: r["template"] for r in json.loads(
         (APP_DIR / "seeds" / "agent_roles.json").read_text())["agent_roles"]}
     assert "Actor handoff: finish only your phase" in roles["plane"]
-    assert "never skip or do the next phase" in roles["plane"]
-    assert "wait for their claim/action" in roles["plane"]
-    assert "never skip/do the next actor's phase" in roles["worker"]
+    assert "never skip/do their phase" in roles["plane"]
+    assert "wait for next actor" in roles["plane"]
+    assert "never skip/do next actor's phase" in roles["worker"]
     assert "eta_seconds" in roles["plane"] and "eta_seconds" in roles["worker"]
     up = (APP_DIR / "migrations" /
           "0054_eta_wake_actor_handoff_token_category.up.sql").read_text()

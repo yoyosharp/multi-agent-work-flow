@@ -189,9 +189,9 @@ def test_plane_template_carries_the_watcher_procedure() -> None:
         )
         assert row is not None
         assert "Watcher (plane-side" in row["template"]
-        assert "3 consecutive failed health checks" in row["template"]
+        assert "3 consecutive failed checks" in row["template"]
         assert "register_agent" in row["template"]
-        assert "the watcher stops" in row["template"]
+        assert "watcher stops once live" in row["template"]
         # The assembled plane instruction carries it too.
         from workflow_app.assembly import compose_assembled_instruction
 

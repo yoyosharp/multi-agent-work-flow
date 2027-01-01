@@ -539,6 +539,14 @@ def spawn(
     block. There is no reviewer workflow role: role='reviewer' is
     refused. Review runs as the plane's harness-native review-subagent
     (request_review -> dispatch -> record_review), never as spawn().
+
+    Authorization (2027-01-01 ruling): a plane agent spawns a worker
+    only on explicit human order — handoff != spawn, and a missing/dead
+    target worker is not authorization (auto-spawn config may come
+    later; none now). The DB cannot verify a chat order, so this is
+    instruction/tool-description enforced, not a mechanical gate: a
+    self-asserted order flag would be fake security. Human board/CLI
+    spawn (human_spawn=True) is the human ordering directly.
     """
     use_actor(agent_id or ("human" if human_spawn else "plane"))
     require_role(engine, agent_id, "plane")
@@ -731,7 +739,8 @@ def spawn(
     if worker_id is not None:
         result["worker_id"] = worker_id
         # Routing liveness (2026-12-24): naming a dead worker is a
-        # warning, not a refusal — spawn is the remedy for a dead seat.
+        # warning, not a refusal. (Spawn itself needs a human order —
+        # see docstring; a dead seat alone never authorizes it.)
         if not _worker_is_live(
             engine, worker_id, _ladder_value(engine, "stale_after", 30)
         ):

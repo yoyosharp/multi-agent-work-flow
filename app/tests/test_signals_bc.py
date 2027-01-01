@@ -271,7 +271,7 @@ def test_tick_routine_templates() -> None:
                    "record_review is plane-called",
                    "does not declare_role, claim, spawn as a workflow agent"):
         assert clause in plane, clause
-    assert "never call record_review" in worker
+    assert "never record_review" in worker
     for role in ("plane", "worker"):
         assert "boot block" in templates[role], role
         assert "migration_ceiling" in templates[role], role

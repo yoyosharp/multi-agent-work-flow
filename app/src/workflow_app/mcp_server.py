@@ -779,7 +779,7 @@ def build_server(
         review_id: int | None = None,
         worker_id: str | None = None,
     ) -> dict[str, Any]:
-        """Spawn a WORKER for a task phase (plane-only; keeps no-fix-worker). The phase's actor must be 'worker': feature intake/charter are plane-owned, so spawn is refused there — the plane gathers requirement + context, prepares the charter/requirements, then spawns the worker for a later worker-actor phase. There is no reviewer role: role='reviewer' is refused — use request_review, dispatch your harness-native review-subagent, then call record_review. worker_id names the intended worker: a dead/unknown named worker returns a warning (spawn is the remedy)."""
+        """Spawn a WORKER for a task phase (plane-only; keeps no-fix-worker). HUMAN ORDER ONLY: call this only when the human explicitly ordered a spawn — handoff is not spawn, and no live worker / a worker phase waiting is NOT authorization (auto-spawn config may come later; none now). Without an order: route the live worker if one owns the task, else surface to the human and wait. The phase's actor must be 'worker': feature intake/charter are plane-owned, so spawn is refused there. There is no reviewer role: role='reviewer' is refused — use request_review, dispatch your harness-native review-subagent, then call record_review. worker_id names the intended worker: a dead/unknown named worker returns a warning."""
         with _engine(cfg) as engine:
             return _spawn(engine, role, task_id, phase, agent_id,
                           review_id=review_id, worker_id=worker_id)
