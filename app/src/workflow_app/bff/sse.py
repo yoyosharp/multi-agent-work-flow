@@ -211,9 +211,7 @@ async def event_stream(
         scopes = diff_scopes(previous, current)
         previous = current
         if scopes:
-            last_emit = time.monotonic()
             yield invalidate_event(scopes, "db_poll", now())
-            continue
         if time.monotonic() - last_emit >= heartbeat_seconds:
             last_emit = time.monotonic()
             yield ": keepalive\n\n"

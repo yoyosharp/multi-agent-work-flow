@@ -642,6 +642,7 @@ export interface Worker {
 }
 
 export interface GetLedgerParams extends QueryParams {
+  task_id?: string;
   resolver?: string;
   limit?: number;
 }

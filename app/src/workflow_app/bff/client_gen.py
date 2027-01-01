@@ -314,8 +314,6 @@ def render_params_interfaces(schema: dict[str, Any]) -> list[str]:
         lines.append(f"export interface {interface} extends QueryParams {{")
         for param in params:
             name = str(param["name"])
-            if name in ("task_id", "artifact_id"):
-                continue
             optional = "?" if not param.get("required") else ""
             nested = _ts_type(param.get("schema") or {}, "  ")
             lines.append(f"  {name}{optional}: {nested};")

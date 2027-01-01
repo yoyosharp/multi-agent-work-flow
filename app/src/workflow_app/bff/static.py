@@ -78,7 +78,7 @@ def build_static_router(static_dir: Path) -> APIRouter | None:
         if target is not None:
             cache = (
                 "public, max-age=31536000, immutable"
-                if "assets" in target.parts
+                if target.parent == (static_dir.resolve() / "assets")
                 else "no-cache"
             )
             return FileResponse(

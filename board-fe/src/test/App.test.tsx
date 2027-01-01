@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
-import { boardClient } from "../api/client";
+import { BoardV1Error, boardClient } from "../api/client";
 import { dbDownError, resetClient } from "./mockClient";
 
 class FakeEventSource {
@@ -104,6 +104,59 @@ describe("shell", () => {
       });
     });
     await waitFor(() => expect(calls()).toBeGreaterThan(before));
+  });
+
+  it("subscribes to the open task scope and refetches on artifacts-only invalidate", async () => {
+    renderApp("/tasks/task-a");
+    expect(await screen.findByRole("heading", { name: "task-a" })).toBeInTheDocument();
+    await waitFor(() => expect(FakeEventSource.instances.length).toBeGreaterThan(0));
+    const source = FakeEventSource.instances[0];
+    const calls = () => (boardClient.getTask as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
+    const before = calls();
+    act(() => {
+      source.emit("board.invalidate", {
+        scopes: ["task:task-a"],
+        reason: "db_poll",
+        at: 1766300000,
+      });
+    });
+    await waitFor(() => expect(calls()).toBeGreaterThan(before));
+  });
+
+  it("ignores invalidate events for another task scope", async () => {
+    renderApp("/tasks/task-a");
+    expect(await screen.findByRole("heading", { name: "task-a" })).toBeInTheDocument();
+    await waitFor(() => expect(FakeEventSource.instances.length).toBeGreaterThan(0));
+    const source = FakeEventSource.instances[0];
+    const calls = () => (boardClient.getTask as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
+    const before = calls();
+    act(() => {
+      source.emit("board.invalidate", {
+        scopes: ["task:task-other"],
+        reason: "db_poll",
+        at: 1766300000,
+      });
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    });
+    expect(calls()).toBe(before);
+  });
+
+  it("keeps the SSE/polling fallback enabled when bootstrap fails non-503", async () => {
+    vi.spyOn(boardClient, "bootstrap").mockRejectedValue(
+      new BoardV1Error(500, {
+        error: {
+          code: "internal_error",
+          message: "bootstrap exploded",
+          details: {},
+          request_id: "bff-0000000000000001",
+        },
+      }),
+    );
+    renderApp("/");
+    await waitFor(() => expect(FakeEventSource.instances.length).toBeGreaterThan(0));
+    expect(await screen.findByRole("status")).toHaveTextContent("bootstrap exploded");
   });
 
   it("shows reconnecting and polls on SSE error", async () => {

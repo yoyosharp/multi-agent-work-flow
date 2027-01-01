@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { NavLink, Route, Routes } from "react-router-dom";
+import { NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { BoardV1Error, boardClient } from "./api/client";
 import { BootstrapResponse } from "./api/board-v1-client";
 import { DbDownBanner } from "./components/DbDownBanner";
@@ -29,6 +29,9 @@ export default function App() {
   const [bootstrap, setBootstrap] = useState<BootstrapResponse | null>(null);
   const [dbDown, setDbDown] = useState(false);
   const [bootstrapError, setBootstrapError] = useState<string>("");
+  const location = useLocation();
+  const taskMatch = /^\/tasks\/([^/]+)\/?$/.exec(location.pathname);
+  const activeTaskId = taskMatch ? decodeURIComponent(taskMatch[1]) : null;
 
   useEffect(() => {
     applyTheme(theme);
@@ -67,19 +70,25 @@ export default function App() {
     });
   };
 
-  const sseEnabled = bootstrap?.capabilities?.sse === true && !dbDown;
-  const sse = useSse(sseEnabled, [
-    "dashboard",
-    "tasks",
-    "gates",
-    "summary",
-    "status",
-    "projects",
-    "settings",
-    "helpers",
-    "pending",
-    "ledger",
-  ]);
+  // SSE bật khi bootstrap báo hỗ trợ; nếu bootstrap lỗi (không phải 503) thì
+  // vẫn bật để rơi về polling 15 s thay vì đứng im ở trạng thái disabled.
+  const sseEnabled = !dbDown && (bootstrap?.capabilities?.sse === true || bootstrapError !== "");
+  const scopes = useMemo(() => {
+    const base = [
+      "dashboard",
+      "tasks",
+      "gates",
+      "summary",
+      "status",
+      "projects",
+      "settings",
+      "helpers",
+      "pending",
+      "ledger",
+    ];
+    return activeTaskId ? [...base, "task:" + activeTaskId] : base;
+  }, [activeTaskId]);
+  const sse = useSse(sseEnabled, scopes);
   const revision = sse.revision;
 
   const connectionLabel = useMemo(() => {
