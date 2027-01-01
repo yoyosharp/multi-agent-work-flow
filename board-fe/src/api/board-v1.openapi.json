@@ -4474,6 +4474,95 @@
         "summary": "Dashboard"
       }
     },
+    "/api/board/v1/events": {
+      "get": {
+        "description": "Kênh SSE chỉ đọc: snapshot đầu trước byte đầu, lỗi DB -> 503 JSON.",
+        "operationId": "get_events",
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "board.invalidate SSE stream"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "bad_request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "host_refused / origin_refused / csrf_failed"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "not_found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "refused / stale_slot / node_not_registered"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "body cap (additive: bad_request, Fn for contract v2)"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "validation_error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "db_unavailable"
+          }
+        },
+        "summary": "Get Events"
+      }
+    },
     "/api/board/v1/gates/pending": {
       "get": {
         "operationId": "get_pending_gates",
@@ -4653,6 +4742,38 @@
     "/api/board/v1/ledger": {
       "get": {
         "operationId": "get_ledger",
+        "parameters": [
+          {
+            "description": "Lọc theo task.",
+            "in": "query",
+            "name": "task_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Lọc theo người giải quyết.",
+            "in": "query",
+            "name": "resolver",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Số dòng tối đa.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 500,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -5005,6 +5126,22 @@
     "/api/board/v1/settings": {
       "get": {
         "operationId": "get_settings",
+        "parameters": [
+          {
+            "description": "Tab cấu hình: general hoặc mcp.",
+            "in": "query",
+            "name": "tab",
+            "required": false,
+            "schema": {
+              "default": "general",
+              "enum": [
+                "general",
+                "mcp"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -5181,6 +5318,39 @@
     "/api/board/v1/summary": {
       "get": {
         "operationId": "get_summary",
+        "parameters": [
+          {
+            "description": "Khoảng thời gian: 7, 14, 30 hoặc all.",
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "enum": [
+                "7",
+                "14",
+                "30",
+                "all"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Bí danh legacy của days khi thiếu days.",
+            "in": "query",
+            "name": "range",
+            "required": false,
+            "schema": {
+              "enum": [
+                "7",
+                "14",
+                "30",
+                "all"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -5269,6 +5439,39 @@
     "/api/board/v1/summary.csv": {
       "get": {
         "operationId": "get_summary_csv",
+        "parameters": [
+          {
+            "description": "Khoảng thời gian: 7, 14, 30 hoặc all.",
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "enum": [
+                "7",
+                "14",
+                "30",
+                "all"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Bí danh legacy của days khi thiếu days.",
+            "in": "query",
+            "name": "range",
+            "required": false,
+            "schema": {
+              "enum": [
+                "7",
+                "14",
+                "30",
+                "all"
+              ],
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -5357,6 +5560,81 @@
     "/api/board/v1/tasks": {
       "get": {
         "operationId": "list_tasks",
+        "parameters": [
+          {
+            "description": "Trang hiện tại (1-based).",
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Số task mỗi trang (tối đa 100).",
+            "in": "query",
+            "name": "per_page",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Lọc theo trạng thái, gửi lặp lại ?status=A&status=B.",
+            "explode": true,
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "style": "form"
+          },
+          {
+            "description": "Lọc theo form.",
+            "in": "query",
+            "name": "form_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Lọc theo project.",
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Lọc theo loại area.",
+            "in": "query",
+            "name": "area_type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Tìm kiếm trong goal/task.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -5660,6 +5938,27 @@
             "schema": {
               "title": "Task Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "Con trỏ phân trang từ next_cursor.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Số sự kiện tối đa.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
             }
           }
         ],

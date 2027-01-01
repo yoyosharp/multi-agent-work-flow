@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import asyncio
 from pathlib import Path
 from typing import Any, Iterator
 
 from fastapi import APIRouter, Request, Response
+from fastapi.responses import StreamingResponse
 
 import workflow_app.board_views as bv
 from workflow_app.board_views.errors import (
@@ -15,6 +17,7 @@ from workflow_app.board_views.errors import (
 )
 from workflow_app.board_views.queries import to_epoch
 from workflow_app.bff import schemas
+from workflow_app.bff import sse
 from workflow_app.bff.errors import BffHttpError
 from workflow_app.bff.serialise import epochify
 from workflow_app.db import Engine
@@ -40,6 +43,135 @@ ERROR_RESPONSES: dict[int | str, dict[str, Any]] = {
 }
 
 router = APIRouter(prefix="/api/board/v1", responses=ERROR_RESPONSES)
+
+
+# ---------------------------------------------------------------------------
+# Khai báo tham số truy vấn cho OpenAPI (Step 0 — review 311 MINOR).
+#
+# Chỉ là khai báo tài liệu: việc parse/clamp/422 vẫn nằm nguyên trong
+# handler (``_parse_positive``, ``_parse_limit``, ``_summary_range``).
+# ``openapi_extra={"parameters": [...]}`` chỉ thêm tham số query; tham số
+# path do FastAPI tự sinh (khai báo thêm sẽ bị trùng trên 0.168.5).
+# ---------------------------------------------------------------------------
+
+
+def _q_int(
+    name: str,
+    *,
+    default: int,
+    minimum: int = 1,
+    maximum: int | None = None,
+    description: str = "",
+) -> dict[str, Any]:
+    schema: dict[str, Any] = {
+        "type": "integer",
+        "minimum": minimum,
+        "default": default,
+    }
+    if maximum is not None:
+        schema["maximum"] = maximum
+    param: dict[str, Any] = {
+        "name": name,
+        "in": "query",
+        "required": False,
+        "schema": schema,
+    }
+    if description:
+        param["description"] = description
+    return param
+
+
+def _q_str(
+    name: str,
+    *,
+    default: str | None = None,
+    enum: tuple[str, ...] | None = None,
+    description: str = "",
+) -> dict[str, Any]:
+    schema: dict[str, Any] = {"type": "string"}
+    if enum is not None:
+        schema["enum"] = list(enum)
+    if default is not None:
+        schema["default"] = default
+    param: dict[str, Any] = {
+        "name": name,
+        "in": "query",
+        "required": False,
+        "schema": schema,
+    }
+    if description:
+        param["description"] = description
+    return param
+
+
+def _q_str_array(name: str, *, description: str = "") -> dict[str, Any]:
+    """Mảng chuỗi lặp lại ``?name=A&name=B`` (form/explode)."""
+    param: dict[str, Any] = {
+        "name": name,
+        "in": "query",
+        "required": False,
+        "schema": {"type": "array", "items": {"type": "string"}},
+        "style": "form",
+        "explode": True,
+    }
+    if description:
+        param["description"] = description
+    return param
+
+
+_SUMMARY_RANGE_ENUM = ("7", "14", "30", "all")
+
+_TASKS_QUERY_PARAMS = [
+    _q_int("page", default=1, description="Trang hiện tại (1-based)."),
+    _q_int(
+        "per_page",
+        default=25,
+        maximum=100,
+        description="Số task mỗi trang (tối đa 100).",
+    ),
+    _q_str_array(
+        "status",
+        description="Lọc theo trạng thái, gửi lặp lại ?status=A&status=B.",
+    ),
+    _q_str("form_id", description="Lọc theo form."),
+    _q_str("project_id", description="Lọc theo project."),
+    _q_str("area_type", description="Lọc theo loại area."),
+    _q_str("q", description="Tìm kiếm trong goal/task."),
+]
+
+_TRACE_QUERY_PARAMS = [
+    _q_str("cursor", description="Con trỏ phân trang từ next_cursor."),
+    _q_int("limit", default=50, maximum=200, description="Số sự kiện tối đa."),
+]
+
+_SUMMARY_QUERY_PARAMS = [
+    _q_str(
+        "days",
+        default="all",
+        enum=_SUMMARY_RANGE_ENUM,
+        description="Khoảng thời gian: 7, 14, 30 hoặc all.",
+    ),
+    _q_str(
+        "range",
+        enum=_SUMMARY_RANGE_ENUM,
+        description="Bí danh legacy của days khi thiếu days.",
+    ),
+]
+
+_LEDGER_QUERY_PARAMS = [
+    _q_str("task_id", description="Lọc theo task."),
+    _q_str("resolver", description="Lọc theo người giải quyết."),
+    _q_int("limit", default=50, maximum=500, description="Số dòng tối đa."),
+]
+
+_SETTINGS_QUERY_PARAMS = [
+    _q_str(
+        "tab",
+        default="general",
+        enum=("general", "mcp"),
+        description="Tab cấu hình: general hoặc mcp.",
+    ),
+]
 
 
 @contextmanager
@@ -245,8 +377,8 @@ def bootstrap(request: Request, response: Response) -> schemas.BootstrapResponse
         capabilities=schemas.BootstrapCapabilities(
             tracks=False,
             shared_artifacts=False,
-            # Phase 2 chưa có SSE (Phase 6) — giá trị trung thực (G7).
-            sse=False,
+            # Phase 3: kênh SSE /api/board/v1/events đã có (hợp đồng §5).
+            sse=True,
         ),
         csrf_token=token,
     )
@@ -287,6 +419,7 @@ def dashboard(request: Request) -> schemas.DashboardResponse:
     "/tasks",
     response_model=schemas.TaskListResponse,
     operation_id="list_tasks",
+    openapi_extra={"parameters": _TASKS_QUERY_PARAMS},
 )
 def list_tasks(request: Request) -> schemas.TaskListResponse:
     caller = _human(request)
@@ -319,6 +452,7 @@ def get_task(task_id: str, request: Request) -> schemas.TaskDetailResponse:
     "/tasks/{task_id}/trace",
     response_model=schemas.TraceResponse,
     operation_id="get_task_trace",
+    openapi_extra={"parameters": _TRACE_QUERY_PARAMS},
 )
 def get_task_trace(task_id: str, request: Request) -> schemas.TraceResponse:
     caller = _human(request)
@@ -393,6 +527,7 @@ def get_pending_gates(request: Request) -> schemas.GatesResponse:
     "/summary",
     response_model=schemas.SummaryResponse,
     operation_id="get_summary",
+    openapi_extra={"parameters": _SUMMARY_QUERY_PARAMS},
 )
 def get_summary(request: Request) -> schemas.SummaryResponse:
     caller = _human(request)
@@ -406,6 +541,7 @@ def get_summary(request: Request) -> schemas.SummaryResponse:
     "/summary.csv",
     response_class=Response,
     operation_id="get_summary_csv",
+    openapi_extra={"parameters": _SUMMARY_QUERY_PARAMS},
     responses={
         200: {
             "description": "Summary CSV export",
@@ -427,6 +563,7 @@ def get_summary_csv(request: Request) -> Response:
     "/ledger",
     response_model=schemas.LedgerResponse,
     operation_id="get_ledger",
+    openapi_extra={"parameters": _LEDGER_QUERY_PARAMS},
 )
 def get_ledger(request: Request) -> schemas.LedgerResponse:
     caller = _human(request)
@@ -549,6 +686,7 @@ def get_registration_options(request: Request) -> schemas.RegistrationOptions:
     "/settings",
     response_model=schemas.SettingsResponse,
     operation_id="get_settings",
+    openapi_extra={"parameters": _SETTINGS_QUERY_PARAMS},
 )
 def get_settings(request: Request) -> schemas.SettingsResponse:
     caller = _human(request)
@@ -582,3 +720,48 @@ def get_pending_area(request: Request) -> schemas.PendingAreaResponse:
     with _engine(request) as engine:
         pending = bv.build_pending_area(engine, _human(request))
     return schemas.PendingAreaResponse.model_validate(epochify(pending.to_dict()))
+
+
+@router.get(
+    "/events",
+    response_class=StreamingResponse,
+    operation_id="get_events",
+    responses={
+        200: {
+            "description": "board.invalidate SSE stream",
+            "content": {
+                "text/event-stream": {"schema": {"type": "string"}}
+            },
+        }
+    },
+)
+async def get_events(request: Request) -> StreamingResponse:
+    """Kênh SSE chỉ đọc: snapshot đầu trước byte đầu, lỗi DB -> 503 JSON."""
+    factory = request.app.state.engine_factory
+    dsn = request.app.state.config.db_dsn
+    try:
+        snapshot = await asyncio.to_thread(sse.open_snapshot, factory, dsn)
+    except Exception as exc:  # noqa: BLE001 — phân loại rồi map 503/raise
+        if is_db_connection_error(exc) or isinstance(
+            exc, BoardDbUnavailableError
+        ):
+            raise BffHttpError(
+                503,
+                "db_unavailable",
+                "central database is unreachable — fail closed, nothing read",
+            ) from exc
+        raise
+    state = request.app.state
+    stream = sse.event_stream(
+        factory,
+        dsn,
+        snapshot,
+        poll_seconds=state.sse_poll_seconds,
+        heartbeat_seconds=state.sse_heartbeat_seconds,
+        clock=state.clock,
+    )
+    return StreamingResponse(
+        stream,
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

@@ -163,7 +163,9 @@ class SecurityMiddleware:
                     "body": body_bytes,
                     "more_body": False,
                 }
-            return {"type": "http.request", "body": b"", "more_body": False}
+            # Sau lần phát lại đầu tiên, chuyển tiếp receive gốc để
+            # StreamingResponse nhận được ``http.disconnect`` khi client ngắt.
+            return await receive()
 
         await self.app(scope, replay_receive, send)
 

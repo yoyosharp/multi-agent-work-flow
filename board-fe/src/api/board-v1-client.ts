@@ -641,7 +641,46 @@ export interface Worker {
   task_id?: string | null;
 }
 
+export interface GetLedgerParams extends QueryParams {
+  resolver?: string;
+  limit?: number;
+}
+
+export interface GetSettingsParams extends QueryParams {
+  tab?: "general" | "mcp";
+}
+
+export interface GetSummaryParams extends QueryParams {
+  days?: "7" | "14" | "30" | "all";
+  range?: "7" | "14" | "30" | "all";
+}
+
+export interface GetSummaryCsvParams extends QueryParams {
+  days?: "7" | "14" | "30" | "all";
+  range?: "7" | "14" | "30" | "all";
+}
+
+export interface GetTaskTraceParams extends QueryParams {
+  cursor?: string;
+  limit?: number;
+}
+
+export interface ListTasksParams extends QueryParams {
+  page?: number;
+  per_page?: number;
+  status?: Array<string>;
+  form_id?: string;
+  project_id?: string;
+  area_type?: string;
+  q?: string;
+}
+
 export const BOARD_V1_BASE = "/api/board/v1";
+export const BOARD_V1_EVENTS_PATH = BOARD_V1_BASE + "/events";
+
+export function boardV1EventsUrl(): string {
+  return BOARD_V1_EVENTS_PATH;
+}
 
 export type QueryParams = Record<
   string,
@@ -661,7 +700,7 @@ export class BoardV1Error extends Error {
 export class BoardV1Client {
   constructor(
     private readonly baseUrl: string = BOARD_V1_BASE,
-    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly fetchImpl: typeof fetch = (...args) => fetch(...args),
   ) {}
 
   private buildQuery(params?: QueryParams): string {
@@ -732,7 +771,7 @@ export class BoardV1Client {
     return this.request<DashboardResponse>("/dashboard");
   }
 
-  async listTasks(params?: QueryParams): Promise<TaskListResponse> {
+  async listTasks(params?: ListTasksParams): Promise<TaskListResponse> {
     return this.request<TaskListResponse>("/tasks", params);
   }
 
@@ -753,7 +792,7 @@ export class BoardV1Client {
 
   async getTaskTrace(
     taskId: string,
-    params?: QueryParams,
+    params?: GetTaskTraceParams,
   ): Promise<TraceResponse> {
     return this.request<TraceResponse>(
       `/tasks/${encodeURIComponent(taskId)}/trace`,
@@ -765,15 +804,15 @@ export class BoardV1Client {
     return this.request<GatesResponse>("/gates/pending");
   }
 
-  async getSummary(params?: QueryParams): Promise<SummaryResponse> {
+  async getSummary(params?: GetSummaryParams): Promise<SummaryResponse> {
     return this.request<SummaryResponse>("/summary", params);
   }
 
-  async getSummaryCsv(params?: QueryParams): Promise<string> {
+  async getSummaryCsv(params?: GetSummaryParams): Promise<string> {
     return this.requestText("/summary.csv", params);
   }
 
-  async getLedger(params?: QueryParams): Promise<LedgerResponse> {
+  async getLedger(params?: GetLedgerParams): Promise<LedgerResponse> {
     return this.request<LedgerResponse>("/ledger", params);
   }
 
@@ -795,7 +834,7 @@ export class BoardV1Client {
     );
   }
 
-  async getSettings(params?: QueryParams): Promise<SettingsResponse> {
+  async getSettings(params?: GetSettingsParams): Promise<SettingsResponse> {
     return this.request<SettingsResponse>("/settings", params);
   }
 
@@ -805,5 +844,10 @@ export class BoardV1Client {
 
   async getPendingArea(): Promise<PendingAreaResponse> {
     return this.request<PendingAreaResponse>("/pending-area");
+  }
+
+  /** URL SSE cùng origin (hợp đồng §5); client không mở stream hộ. */
+  async getEvents(): Promise<string> {
+    return boardV1EventsUrl();
   }
 }

@@ -25,6 +25,11 @@ _HEADER = (
 
 _CLIENT_BODY = """\
 export const BOARD_V1_BASE = "/api/board/v1";
+export const BOARD_V1_EVENTS_PATH = BOARD_V1_BASE + "/events";
+
+export function boardV1EventsUrl(): string {
+  return BOARD_V1_EVENTS_PATH;
+}
 
 export type QueryParams = Record<
   string,
@@ -44,7 +49,7 @@ export class BoardV1Error extends Error {
 export class BoardV1Client {
   constructor(
     private readonly baseUrl: string = BOARD_V1_BASE,
-    private readonly fetchImpl: typeof fetch = fetch,
+    private readonly fetchImpl: typeof fetch = (...args) => fetch(...args),
   ) {}
 
   private buildQuery(params?: QueryParams): string {
@@ -115,7 +120,7 @@ export class BoardV1Client {
     return this.request<DashboardResponse>("/dashboard");
   }
 
-  async listTasks(params?: QueryParams): Promise<TaskListResponse> {
+  async listTasks(params?: ListTasksParams): Promise<TaskListResponse> {
     return this.request<TaskListResponse>("/tasks", params);
   }
 
@@ -136,7 +141,7 @@ export class BoardV1Client {
 
   async getTaskTrace(
     taskId: string,
-    params?: QueryParams,
+    params?: GetTaskTraceParams,
   ): Promise<TraceResponse> {
     return this.request<TraceResponse>(
       `/tasks/${encodeURIComponent(taskId)}/trace`,
@@ -148,15 +153,15 @@ export class BoardV1Client {
     return this.request<GatesResponse>("/gates/pending");
   }
 
-  async getSummary(params?: QueryParams): Promise<SummaryResponse> {
+  async getSummary(params?: GetSummaryParams): Promise<SummaryResponse> {
     return this.request<SummaryResponse>("/summary", params);
   }
 
-  async getSummaryCsv(params?: QueryParams): Promise<string> {
+  async getSummaryCsv(params?: GetSummaryParams): Promise<string> {
     return this.requestText("/summary.csv", params);
   }
 
-  async getLedger(params?: QueryParams): Promise<LedgerResponse> {
+  async getLedger(params?: GetLedgerParams): Promise<LedgerResponse> {
     return this.request<LedgerResponse>("/ledger", params);
   }
 
@@ -178,7 +183,7 @@ export class BoardV1Client {
     );
   }
 
-  async getSettings(params?: QueryParams): Promise<SettingsResponse> {
+  async getSettings(params?: GetSettingsParams): Promise<SettingsResponse> {
     return this.request<SettingsResponse>("/settings", params);
   }
 
@@ -188,6 +193,11 @@ export class BoardV1Client {
 
   async getPendingArea(): Promise<PendingAreaResponse> {
     return this.request<PendingAreaResponse>("/pending-area");
+  }
+
+  /** URL SSE cùng origin (hợp đồng §5); client không mở stream hộ. */
+  async getEvents(): Promise<string> {
+    return boardV1EventsUrl();
   }
 }
 """
@@ -272,6 +282,48 @@ def _ts_type(schema: Any, indent: str = "  ") -> str:
     return "unknown"
 
 
+def _operation_params(schema: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """Tham số query của từng operation, theo ``operationId``."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    for item in (schema.get("paths") or {}).values():
+        operation = item.get("get") or {}
+        op_id = operation.get("operationId")
+        if not op_id:
+            continue
+        params = [
+            param
+            for param in (operation.get("parameters") or [])
+            if param.get("in") == "query"
+        ]
+        if params:
+            out[str(op_id)] = params
+    return out
+
+
+def _params_interface_name(operation_id: str) -> str:
+    """``list_tasks`` -> ``ListTasksParams``; ``get_task_trace`` -> ``GetTaskTraceParams``."""
+    parts = [part for part in operation_id.split("_") if part]
+    return "".join(part[:1].upper() + part[1:] for part in parts) + "Params"
+
+
+def render_params_interfaces(schema: dict[str, Any]) -> list[str]:
+    """Interface TS có kiểu cho tham số query từng operation (Step 0)."""
+    lines: list[str] = []
+    for operation_id, params in sorted(_operation_params(schema).items()):
+        interface = _params_interface_name(operation_id)
+        lines.append(f"export interface {interface} extends QueryParams {{")
+        for param in params:
+            name = str(param["name"])
+            if name in ("task_id", "artifact_id"):
+                continue
+            optional = "?" if not param.get("required") else ""
+            nested = _ts_type(param.get("schema") or {}, "  ")
+            lines.append(f"  {name}{optional}: {nested};")
+        lines.append("}")
+        lines.append("")
+    return lines
+
+
 def render_client(schema: dict[str, Any]) -> str:
     components = dict(
         (schema.get("components") or {}).get("schemas") or {}
@@ -298,6 +350,7 @@ def render_client(schema: dict[str, Any]) -> str:
         else:
             lines.append(f"export type {name} = {_ts_type(component)};")
         lines.append("")
+    lines.extend(render_params_interfaces(schema))
     lines.append(_CLIENT_BODY.rstrip("\n"))
     return "\n".join(lines) + "\n"
 

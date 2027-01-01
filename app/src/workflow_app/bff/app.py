@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+from pathlib import Path
 from typing import Any, Callable
 
 from fastapi import FastAPI, Request
@@ -23,6 +24,7 @@ from workflow_app.board_views.settings import node_id_from_config
 from workflow_app.bff.errors import BffHttpError, error_body, new_request_id
 from workflow_app.bff.routes import router
 from workflow_app.bff.security import SecurityMiddleware
+from workflow_app.bff.static import DEFAULT_STATIC_DIR, build_static_router
 from workflow_app.config import load_config
 from workflow_app.db import connect, now_epoch
 
@@ -59,6 +61,9 @@ def create_app(
     max_body_bytes: int = 262144,
     csrf_token: str | None = None,
     clock: Callable[[], int] = now_epoch,
+    static_dir: Path | str | None = None,
+    sse_poll_seconds: float = 3.0,
+    sse_heartbeat_seconds: float = 25.0,
 ) -> FastAPI:
     """Tạo app FastAPI độc lập; node_id cục bộ giải một lần trên app.state."""
     cfg = config or load_config()
@@ -76,6 +81,8 @@ def create_app(
     app.state.engine_factory = engine_factory or connect
     app.state.csrf_token = csrf_token or secrets.token_urlsafe(32)
     app.state.clock = clock
+    app.state.sse_poll_seconds = float(sse_poll_seconds)
+    app.state.sse_heartbeat_seconds = float(sse_heartbeat_seconds)
     app.add_middleware(
         SecurityMiddleware,
         allowed_hosts=tuple(allowed_hosts),
@@ -162,6 +169,12 @@ def create_app(
         )
 
     app.include_router(router)
+    resolved_static = (
+        Path(static_dir) if static_dir is not None else DEFAULT_STATIC_DIR
+    )
+    static_router = build_static_router(resolved_static)
+    if static_router is not None:
+        app.include_router(static_router)
     return app
 
 
