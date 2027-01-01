@@ -101,7 +101,7 @@ def test_bootstrap_contract_and_csrf_cookie(contract_env):
     assert body["capabilities"] == {
         "tracks": False,
         "shared_artifacts": False,
-        "sse": False,
+        "sse": True,
     }
     token = body["csrf_token"]
     assert isinstance(token, str) and len(token) >= 16

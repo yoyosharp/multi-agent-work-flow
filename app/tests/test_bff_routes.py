@@ -47,6 +47,7 @@ REQUEST_ID_RE = re.compile(r"^bff-[0-9a-f]{16}$")
 
 EXPECTED_PATHS = {
     f"{BASE}/bootstrap",
+    f"{BASE}/events",
     f"{BASE}/dashboard",
     f"{BASE}/tasks",
     f"{BASE}/tasks/{{task_id}}",
@@ -116,7 +117,7 @@ def _iter_api_routes(routes):
             yield from _iter_api_routes(inner.routes)
 
 
-def test_exactly_17_get_routes_and_no_write_verbs(tmp_path):
+def test_exactly_18_get_routes_and_no_write_verbs(tmp_path):
     app = create_app(make_config(tmp_path, 18899), port=18899)
     board_routes = [
         route
@@ -124,13 +125,16 @@ def test_exactly_17_get_routes_and_no_write_verbs(tmp_path):
         if route.path.startswith(BASE)
     ]
     assert {route.path for route in board_routes} == EXPECTED_PATHS
-    assert len(board_routes) == 17
+    assert len(board_routes) == 18
     for route in board_routes:
         assert route.methods == {"GET"}, (route.path, route.methods)
-    assert not any(
-        route.path.endswith("/events")
+    events_routes = [
+        route
         for route in _iter_api_routes(app.routes)
-    )
+        if route.path == f"{BASE}/events"
+    ]
+    assert len(events_routes) == 1
+    assert events_routes[0].methods == {"GET"}
 
 
 @requires_db
