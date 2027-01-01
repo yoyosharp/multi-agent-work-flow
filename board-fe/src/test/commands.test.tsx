@@ -368,6 +368,30 @@ describe("command surface", () => {
     expect(options.idempotencyKey).toBeTruthy();
   });
 
+  it("disables spawn confirm with a visible reason when the spawn phase is empty", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(boardClient, "getTask").mockResolvedValue(
+      detailWith({
+        actions: {
+          can_park: false,
+          can_resume: false,
+          can_cancel: true,
+          can_spawn: true,
+          spawn: { allowed: true, phase: "impl", area_id: "implicit:proj", role: "worker" },
+        },
+      }),
+    );
+    wrapDetail();
+    await screen.findByRole("heading", { name: "Human slots (0 changed)" });
+    const phaseInput = screen.getByLabelText("Spawn phase");
+    await user.clear(phaseInput);
+    expect(phaseInput).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Spawn worker" })).toBeDisabled();
+    expect(screen.getByTestId("spawn-phase-reason")).toHaveTextContent(
+      "spawn phase is required — enter the phase to spawn",
+    );
+    expect(boardClient.spawnTaskWorker).not.toHaveBeenCalled();
+  });
   it("makes a cancelled task read-only", async () => {
     vi.spyOn(boardClient, "getTask").mockResolvedValue(
       detailWith({
