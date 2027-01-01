@@ -66,6 +66,20 @@ EXPECTED_PATHS = {
     f"{BASE}/pending-area",
 }
 
+EXPECTED_COMMAND_PATHS = {
+    f"{BASE}/tasks/{{task_id}}/slots:submit",
+    f"{BASE}/gates:fill-release",
+    f"{BASE}/gates/{{decision_id}}/release",
+    f"{BASE}/tasks/{{task_id}}/park",
+    f"{BASE}/tasks/{{task_id}}/resume",
+    f"{BASE}/tasks/{{task_id}}/cancel",
+    f"{BASE}/tasks/{{task_id}}/spawn",
+    f"{BASE}/pending-area/{{pending_id}}/promote",
+    f"{BASE}/pending-area/{{pending_id}}/dismiss",
+    f"{BASE}/node/pause",
+    f"{BASE}/node/resume",
+}
+
 
 def _route_paths(data: dict) -> list[str]:
     task_id = data["task_id"]
@@ -117,17 +131,28 @@ def _iter_api_routes(routes):
             yield from _iter_api_routes(inner.routes)
 
 
-def test_exactly_18_get_routes_and_no_write_verbs(tmp_path):
+def test_exactly_18_get_and_11_command_routes_and_no_other_verbs(tmp_path):
     app = create_app(make_config(tmp_path, 18899), port=18899)
     board_routes = [
         route
         for route in _iter_api_routes(app.routes)
         if route.path.startswith(BASE)
     ]
-    assert {route.path for route in board_routes} == EXPECTED_PATHS
-    assert len(board_routes) == 18
+    get_paths = {route.path for route in board_routes if "GET" in route.methods}
+    post_paths = {route.path for route in board_routes if "POST" in route.methods}
+    assert get_paths == EXPECTED_PATHS
+    assert post_paths == EXPECTED_COMMAND_PATHS
+    assert len(board_routes) == 29
     for route in board_routes:
-        assert route.methods == {"GET"}, (route.path, route.methods)
+        assert route.methods in ({"GET"}, {"POST"}), (route.path, route.methods)
+    for route in board_routes:
+        if route.path in EXPECTED_COMMAND_PATHS:
+            assert route.methods == {"POST"}, (route.path, route.methods)
+        else:
+            assert route.methods == {"GET"}, (route.path, route.methods)
+    # Every path appears exactly once (no duplicate GET/POST registrations).
+    paths = [route.path for route in board_routes]
+    assert len(paths) == len(set(paths))
     events_routes = [
         route
         for route in _iter_api_routes(app.routes)
