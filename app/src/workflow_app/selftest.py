@@ -39,7 +39,7 @@ from typing import Any
 from workflow_app.config import Config, load_config
 from workflow_app.db import connect, now_epoch, parse_json, use_actor
 from workflow_app.update import apply_migrations
-from workflow_app.seeds import apply_seeds
+from workflow_app.seeds import agent_role_template_drift, apply_seeds
 
 # The decided MCP tool list (design §3, 31 tools; v7.0.5 adds
 # resolve_slot for the decisiveness protocol, node_pause for the
@@ -487,6 +487,12 @@ def run_selftest(config: Config | None = None, app_dir: Path | None = None) -> d
         try:
             apply_migrations(engine, app_dir / "migrations")
             apply_seeds(engine, app_dir / "seeds")
+            # DB template hash vs seed hash: the text agents boot with
+            # must be the shipped text (2027-01-02 stale-template defect;
+            # budget report alone measures only the seed file).
+            drift = agent_role_template_drift(engine, app_dir / "seeds")
+            summary["template_sync"] = {
+                "ok": not drift, "drift": drift}
             summary["pytest"] = _run_pytest(app_dir, scratch_dsn)
             summary["mcp_contract"] = _mcp_contract(Config(db_dsn=scratch_dsn))
             summary["eval"] = run_eval(engine)
@@ -500,7 +506,8 @@ def run_selftest(config: Config | None = None, app_dir: Path | None = None) -> d
         except Exception:
             pass
     overall = bool(
-        summary["pytest"]
+        summary.get("template_sync", {}).get("ok")
+        and summary["pytest"]
         and summary["pytest"].get("returncode") == 0
         and summary["mcp_contract"]
         and not summary["mcp_contract"].get("failures")

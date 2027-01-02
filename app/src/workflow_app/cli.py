@@ -25,7 +25,7 @@ from workflow_app.daemon import Daemon, shutdown_daemon
 from workflow_app.db import connect, use_actor
 from workflow_app.mcp_server import serve_http, serve_stdio
 from workflow_app.update import apply_migrations
-from workflow_app.seeds import apply_seeds
+from workflow_app.seeds import apply_seeds, verify_agent_role_templates
 
 DEFAULT_MIGRATIONS_DIR = Path(__file__).resolve().parent.parent.parent / "migrations"
 DEFAULT_SEEDS_DIR = Path(__file__).resolve().parent.parent.parent / "seeds"
@@ -291,7 +291,8 @@ def cmd_seed(_args: argparse.Namespace) -> int:
     engine = connect(config.db_dsn)
     try:
         seeded = apply_seeds(engine, _seeds_dir())
-        print(f"seed: {seeded}")
+        verify_agent_role_templates(engine, _seeds_dir())
+        print(f"seed: {seeded}; agent_roles templates in sync")
         return 0
     finally:
         engine.close()
@@ -310,7 +311,16 @@ def cmd_update(_args: argparse.Namespace) -> int:
     try:
         applied = apply_migrations(engine, _migrations_dir())
         seeded = apply_seeds(engine, _seeds_dir())
-        print(f"update: applied: {applied or 'none pending'}; seeded: {seeded}")
+        # Templates are package-owned: seeding syncs them, and any
+        # remaining DB/seed hash mismatch fails the update loudly
+        # instead of leaving stale instructions live (2027-01-02).
+        try:
+            verify_agent_role_templates(engine, _seeds_dir())
+        except ValueError as exc:
+            print(f"update: {exc}", file=sys.stderr)
+            return 1
+        print(f"update: applied: {applied or 'none pending'}; seeded: {seeded}; "
+              "agent_roles templates in sync")
         eval_result = _eval_or_fail(engine, config)
         if eval_result is None or eval_result.get("failed"):
             print(

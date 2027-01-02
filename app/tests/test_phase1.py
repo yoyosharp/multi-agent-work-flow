@@ -270,6 +270,7 @@ def test_migrations_roll_forward_and_back() -> None:
         assert "0043_feature_v3_plan_review_gate" in applied_migrations(engine)
         assert "0044_async_review_dispatch_template" in applied_migrations(engine)
         assert "0045_v706_fix1_templates" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0059_template_sync_repair")
         rollback_migration(engine, MIGRATIONS_DIR, "0058_prompt_audit_templates_forms")
         rollback_migration(engine, MIGRATIONS_DIR, "0057_spawn_by_human_order_templates")
         rollback_migration(engine, MIGRATIONS_DIR, "0056_supersede_report_artifact_templates")
@@ -367,6 +368,7 @@ def test_migrations_roll_forward_and_back() -> None:
             "0056_supersede_report_artifact_templates",
             "0057_spawn_by_human_order_templates",
             "0058_prompt_audit_templates_forms",
+            "0059_template_sync_repair",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)
