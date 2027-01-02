@@ -412,6 +412,83 @@ def test_submit_slots_fn_defer_records_waiver_and_ledger(engine):
 
 
 @requires_db
+def test_submit_slots_fn_batch_fix_and_defer_both_persist(engine):
+    """Hai câu Fn trong cùng một batch phải áp dụng tuần tự trên bản sao
+    findings đang tiến hoá: FIX và DEFER đều được ghi, waiver chỉ cho DEFER."""
+    task_id = PREFIX + "fnbatch"
+    _task(engine, "fnbatch")
+    slot = request_review(
+        engine,
+        task_id,
+        "plan-review",
+        base_commit="aaa111",
+        head_commit="bbb222",
+    )
+    record_review(
+        engine,
+        slot["review_id"],
+        "FAIL",
+        [
+            {"finding": "F1", "text": "needs proof", "severity": "major"},
+            {"finding": "F2", "text": "needs naming", "severity": "minor"},
+        ],
+        run_id="run-fnbatch",
+    )
+    result = bv.submit_slots(
+        engine,
+        bv.human_caller(),
+        bv.SlotSubmitInput(
+            task_id=task_id,
+            answers=[
+                bv.SlotAnswerInput(
+                    slot_type="F",
+                    slot_id=slot["review_id"],
+                    finding_ref="F1",
+                    value="FIX",
+                ),
+                bv.SlotAnswerInput(
+                    slot_type="F",
+                    slot_id=slot["review_id"],
+                    finding_ref="F2",
+                    value="DEFER",
+                ),
+            ],
+        ),
+    )
+    assert [(a["slot_type"], a["slot_ref"], a["value"]) for a in result.applied] == [
+        ("F", "F1", "FIX"),
+        ("F", "F2", "DEFER"),
+    ]
+    updated = json.loads(
+        engine.fetchone(
+            "SELECT findings FROM reviews WHERE review_id = %s",
+            (slot["review_id"],),
+        )["findings"]
+    )
+    assert [finding["verdict"] for finding in updated] == ["FIX", "DEFER"]
+    assert [finding["filled_by"] for finding in updated] == ["human", "human"]
+    waivers = engine.fetchall(
+        "SELECT gate, verdict, status, decided_by FROM decisions "
+        "WHERE task_id = %s AND gate LIKE %s",
+        (task_id, f"waive:{slot['review_id']}:%"),
+    )
+    assert len(waivers) == 1
+    assert waivers[0]["gate"] == f"waive:{slot['review_id']}:F2"
+    assert waivers[0]["verdict"] == "WAIVE"
+    assert waivers[0]["status"] == "RELEASED"
+    assert waivers[0]["decided_by"] == "human"
+    ledger = engine.fetchall(
+        "SELECT slot_ref, resolution FROM slot_resolutions "
+        "WHERE task_id = %s AND slot_type = 'F' ORDER BY resolution",
+        (task_id,),
+    )
+    assert [(row["resolution"], row["slot_ref"]) for row in ledger] == [
+        ("DEFER", f"{slot['review_id']}_1"),
+        ("FIX", f"{slot['review_id']}_0"),
+    ]
+
+
+@requires_db
 def test_submit_slots_dn_fill_release_and_unchanged_skip(engine):
     task_id = PREFIX + "dn"
     _task(engine, "dn")

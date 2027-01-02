@@ -78,6 +78,11 @@ EXPECTED_COMMAND_PATHS = {
     f"{BASE}/pending-area/{{pending_id}}/dismiss",
     f"{BASE}/node/pause",
     f"{BASE}/node/resume",
+    f"{BASE}/projects:register",
+    f"{BASE}/projects/{{project_id}}/guard:install",
+    f"{BASE}/settings/mcp:register",
+    f"{BASE}/helpers:bind",
+    f"{BASE}/helpers:unbind",
 }
 
 
@@ -131,7 +136,7 @@ def _iter_api_routes(routes):
             yield from _iter_api_routes(inner.routes)
 
 
-def test_exactly_18_get_and_11_command_routes_and_no_other_verbs(tmp_path):
+def test_exactly_18_get_and_16_command_routes_and_no_other_verbs(tmp_path):
     app = create_app(make_config(tmp_path, 18899), port=18899)
     board_routes = [
         route
@@ -142,7 +147,7 @@ def test_exactly_18_get_and_11_command_routes_and_no_other_verbs(tmp_path):
     post_paths = {route.path for route in board_routes if "POST" in route.methods}
     assert get_paths == EXPECTED_PATHS
     assert post_paths == EXPECTED_COMMAND_PATHS
-    assert len(board_routes) == 29
+    assert len(board_routes) == 34
     for route in board_routes:
         assert route.methods in ({"GET"}, {"POST"}), (route.path, route.methods)
     for route in board_routes:

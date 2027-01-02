@@ -481,6 +481,9 @@ def _apply_prepared_slots(
     from workflow_app.human import fill_decision
 
     qa_has_filled_by = _column_exists(engine, "qa", "filled_by")
+    # Bản sao findings đang tiến hoá theo từng review: nhiều câu Fn trong
+    # cùng một batch phải áp dụng tuần tự, không được ghi đè lẫn nhau.
+    working_findings: dict[int, list[dict[str, Any]]] = {}
     for item in prepared:
         slot_type = item["slot_type"]
         value = item["value"]
@@ -518,7 +521,17 @@ def _apply_prepared_slots(
         elif slot_type == "F":
             review_id = int(item["review_id"])
             index = int(item["finding_index"])
-            findings = item["findings"]
+            findings = working_findings.get(review_id)
+            if findings is None:
+                current = _review_current(engine, review_id, task_id)
+                if current is not None:
+                    findings = (
+                        parse_json_fields(current, "findings").get("findings")
+                        or []
+                    )
+                else:
+                    findings = json.loads(json.dumps(item["findings"]))
+                working_findings[review_id] = findings
             findings[index]["verdict"] = value
             findings[index]["filled_by"] = "human"
             engine.execute(

@@ -219,6 +219,27 @@ export interface GeneralInfo {
   run_dir?: string;
 }
 
+export interface GuardInstallRequest {
+  area_id: string;
+  harness: string;
+}
+
+export interface GuardInstallResponse {
+  installed?: Array<string>;
+}
+
+export interface HelperBindRequest {
+  harness: string;
+  pid: number;
+  project_id: string;
+}
+
+export interface HelperBindResponse {
+  agent_id?: string | null;
+  pid?: number | null;
+  project_id?: string | null;
+}
+
 export interface HelperBinding {
   agent_id?: string | null;
   bound_by?: string | null;
@@ -228,6 +249,15 @@ export interface HelperBinding {
   pid?: number | null;
   project_id?: string | null;
   role?: string;
+}
+
+export interface HelperUnbindRequest {
+  harness?: string | null;
+  pid: number;
+}
+
+export interface HelperUnbindResponse {
+  unbound?: number;
 }
 
 export interface HelpersResponse {
@@ -268,6 +298,15 @@ export interface McpHarness {
   harness: string;
   label: string;
   registered?: boolean;
+}
+
+export interface McpRegisterRequest {
+  harness: string;
+}
+
+export interface McpRegisterResponse {
+  harness: string;
+  note?: string;
 }
 
 export interface McpRegistration {
@@ -430,6 +469,23 @@ export interface ProjectArea {
   on_this_node?: boolean;
   project_id?: string;
   repo?: string | null;
+}
+
+export interface ProjectAreaInput {
+  area_type?: string;
+  harness?: string;
+  path?: string;
+}
+
+export interface ProjectRegisterRequest {
+  areas?: Array<ProjectAreaInput>;
+  name?: string | null;
+  project_id: string;
+}
+
+export interface ProjectRegisterResponse {
+  areas?: Array<ProjectArea>;
+  project_id: string;
 }
 
 export interface ProjectsResponse {
@@ -1025,6 +1081,14 @@ export class BoardV1Client {
     return this.requestCommand<GateFillReleaseResponse>(`/gates:fill-release`, body, options);
   }
 
+  async bindHelper(body: HelperBindRequest, options?: CommandOptions): Promise<HelperBindResponse> {
+    return this.requestCommand<HelperBindResponse>(`/helpers:bind`, body, options);
+  }
+
+  async unbindHelper(body: HelperUnbindRequest, options?: CommandOptions): Promise<HelperUnbindResponse> {
+    return this.requestCommand<HelperUnbindResponse>(`/helpers:unbind`, body, options);
+  }
+
   async pauseNode(body: NodePauseCommandRequest, options?: CommandOptions): Promise<NodePauseCommandResponse> {
     return this.requestCommand<NodePauseCommandResponse>(`/node/pause`, body, options);
   }
@@ -1039,6 +1103,18 @@ export class BoardV1Client {
 
   async promotePendingItem(pendingId: number, body: PendingPromoteRequest, options?: CommandOptions): Promise<PendingDecisionResponse> {
     return this.requestCommand<PendingDecisionResponse>(`/pending-area/${encodeURIComponent(pendingId)}/promote`, body, options);
+  }
+
+  async guardInstall(projectId: string, body: GuardInstallRequest, options?: CommandOptions): Promise<GuardInstallResponse> {
+    return this.requestCommand<GuardInstallResponse>(`/projects/${encodeURIComponent(projectId)}/guard:install`, body, options);
+  }
+
+  async registerProject(body: ProjectRegisterRequest, options?: CommandOptions): Promise<ProjectRegisterResponse> {
+    return this.requestCommand<ProjectRegisterResponse>(`/projects:register`, body, options);
+  }
+
+  async mcpRegister(body: McpRegisterRequest, options?: CommandOptions): Promise<McpRegisterResponse> {
+    return this.requestCommand<McpRegisterResponse>(`/settings/mcp:register`, body, options);
   }
 
   async cancelTask(taskId: string, body: CancelTaskRequest, options?: CommandOptions): Promise<TaskStatusResponse> {

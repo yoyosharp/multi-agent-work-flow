@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { BoardV1Error, boardClient } from "../api/client";
 
 let sequence = 0;
@@ -11,6 +11,31 @@ export function newIdempotencyKey(prefix = "intent"): string {
       ? crypto.randomUUID()
       : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
   return `${prefix}-${sequence}-${random}`;
+}
+
+export interface IntentKey {
+  /** Key cho một ý định xác nhận: sinh ở lần gửi đầu, tái dùng khi thử lại. */
+  current: (prefix: string) => string;
+  /** Xoá key khi ý định xong (thành công) hoặc khi đóng hộp thoại. */
+  clear: () => void;
+}
+
+/**
+ * Một Idempotency-Key cho mỗi lần xác nhận: sinh khi mở hộp thoại xác nhận
+ * và giữ nguyên khi người dùng thử lại sau lỗi; xoá khi thành công / đóng.
+ */
+export function useIdempotencyKey(): IntentKey {
+  const ref = useRef<string | null>(null);
+  const current = useCallback((prefix: string) => {
+    if (ref.current === null) {
+      ref.current = newIdempotencyKey(prefix);
+    }
+    return ref.current;
+  }, []);
+  const clear = useCallback(() => {
+    ref.current = null;
+  }, []);
+  return { current, clear };
 }
 
 export interface CommandOutcome<T> {

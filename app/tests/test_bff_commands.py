@@ -324,6 +324,76 @@ def test_slots_submit_fn_fix_then_defer_waiver(env):
 
 
 @requires_db
+def test_slots_submit_fn_batch_fix_and_defer_both_persist(env):
+    """Fn-5 (Phase 5): 2 câu Fn trong CÙNG một batch qua HTTP — FIX + DEFER
+    đều được ghi (áp dụng tuần tự trên findings đang tiến hoá) và chỉ DEFER
+    sinh waiver."""
+    port = env["port"]
+    eng = env["engine"]
+    task_id = _new_task(eng, "fn-batch", phase="code-review")
+    try:
+        findings = [
+            {"finding": "F1", "severity": "minor", "verdict": None},
+            {"finding": "F2", "severity": "minor", "verdict": None},
+        ]
+        row = eng.fetchone(
+            "INSERT INTO reviews (task_id, phase, findings, created_at) "
+            "VALUES (%s, 'code-review', %s, %s) RETURNING review_id",
+            (task_id, json.dumps(findings), now_epoch()),
+        )
+        review_id = int(row["review_id"])
+        base = _slot_base(eng, "reviews", "review_id", review_id)
+        r = post(
+            port,
+            f"{BASE}/tasks/{task_id}/slots:submit",
+            {"answers": [
+                {
+                    "slot_type": "F",
+                    "slot_id": review_id,
+                    "review_id": review_id,
+                    "finding_index": 0,
+                    "finding_ref": "F1",
+                    "value": "FIX",
+                    "base_updated_at": base,
+                },
+                {
+                    "slot_type": "F",
+                    "slot_id": review_id,
+                    "review_id": review_id,
+                    "finding_index": 1,
+                    "finding_ref": "F2",
+                    "value": "DEFER",
+                    "base_updated_at": base,
+                },
+            ]},
+        )
+        assert r.status == 200, r.text[:400]
+        applied = r.json()["applied"]
+        assert [(a["slot_type"], a["slot_ref"], a["value"]) for a in applied] == [
+            ("F", "F1", "FIX"),
+            ("F", "F2", "DEFER"),
+        ]
+        stored = json.loads(
+            eng.fetchone(
+                "SELECT findings FROM reviews WHERE review_id = %s",
+                (review_id,),
+            )["findings"]
+        )
+        assert [finding["verdict"] for finding in stored] == ["FIX", "DEFER"]
+        decisions = eng.fetchall(
+            "SELECT gate, verdict, status FROM decisions WHERE task_id = %s "
+            "AND gate LIKE 'waive:%%'",
+            (task_id,),
+        )
+        assert len(decisions) == 1
+        assert decisions[0]["gate"] == f"waive:{review_id}:F2"
+        assert decisions[0]["verdict"] == "WAIVE"
+        assert decisions[0]["status"] == "RELEASED"
+    finally:
+        _drop_task(eng, task_id)
+
+
+@requires_db
 def test_slots_submit_stale_rolls_back_whole_batch(env):
     """base_updated_at lệch -> 409 stale_slot, KHÔNG ghi một phần."""
     port = env["port"]
@@ -1015,14 +1085,21 @@ def test_db_down_returns_503_and_nothing_recorded(tmp_path):
 
 
 def test_not_endpoints_absent(tmp_path):
-    """Các đường dẫn KHÔNG được là endpoint (claim/transition/... Phase 5)."""
+    """Các đường dẫn KHÔNG được là endpoint (claim/transition/...; areas:add 7.1)."""
     app = create_app(make_config(tmp_path, 18899), port=18899)
     paths = set(app.openapi()["paths"])
     forbidden = [
         "claim", "transition", "grant", "ratify", "override", "skip",
-        "projects:register", "areas:add", "guard:install", "mcp:register",
-        "helpers:bind", "helpers:unbind",
+        "areas:add",
     ]
     for path in paths:
         for token in forbidden:
             assert token not in path, (path, token)
+    for expected in (
+        f"{BASE}/projects:register",
+        f"{BASE}/projects/{{project_id}}/guard:install",
+        f"{BASE}/settings/mcp:register",
+        f"{BASE}/helpers:bind",
+        f"{BASE}/helpers:unbind",
+    ):
+        assert expected in paths, expected

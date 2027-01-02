@@ -462,3 +462,164 @@ def resume_node(
         return _node_pause_response(result)
 
     return _command(request, run)
+
+
+# ---------------------------------------------------------------------------
+# Phase 5 — project / settings / helper commands
+# ---------------------------------------------------------------------------
+
+
+def _project_area_schema(area: Any) -> schemas.ProjectArea:
+    return schemas.ProjectArea(
+        area_id=str(area.area_id),
+        area_type=area.area_type,
+        project_id=str(area.project_id or ""),
+        name=area.name,
+        repo=area.repo,
+        harness=area.harness,
+        on_this_node=bool(area.on_this_node),
+        guard_hook_installed=area.guard_hook_installed,
+        guard_status=str(area.guard_status or "not on this node"),
+        location_text=str(area.location_text or "not on this node"),
+    )
+
+
+@command_router.post(
+    "/projects:register",
+    response_model=schemas.ProjectRegisterResponse,
+    operation_id="register_project",
+)
+def register_project(
+    request: Request,
+    payload: schemas.ProjectRegisterRequest = Body(...),
+) -> JSONResponse:
+    def run(engine: Any) -> schemas.BaseModel:
+        try:
+            result = bv.register_project(
+                engine,
+                _human(request),
+                bv.ProjectRegisterInput(
+                    project_id=payload.project_id,
+                    name=payload.name,
+                    areas=[
+                        bv.ProjectAreaInput(
+                            area_type=area.area_type,
+                            path=area.path,
+                            harness=area.harness,
+                        )
+                        for area in payload.areas
+                    ],
+                    node_id=None,
+                ),
+            )
+        except BoardCommandRefused as exc:
+            _translate_refusal(exc)
+        return schemas.ProjectRegisterResponse(
+            project_id=result.project_id,
+            areas=[_project_area_schema(area) for area in result.areas],
+        )
+
+    return _command(request, run)
+
+
+@command_router.post(
+    "/projects/{project_id}/guard:install",
+    response_model=schemas.GuardInstallResponse,
+    operation_id="guard_install",
+)
+def guard_install(
+    project_id: str,
+    request: Request,
+    payload: schemas.GuardInstallRequest = Body(...),
+) -> JSONResponse:
+    def run(engine: Any) -> schemas.BaseModel:
+        try:
+            result = bv.guard_install(
+                engine,
+                _human(request),
+                bv.GuardInstallInput(
+                    project_id=project_id,
+                    area_id=payload.area_id,
+                    harness=payload.harness,
+                    node_id=None,
+                ),
+            )
+        except BoardCommandRefused as exc:
+            _translate_refusal(exc)
+        return schemas.GuardInstallResponse(installed=list(result.installed))
+
+    return _command(request, run)
+
+
+@command_router.post(
+    "/settings/mcp:register",
+    response_model=schemas.McpRegisterResponse,
+    operation_id="mcp_register",
+)
+def mcp_register(
+    request: Request,
+    payload: schemas.McpRegisterRequest = Body(...),
+) -> JSONResponse:
+    def run(engine: Any) -> schemas.BaseModel:
+        result = bv.mcp_register(
+            engine,
+            _human(request),
+            bv.McpRegisterInput(harness=payload.harness),
+        )
+        return schemas.McpRegisterResponse(
+            harness=result.harness, note=result.note
+        )
+
+    return _command(request, run)
+
+
+@command_router.post(
+    "/helpers:bind",
+    response_model=schemas.HelperBindResponse,
+    operation_id="bind_helper",
+)
+def bind_helper(
+    request: Request,
+    payload: schemas.HelperBindRequest = Body(...),
+) -> JSONResponse:
+    def run(engine: Any) -> schemas.BaseModel:
+        try:
+            result = bv.bind_helper_command(
+                engine,
+                _human(request),
+                bv.HelperBindInput(
+                    pid=payload.pid,
+                    harness=payload.harness,
+                    project_id=payload.project_id,
+                    node_id=None,
+                ),
+            )
+        except BoardCommandRefused as exc:
+            _translate_refusal(exc)
+        return schemas.HelperBindResponse(
+            agent_id=result.agent_id,
+            pid=result.pid,
+            project_id=result.project_id,
+        )
+
+    return _command(request, run)
+
+
+@command_router.post(
+    "/helpers:unbind",
+    response_model=schemas.HelperUnbindResponse,
+    operation_id="unbind_helper",
+)
+def unbind_helper(
+    request: Request,
+    payload: schemas.HelperUnbindRequest = Body(...),
+) -> JSONResponse:
+    def run(engine: Any) -> schemas.BaseModel:
+        result = bv.unbind_helper_command(
+            engine,
+            _human(request),
+            bv.HelperUnbindInput(pid=payload.pid, harness=payload.harness),
+        )
+        return schemas.HelperUnbindResponse(unbound=int(result.count))
+
+    return _command(request, run)

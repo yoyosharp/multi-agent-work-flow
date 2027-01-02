@@ -1,8 +1,14 @@
 import { useState } from "react";
 import { boardClient } from "../api/client";
-import type { SettingsResponse } from "../api/board-v1-client";
+import type { McpHarness, SettingsResponse } from "../api/board-v1-client";
+import {
+  commandErrorText,
+  useCommand,
+  useIdempotencyKey,
+} from "../api/command";
 import { errorMessage, useApi } from "../api/useApi";
 import { DbDownPanel } from "../components/DbDownBanner";
+import { Modal } from "../components/Modal";
 import { Pill } from "../components/Pill";
 
 export function SettingsScreen({
@@ -17,6 +23,11 @@ export function SettingsScreen({
     () => boardClient.getSettings({ tab }),
     [revision, tab],
   );
+  const mcpCommand = useCommand();
+  const mcpKey = useIdempotencyKey();
+  const [mcpTarget, setMcpTarget] = useState<McpHarness | null>(null);
+  const [mcpNote, setMcpNote] = useState("");
+
   if (dbDown || settings.dbDown) {
     return (
       <section className="screen">
@@ -27,6 +38,24 @@ export function SettingsScreen({
   }
   const general = settings.data?.general;
   const mcp = settings.data?.mcp;
+
+  const confirmMcp = async () => {
+    if (!mcpTarget) return;
+    const target = mcpTarget;
+    const outcome = await mcpCommand.runResult(() =>
+      boardClient.mcpRegister(
+        { harness: target.harness },
+        { idempotencyKey: mcpKey.current("mcp-register") },
+      ),
+    );
+    if (outcome.value) {
+      mcpKey.clear();
+      setMcpNote(outcome.value.note ?? "");
+      setMcpTarget(null);
+      settings.reload();
+    }
+  };
+
   return (
     <section className="screen">
       <header className="screen-head">
@@ -65,22 +94,92 @@ export function SettingsScreen({
         </table>
       ) : null}
       {tab === "mcp" && mcp ? (
-        <table className="table">
-          <thead>
-            <tr><th>Harness</th><th>Label</th><th>Detected</th><th>Registered</th><th>Config</th></tr>
-          </thead>
-          <tbody>
-            {(mcp.harnesses ?? []).map((harness) => (
-              <tr key={harness.harness}>
-                <td>{harness.harness}</td>
-                <td>{harness.label}</td>
-                <td><Pill label={harness.detected ? "yes" : "no"} /></td>
-                <td><Pill label={harness.registered ? "yes" : "no"} /></td>
-                <td>{harness.config_ref}</td>
+        <>
+          {mcpNote ? (
+            <p className="banner" role="status">
+              {mcpNote}
+            </p>
+          ) : null}
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Harness</th>
+                <th>Label</th>
+                <th>Detected</th>
+                <th>Registered</th>
+                <th>Config</th>
+                <th>Action</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {(mcp.harnesses ?? []).map((harness) => (
+                <tr key={harness.harness}>
+                  <td>{harness.harness}</td>
+                  <td>{harness.label}</td>
+                  <td><Pill label={harness.detected ? "yes" : "no"} /></td>
+                  <td><Pill label={harness.registered ? "yes" : "no"} /></td>
+                  <td>{harness.config_ref}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={mcpCommand.pending}
+                      onClick={() => {
+                        mcpCommand.clearError();
+                        setMcpTarget(harness);
+                      }}
+                    >
+                      {harness.registered ? "Re-register MCP" : "Register MCP"}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      ) : null}
+      {mcpTarget ? (
+        <Modal
+          title="Register MCP"
+          onClose={() => {
+            mcpKey.clear();
+            setMcpTarget(null);
+          }}
+        >
+          <div className="stack">
+            <p>
+              Register the workflow MCP server globally for{" "}
+              <strong>{mcpTarget.harness}</strong>? Writes{" "}
+              <code>{mcpTarget.config_ref || mcpTarget.label}</code>; touches
+              no project.
+            </p>
+            {mcpCommand.error ? (
+              <p className="banner banner-warn" role="alert">
+                {commandErrorText(mcpCommand.error)}
+              </p>
+            ) : null}
+            <div className="cmd-row">
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={mcpCommand.pending}
+                onClick={confirmMcp}
+              >
+                Confirm MCP register
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  mcpKey.clear();
+                  setMcpTarget(null);
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </Modal>
       ) : null}
     </section>
   );

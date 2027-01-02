@@ -823,3 +823,70 @@ class NodePauseCommandResponse(BaseModel):
     )
     clean: bool = False
     agents: list[NodePauseAgent] = Field(default_factory=list)
+
+
+class ProjectAreaInput(BaseModel):
+    area_type: str = "backend"
+    path: str = ""
+    harness: str = ""
+
+
+class ProjectRegisterRequest(BaseModel):
+    project_id: str
+    name: str | None = None
+    areas: list[ProjectAreaInput] = Field(default_factory=list)
+
+
+class ProjectRegisterResponse(BaseModel):
+    project_id: str
+    areas: list[ProjectArea] = Field(default_factory=list)
+
+
+class GuardInstallRequest(BaseModel):
+    area_id: str
+    harness: str
+
+
+class GuardInstallResponse(BaseModel):
+    installed: list[str] = Field(default_factory=list)
+
+
+class McpRegisterRequest(BaseModel):
+    harness: str
+
+
+class McpRegisterResponse(BaseModel):
+    harness: str
+    note: str = ""
+
+
+class HelperBindRequest(BaseModel):
+    pid: int
+    harness: str
+    project_id: str
+
+
+class HelperBindResponse(BaseModel):
+    agent_id: str | None = None
+    pid: int | None = None
+    project_id: str | None = None
+
+
+class HelperUnbindRequest(BaseModel):
+    pid: int
+    harness: str | None = None
+
+
+class HelperUnbindResponse(BaseModel):
+    unbound: int = 0
+
+
+class ProjectAreaAddRequest(BaseModel):
+    """Dạng dự phòng cho 7.1 — ``areas:add`` KHÔNG được dựng ở đây.
+
+    Chỉ giữ shape trong schema/comment; không đăng ký route, không handler.
+    """
+
+    area_type: str = "backend"
+    path: str = ""
+    harness: str = ""

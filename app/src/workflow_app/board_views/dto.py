@@ -1000,3 +1000,50 @@ class HelperBindInput(ViewModel):
 class HelperUnbindInput(ViewModel):
     pid: int
     harness: str | None = None
+
+
+@dataclass
+class ProjectAreaInput(ViewModel):
+    """Một area trong thân yêu cầu ``projects:register`` (pre-7.1: backend)."""
+
+    area_type: str = IMPLICIT_AREA_TYPE
+    path: str = ""
+    harness: str = ""
+
+
+@dataclass
+class ProjectRegisterInput(ViewModel):
+    project_id: str
+    name: str | None = None
+    areas: list[ProjectAreaInput] = field(default_factory=list)
+    node_id: str | None = None
+
+
+@dataclass
+class ProjectRegisterResult(ViewModel):
+    project_id: str
+    areas: list[ProjectAreaView] = field(default_factory=list)
+
+
+@dataclass
+class GuardInstallInput(ViewModel):
+    project_id: str
+    area_id: str
+    harness: str
+    node_id: str | None = None
+
+
+@dataclass
+class GuardInstallResult(ViewModel):
+    installed: list[str] = field(default_factory=list)
+
+
+@dataclass
+class McpRegisterInput(ViewModel):
+    harness: str
+
+
+@dataclass
+class McpRegisterResult(ViewModel):
+    harness: str
+    note: str = ""

@@ -108,15 +108,9 @@ def _register_node(engine, config, node_id: str, harness: str, applied: list[str
 
 def _seed_project_config(engine, project_id: str) -> None:
     """Seed a project's config rows from the global defaults."""
-    from workflow_app.db import now_epoch
+    from workflow_app.project_registry import seed_project_config
 
-    engine.execute(
-        """INSERT INTO config (config_key, scope, project_id, config_value, updated_at)
-           SELECT config_key, 'project', %s, config_value, %s
-           FROM config WHERE scope = 'global'
-           ON CONFLICT DO NOTHING""",
-        (project_id, now_epoch()),
-    )
+    seed_project_config(engine, project_id)
 
 
 def _create_project(engine, project_id: str, name: str | None,
@@ -127,15 +121,9 @@ def _create_project(engine, project_id: str, name: str | None,
     project and by `init` when the project is new on every node. The
     repo location is per (project_id, node_id) and lives in
     project_locations, not here — `init` records it separately."""
-    from workflow_app.db import now_epoch
+    from workflow_app.project_registry import create_project_row
 
-    engine.execute(
-        """INSERT INTO projects (project_id, name, workflow_version, created_at)
-           VALUES (%s, %s, %s, %s)
-           ON CONFLICT (project_id) DO NOTHING""",
-        (project_id, name or project_id, workflow_version, now_epoch()),
-    )
-    _seed_project_config(engine, project_id)
+    create_project_row(engine, project_id, name, workflow_version)
 
 
 def cmd_eval(_args: argparse.Namespace) -> int:

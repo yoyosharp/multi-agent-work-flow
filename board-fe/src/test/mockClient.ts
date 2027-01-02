@@ -184,6 +184,37 @@ export function resetClient() {
     events: [],
     has_more: false,
   });
+  // Phase 5 project/settings/helper commands (5 POST endpoints).
+  vi.spyOn(boardClient, "registerProject").mockResolvedValue({
+    project_id: "proj-new",
+    areas: [
+      {
+        area_id: "proj-new:backend",
+        area_type: "backend",
+        project_id: "proj-new",
+        name: "proj-new",
+        repo: "C:\\scratch\\proj-new",
+        harness: "codex",
+        on_this_node: true,
+        guard_hook_installed: true,
+        guard_status: "installed",
+        location_text: "C:\\scratch\\proj-new",
+      },
+    ],
+  });
+  vi.spyOn(boardClient, "guardInstall").mockResolvedValue({
+    installed: [".codex/hooks/domain-guard.ps1"],
+  });
+  vi.spyOn(boardClient, "mcpRegister").mockResolvedValue({
+    harness: "codex",
+    note: "merged [mcp_servers.workflow] into ~/.codex/config.toml",
+  });
+  vi.spyOn(boardClient, "bindHelper").mockResolvedValue({
+    agent_id: "claude:4321",
+    pid: 4321,
+    project_id: "proj-a",
+  });
+  vi.spyOn(boardClient, "unbindHelper").mockResolvedValue({ unbound: 1 });
 }
 
 export function dbDownError(): BoardV1Error {
