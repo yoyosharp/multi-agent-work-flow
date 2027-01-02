@@ -57,7 +57,7 @@ def test_review_dispatch_no_hard_budget_values():
     # Bound the block at the next template section (reviewer role /
     # ladder ascent carry their own minute values, not review budgets).
     block = plane[plane.index("Review dispatch:"):]
-    for marker in ("\n\nReviewer role:", "\n\nLadder ascent"):
+    for marker in ("\n\nReviewer role:", "\n\nClaude only — Ladder ascent"):
         if marker in block:
             block = block[:block.index(marker)]
     # No numeric budget/time constants or tiers in the template;

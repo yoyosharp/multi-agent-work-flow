@@ -63,7 +63,7 @@ def test_templates_parallel_dispatch_and_missing_artifact_owner():
     assert "unrecorded slot wakes you" not in plane
     # Missing-artifact owner: plane routes, worker submits/surfaces.
     assert "Missing required artifact: you own routing" in plane
-    assert "Both-idle WAITING_FOR_REVIEW is a defect" in plane
+    assert "Both-idle" not in plane  # defect-shaped line removed (prompt-audit #16)
     assert "missing one you can produce => submit it, never idle" in worker
     assert "send_inbox naming it" in worker
     # Migration 0053 carries the same wording to live DBs.

@@ -144,7 +144,7 @@ def test_bugfix_task_runs_to_delivered():
                            "the login returns 500 on an expired token",
                            PROJECT, task_id=TASK_ID, agent_id=plane_id)
         assert task["status"] == "PLANNED" and task["phase"] == "intake"
-        assert task["form_version"] == 4
+        assert task["form_version"] == 5
         worker_charter = _role(engine, "worker", pid=91001, task_id=TASK_ID)
         worker_impl = _role(engine, "worker", pid=91002, task_id=TASK_ID)
         worker_section = _role(engine, "worker", pid=91005, task_id=TASK_ID)

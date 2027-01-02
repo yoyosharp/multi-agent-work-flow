@@ -14,8 +14,11 @@ shutil.which (config `codex_binary_path` overrides, PATH fallback), so
 the same code runs on Linux and Windows.
 
 Predicate mirrors wake.wake_needed with two deliberate differences:
-spawn notices never trigger a queue (the harness adapter consumes them
-to spawn; queueing the already-running agent for one is noise), and a
+spawn and agent_shutdown notices never trigger a queue (the adapter
+consumes spawn notices; a shutdown notice is a successor record, and
+waking the plane for its own shutdown record fed the 2027-01-02
+pause/shutdown wake loop — it stays pending/readable via get_notices),
+and a
 declared project scopes the pending rows (task-less rows stay visible).
 Node pause follows wake.py: paused + not held queues the wind-down,
 held on a paused node is not queued, resumed while held queues the
@@ -166,7 +169,10 @@ def _pending(engine: Engine, agent: dict[str, Any],
         return {"n": int((row or {}).get("n") or 0),
                 "max_id": (row or {}).get("max_id")}
 
-    notices = scoped("notices", "notices.is_pending AND notices.notice_type <> 'spawn'")
+    notices = scoped(
+        "notices",
+        "notices.is_pending AND notices.notice_type NOT IN "
+        "('spawn', 'agent_shutdown')")
     inbox = scoped("inbox", "inbox.status IN ('HELD', 'RELEASED')")
 
     from workflow_app.pause import is_node_paused

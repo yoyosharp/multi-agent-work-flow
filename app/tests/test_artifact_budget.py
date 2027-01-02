@@ -32,10 +32,6 @@ CLAUSES = (
     "evidence by pointer",
     "verbatim gate tail only where B1 requires it",
     "cut any bullet that changes no decision and proves no claim",
-    "names the size budget",
-    "submit_artifact warns over artifact_budget_chars",
-    "warn, not refusal",
-    "trim and resubmit",
     "NOT-VERIFIED, never padded",
 )
 
@@ -52,6 +48,13 @@ def test_artifact_budget_block_in_plane_and_worker_seeds_only():
             assert clause in templates[role], (role, clause)
     for role in ("helper", "scoper"):
         assert "Artifact budget:" not in templates[role], role
+
+
+def test_artifact_budget_mechanics_in_tool_description():
+    src = (APP_DIR / "src" / "workflow_app" / "mcp_server.py").read_text()
+    for clause in ("charter line overrides project, project overrides global",
+                   "warn, not refusal", "trim and resubmit"):
+        assert clause in src, clause
 
 
 def test_artifact_budget_no_hard_size_constants_in_template():

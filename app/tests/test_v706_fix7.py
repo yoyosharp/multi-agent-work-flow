@@ -160,11 +160,12 @@ def test_project_notes_boot_state_and_assembled_delivery(engine):
                                      "task_id": None, "node_id": None})
     assert bound_boot["project_notes"] == ["other project secret guidance"]
 
-    # Assembled task instruction: prominent guidance section, not a
-    # generic config row, and no other project's notes.
+    # Assembled task instruction: pointer only (boot_state is the
+    # canonical delivery, prompt-audit #20); notes not re-rendered.
     text = compose_assembled_instruction(engine, "worker", tid)
     assert "## Project guidance (project_notes)" in text
-    assert "- never run pytest against the live DB" in text
+    assert "boot_state.project_notes" in text
+    assert "never run pytest against the live DB" not in text
     assert "other project secret guidance" not in text
     assert "- project_notes [" not in text
     assert text.index("## Project guidance") < text.index(

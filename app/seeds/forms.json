@@ -7674,6 +7674,1432 @@
           "rule": "Worker attempts first (charter, code, docs, prior artifacts); plane attempts second (cross-task context). The A-slot prompts the human only if both fail, or the answer is human-only information (preference, external fact, business intent)."
         }
       }
+    },
+    {
+      "artifacts": [
+        {
+          "kind": "document",
+          "name": "intake.md",
+          "phase": "intake",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "brief-impl.md",
+          "phase": "charter",
+          "required": true
+        },
+        {
+          "kind": "document",
+          "name": "brief-impl-scope.md",
+          "phase": "charter",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "plan.md",
+          "phase": "plan",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "sdd-ledger",
+          "phase": "plan",
+          "required": false
+        },
+        {
+          "kind": "row",
+          "name": "qa.md",
+          "phase": "charter",
+          "required": true
+        },
+        {
+          "kind": "row",
+          "name": "review.md",
+          "phase": "code-review",
+          "required": true
+        },
+        {
+          "kind": "document",
+          "name": "report-impl.md",
+          "phase": "impl",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "report-test.md",
+          "phase": "unit-test",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "manual-test-charter.md",
+          "phase": "smoke-test",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "manual-test-evidence.md",
+          "phase": "smoke-test",
+          "required": false,
+          "required_when": {
+            "gate": "smoke-test-question",
+            "verdict": "CAMPAIGN"
+          }
+        },
+        {
+          "kind": "row",
+          "name": "manual-testing.md",
+          "phase": "smoke-test",
+          "required": true
+        },
+        {
+          "kind": "document",
+          "name": "impl-commits",
+          "phase": "impl",
+          "required": true
+        },
+        {
+          "kind": "document",
+          "name": "fix-commits",
+          "phase": "fix",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "test-commits",
+          "phase": "unit-test",
+          "required": true
+        }
+      ],
+      "carve_outs": [
+        "simple task: one-line worklog justification skipping the plan phase (simple-task carve-out)",
+        "pre-verdict delivery only on explicit human standing order (chartered deviation, not part of the shape)",
+        "code-review covering impl+test together: allowed single-reviewer variant, not the default",
+        "common exception arc: post-review human findings relayed -> worker fix -> verify -> re-land"
+      ],
+      "charter_requirements": [
+        "Goal, data class (internal/external), base branch @ commit + agent branch + worktree path",
+        "Acceptance criteria (from intake, formalized in plan for non-trivial tasks)",
+        "Phase order line (impl -> code-review -> fix -> unit-test -> smoke-test)",
+        "Commit split (impl vs test); project conventions (comment language, account/role rules) from charter/project_notes",
+        "Migration/schema-ownership map + monotonic version pin; project data-model and evidence conventions from charter/project_notes; manual-test serialization where a shared resource requires it",
+        "Companion-task dependencies, lineage constraints (prior-task semantics as compat baseline)",
+        "Repo pointers to related history dirs / memory files"
+      ],
+      "done_criteria": {
+        "delivered": "human delivery order + pre-flight (verdict present; deferred items individually waived/covered) + delivery per project convention named in charter/skill pointer + worktree removed + branch kept",
+        "done": "human review PASS on per-commit diffs + manual-testing.md PASS verdict (or human-signed WAIVER + per-item carve-outs enumerated) + all impl/fix commits verified (SHAs, gates exit 0) + unit-test CLOSE ratified"
+      },
+      "fail_edges": [
+        [
+          "plan-review",
+          "plan"
+        ],
+        [
+          "human-approval",
+          "plan"
+        ],
+        [
+          "code-review",
+          "fix"
+        ],
+        [
+          "impl",
+          "fix"
+        ],
+        [
+          "fix",
+          "code-review"
+        ],
+        [
+          "unit-test",
+          "fix"
+        ],
+        [
+          "test-result-review",
+          "fix"
+        ],
+        [
+          "smoke-test",
+          "fix"
+        ],
+        [
+          "final-review",
+          "fix"
+        ],
+        [
+          "final-review",
+          "re-scope"
+        ],
+        [
+          "re-scope",
+          "plan"
+        ],
+        [
+          "re-scope",
+          "impl"
+        ]
+      ],
+      "form_id": "feature",
+      "form_version": 6,
+      "gates": [
+        {
+          "condition": "explicit human ask or intake.md; no re-grill at charter",
+          "gate": "charter-gate",
+          "type": "human decision",
+          "verdicts": [
+            "proceed"
+          ]
+        },
+        {
+          "condition": "plan-review APPROVE; no approval means no impl writes; skipped only for simple tasks",
+          "gate": "plan-approval",
+          "type": "human decision",
+          "verdicts": [
+            "APPROVE",
+            "REJECT"
+          ]
+        },
+        {
+          "condition": "review-subagent diff review base..head PASS",
+          "gate": "code-review",
+          "type": "plane check",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        {
+          "condition": "adjudicated findings route to the task's live worker; the plane never fixes while the worker is alive",
+          "gate": "fix-routing",
+          "type": "plane check",
+          "verdicts": [
+            "routed"
+          ]
+        },
+        {
+          "condition": "test commit; plane re-run verify, claims vs test-runner output",
+          "gate": "unit-test-close",
+          "type": "tool check",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        {
+          "condition": "unit-test CLOSE or manual-test CLOSE; verdict is the adjudication, ratifies CLOSE",
+          "gate": "test-result-review",
+          "type": "plane check",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        {
+          "condition": "scheduled question, never opt-in; WAIVE is human-only",
+          "gate": "smoke-test-question",
+          "type": "human decision",
+          "verdicts": [
+            "CAMPAIGN",
+            "WAIVE"
+          ]
+        },
+        {
+          "condition": "per-commit diff summary; DONE requires the manual-testing verdict (PASS table or signed WAIVER)",
+          "gate": "human-review",
+          "type": "human decision",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        {
+          "condition": "human delivery order; delivery pre-flight (verdict present, deferred items individually waived or covered)",
+          "gate": "delivery-approval",
+          "type": "human decision",
+          "verdicts": [
+            "APPROVE",
+            "REJECT"
+          ]
+        },
+        {
+          "condition": "scope drift settlement; route to plan or impl as ruled",
+          "gate": "re-scope",
+          "type": "human decision",
+          "verdicts": [
+            "plan",
+            "impl",
+            "proceed"
+          ]
+        },
+        {
+          "condition": "review-subagent plan review PASS",
+          "gate": "plan-review",
+          "type": "plane check",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        }
+      ],
+      "phases": [
+        {
+          "actor": "plane",
+          "artifacts": [
+            "intake.md"
+          ],
+          "constraints": "Blocked/refusal: surface exact refusal, never work around. Artifacts inline only.",
+          "evidence": "Source references and open unknowns named in intake.md.",
+          "free_text": "",
+          "gate": "charter-gate",
+          "output": "intake.md submitted; charter phase can start.",
+          "phase": "intake",
+          "skill_pointers": [],
+          "status": "PLANNED",
+          "step_id": "feature-v6-01-intake",
+          "task": "Gather requirement + context from the human/source; submit intake.md.",
+          "variables": []
+        },
+        {
+          "actor": "plane",
+          "artifacts": [
+            "brief-impl.md",
+            "brief-impl-scope.md"
+          ],
+          "constraints": "Blocked/refusal: surface exact refusal, never work around. Artifacts inline only.",
+          "evidence": "Criteria each carry an evidence command; project conventions cited from charter/project_notes, not assumed.",
+          "free_text": "",
+          "gate": "charter-gate",
+          "output": "Charter ready for worker claim of the next phase.",
+          "phase": "charter",
+          "skill_pointers": [],
+          "status": "PLANNED",
+          "step_id": "feature-v6-02-charter",
+          "task": "Prepare the charter: goal, scope + exclusions, falsifiable criteria with evidence commands, data class, risk line, gates, definition of done; submit brief artifacts and set task.goal.",
+          "variables": []
+        },
+        {
+          "actor": "worker",
+          "artifacts": [
+            "plan.md",
+            "sdd-ledger"
+          ],
+          "constraints": "Blocked/refusal: surface exact refusal, never work around. Artifacts inline only.",
+          "evidence": "Each criterion maps to a plan step and a verification command.",
+          "free_text": "",
+          "gate": "plan-review",
+          "output": "plan.md + sdd-ledger submitted for plan-review.",
+          "phase": "plan",
+          "skill_pointers": [
+            "skill:anchors"
+          ],
+          "status": "IN_PROGRESS",
+          "step_id": "feature-v6-03-plan",
+          "task": "Draft plan.md + sdd-ledger from the charter: steps, anchors, risks, verification per criterion.",
+          "variables": []
+        },
+        {
+          "actor": "review-subagent",
+          "artifacts": [
+            "plan.md"
+          ],
+          "constraints": "Read-only review: verdict + findings/Fn only; no code edits, claim, or transition. Blocked/refusal: surface exact refusal, never work around.",
+          "evidence": "Findings anchored to plan sections and charter criteria; verdict + Fn only.",
+          "free_text": "",
+          "gate": "plan-review",
+          "output": "Verdict/Fn only (review-subagent); plane transitions.",
+          "phase": "plan-review",
+          "skill_pointers": [
+            "skill:review"
+          ],
+          "status": "WAITING_FOR_REVIEW",
+          "step_id": "feature-v6-04-plan-review",
+          "task": "Review plan.md against the charter: completeness, falsifiable criteria, scope/exclusions, risk line.",
+          "variables": [
+            {
+              "name": "base_commit",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "name": "head_commit",
+              "required": true,
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "actor": "human",
+          "artifacts": [],
+          "constraints": "Human decision only; agents surface the decision point and wait. Cancel is human-order only and overrides all process.",
+          "evidence": "Plan-review verdict and Fn state presented to the human.",
+          "free_text": "",
+          "gate": "plan-approval",
+          "output": "APPROVE/REJECT decision recorded.",
+          "phase": "human-approval",
+          "skill_pointers": [],
+          "status": "WAITING_FOR_REVIEW",
+          "step_id": "feature-v6-05-human-approval",
+          "task": "Human approves or rejects the reviewed plan.",
+          "variables": []
+        },
+        {
+          "actor": "worker",
+          "artifacts": [
+            "impl-commits"
+          ],
+          "constraints": "Blocked/refusal: surface exact refusal, never work around. Artifacts inline only.",
+          "evidence": "Commit SHAs by pointer; gate-output tail in the close entry; deviations named.",
+          "free_text": "",
+          "gate": "code-review",
+          "output": "impl-commits submitted for code-review.",
+          "phase": "impl",
+          "skill_pointers": [
+            "skill:anchors"
+          ],
+          "status": "IN_PROGRESS",
+          "step_id": "feature-v6-06-impl",
+          "task": "Implement the approved plan in the claimed write domain; submit impl-commits and report-impl.md.",
+          "variables": []
+        },
+        {
+          "actor": "review-subagent",
+          "artifacts": [
+            "review.md"
+          ],
+          "constraints": "Read-only review: verdict + findings/Fn only; no code edits, claim, or transition. Blocked/refusal: surface exact refusal, never work around.",
+          "evidence": "Findings anchored to diff hunks (base..head); severity per finding; verdict + Fn only.",
+          "free_text": "",
+          "gate": "code-review",
+          "output": "Verdict/Fn only (review-subagent); plane transitions or routes fix.",
+          "phase": "code-review",
+          "skill_pointers": [
+            "skill:review"
+          ],
+          "status": "WAITING_FOR_REVIEW",
+          "step_id": "feature-v6-07-code-review",
+          "task": "Diff-based review of impl-commits against charter/plan: scope, correctness, adjacent drift.",
+          "variables": [
+            {
+              "name": "base_commit",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "name": "head_commit",
+              "required": true,
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "actor": "worker",
+          "artifacts": [
+            "fix-commits"
+          ],
+          "constraints": "Blocked/refusal: surface exact refusal, never work around. Artifacts inline only.",
+          "evidence": "Each finding mapped to its fix commit or superseded artifact; no adjacent drift.",
+          "free_text": "",
+          "gate": "fix-routing",
+          "output": "fix-commits submitted; phase closes on its own artifacts.",
+          "phase": "fix",
+          "skill_pointers": [
+            "skill:anchors"
+          ],
+          "status": "IN_PROGRESS",
+          "step_id": "feature-v6-08-fix",
+          "task": "Fix adjudicated findings only; supersede earlier report/evidence text when a finding targets it; submit fix-commits last.",
+          "variables": []
+        },
+        {
+          "actor": "worker",
+          "artifacts": [
+            "test-commits"
+          ],
+          "constraints": "Blocked/refusal: surface exact refusal, never work around. Artifacts inline only.",
+          "evidence": "Test command + exit code + counts by pointer; critical requirement without a test is a finding.",
+          "free_text": "",
+          "gate": "unit-test-close",
+          "output": "test-commits submitted for test-result-review.",
+          "phase": "unit-test",
+          "skill_pointers": [
+            "skill:anchors"
+          ],
+          "status": "IN_PROGRESS",
+          "step_id": "feature-v6-09-unit-test",
+          "task": "Write/run unit tests for the change; submit test-commits and report-test.md with verbatim gate tail.",
+          "variables": []
+        },
+        {
+          "actor": "review-subagent",
+          "artifacts": [
+            "review.md"
+          ],
+          "constraints": "Read-only review: verdict + findings/Fn only; no code edits, claim, or transition. Blocked/refusal: surface exact refusal, never work around.",
+          "evidence": "Re-run output or evidence-doc anchors per claim; verdict + Fn only.",
+          "free_text": "",
+          "gate": "test-result-review",
+          "output": "Verdict/Fn only (review-subagent); plane transitions or routes fix.",
+          "phase": "test-result-review",
+          "skill_pointers": [
+            "skill:review"
+          ],
+          "status": "WAITING_FOR_REVIEW",
+          "step_id": "feature-v6-10-test-result-review",
+          "task": "Verify unit-test intention and execution: re-run where required, check claims against evidence bodies.",
+          "variables": [
+            {
+              "name": "base_commit",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "name": "head_commit",
+              "required": true,
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "actor": "worker",
+          "artifacts": [
+            "manual-test-charter.md",
+            "manual-test-evidence.md",
+            "manual-testing.md"
+          ],
+          "constraints": "Blocked/refusal: surface exact refusal, never work around. Artifacts inline only.",
+          "evidence": "Per-instruction verbatim request/response evidence; full set or signed waiver, never partial-as-complete.",
+          "free_text": "",
+          "gate": "smoke-test-question",
+          "output": "manual-testing.md verdict recorded for final-review.",
+          "phase": "smoke-test",
+          "skill_pointers": [
+            "skill:anchors"
+          ],
+          "status": "IN_PROGRESS",
+          "step_id": "feature-v6-11-smoke-test",
+          "task": "Run the chartered manual/smoke campaign (or record the human WAIVE); submit evidence set + manual-testing.md verdict row.",
+          "variables": []
+        },
+        {
+          "actor": "review-subagent",
+          "artifacts": [
+            "review.md"
+          ],
+          "constraints": "Read-only review: verdict + findings/Fn only; no code edits, claim, or transition. Blocked/refusal: surface exact refusal, never work around.",
+          "evidence": "Evidence-doc anchors per instruction; verdict + Fn only.",
+          "free_text": "",
+          "gate": "test-result-review",
+          "output": "Verdict/Fn only (review-subagent); plane transitions or routes fix.",
+          "phase": "test-result-review",
+          "skill_pointers": [
+            "skill:review"
+          ],
+          "status": "WAITING_FOR_REVIEW",
+          "step_id": "feature-v6-12-test-result-review",
+          "task": "Verify smoke-test evidence: per-instruction completeness, coherence and expectation-match from the evidence docs.",
+          "variables": [
+            {
+              "name": "base_commit",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "name": "head_commit",
+              "required": true,
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "actor": "review-subagent",
+          "artifacts": [
+            "review.md"
+          ],
+          "constraints": "Read-only review: verdict + findings/Fn only; no code edits, claim, or transition. Blocked/refusal: surface exact refusal, never work around.",
+          "evidence": "Prior verdict rows and evidence docs cited; no re-review of settled phases.",
+          "free_text": "",
+          "gate": "human-review",
+          "output": "Verdict/Fn only (review-subagent); plane transitions.",
+          "phase": "final-review",
+          "skill_pointers": [
+            "skill:review"
+          ],
+          "status": "WAITING_FOR_REVIEW",
+          "step_id": "feature-v6-13-final-review",
+          "task": "Delta review: smoke evidence adequacy against charter + recorded prior verdicts/run_ids; compose per-commit summary for the human gate.",
+          "variables": [
+            {
+              "name": "base_commit",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "name": "head_commit",
+              "required": true,
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "actor": "plane+human",
+          "artifacts": [],
+          "constraints": "Human decision only; agents surface the decision point and wait. Cancel is human-order only and overrides all process.",
+          "evidence": "Drift evidence and the ruling recorded.",
+          "free_text": "",
+          "gate": "re-scope",
+          "output": "Re-scope decision recorded; plane transitions.",
+          "phase": "re-scope",
+          "skill_pointers": [],
+          "status": "IN_PROGRESS",
+          "step_id": "feature-v6-14-re-scope",
+          "task": "Settle scope drift with the human: route back to plan or impl as ruled.",
+          "variables": []
+        },
+        {
+          "actor": "plane",
+          "artifacts": [
+            "manual-testing.md"
+          ],
+          "constraints": "Blocked/refusal: surface exact refusal, never work around. Artifacts inline only.",
+          "evidence": "manual-testing verdict, verified commit SHAs, adjudicated Fn enumerated.",
+          "free_text": "",
+          "gate": "human-review",
+          "output": "Task DONE; delivery-approval can start.",
+          "phase": "done",
+          "skill_pointers": [],
+          "status": "DONE",
+          "step_id": "feature-v6-15-done",
+          "task": "Verify DONE criteria are met and recorded; prepare the human delivery decision.",
+          "variables": []
+        },
+        {
+          "actor": "human",
+          "artifacts": [],
+          "constraints": "Human decision only; agents surface the decision point and wait. Cancel is human-order only and overrides all process.",
+          "evidence": "Pre-flight result and per-commit summary presented.",
+          "free_text": "",
+          "gate": "delivery-approval",
+          "output": "APPROVE/REJECT delivery decision recorded.",
+          "phase": "delivery-approval",
+          "skill_pointers": [],
+          "status": "DONE",
+          "step_id": "feature-v6-16-delivery-approval",
+          "task": "Human orders delivery or holds it.",
+          "variables": []
+        },
+        {
+          "actor": "human",
+          "artifacts": [],
+          "constraints": "Human decision only; agents surface the decision point and wait. Cancel is human-order only and overrides all process.",
+          "evidence": "Delivery record: convention followed, ancestry/reconciliation where required.",
+          "free_text": "",
+          "gate": "delivery-approval",
+          "output": "Task DELIVERED.",
+          "phase": "delivered",
+          "skill_pointers": [],
+          "status": "DELIVERED",
+          "step_id": "feature-v6-17-delivered",
+          "task": "Deliver per project convention named in charter/skill pointer; remove worktree, keep branch.",
+          "variables": []
+        }
+      ],
+      "schema_version": 2,
+      "slot_policy": {
+        "D": {
+          "agent_resolvable_first": true,
+          "attempts_required": [
+            "worker",
+            "plane"
+          ],
+          "evidence_required": true,
+          "human_triggers": [
+            "tied-qn-unsettled",
+            "irreversible",
+            "high-risk"
+          ],
+          "rule": "Agent proposes decision + default + rationale. Reversible and low-risk: adopted without prompting, recorded. A plan Dn needs human fill only when tied to a Qn and the Qn fill does not settle it; irreversible/high-risk Dn (schema, public contract, deletion) always surfaces."
+        },
+        "F": {
+          "agent_resolvable_first": true,
+          "attempts_required": [
+            "worker",
+            "plane"
+          ],
+          "evidence_required": true,
+          "human_triggers": [
+            "contested",
+            "criterion-waiving-deferral"
+          ],
+          "rule": "Worker proposes verdict (fix/defer/waive + reason), plane verifies against evidence. Human sees only contested findings or deferrals that waive a charter criterion."
+        },
+        "Q": {
+          "agent_resolvable_first": true,
+          "attempts_required": [
+            "worker",
+            "plane"
+          ],
+          "evidence_required": true,
+          "human_triggers": [
+            "human-only-info"
+          ],
+          "rule": "Worker attempts first (charter, code, docs, prior artifacts); plane attempts second (cross-task context). The A-slot prompts the human only if both fail, or the answer is human-only information (preference, external fact, business intent)."
+        }
+      }
+    },
+    {
+      "artifacts": [
+        {
+          "kind": "document",
+          "name": "brief-impl.md",
+          "phase": "charter",
+          "required": true
+        },
+        {
+          "kind": "row",
+          "name": "qa.md",
+          "phase": "charter",
+          "required": false
+        },
+        {
+          "kind": "row",
+          "name": "review.md",
+          "phase": "code-review",
+          "required": true
+        },
+        {
+          "kind": "document",
+          "name": "evidence-api.md",
+          "phase": "smoke-test",
+          "required": false
+        },
+        {
+          "kind": "row",
+          "name": "manual-testing.md",
+          "phase": "smoke-test",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "mt-config.env",
+          "phase": "smoke-test",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "reference-*.java",
+          "phase": "impl",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "impl-commits",
+          "phase": "impl",
+          "required": true
+        },
+        {
+          "kind": "document",
+          "name": "fix-commits",
+          "phase": "fix",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "test-commits",
+          "phase": "unit-test",
+          "required": true
+        },
+        {
+          "kind": "document",
+          "name": "intake.md",
+          "phase": "intake",
+          "required": false
+        }
+      ],
+      "carve_outs": [
+        "PROVISIONAL (n=1): extracted from one DELIVERED task; widen n at the next bugfix task before adopting the row",
+        "plan gate skipped by design (simple-task carve-out)",
+        "proposed, NOT decided: a second kind, field-reported bug (repro + regression test), alongside this review-finding kind"
+      ],
+      "charter_requirements": [
+        "\"Task type: fix\" + parent task + finding lineage (adjudicated FIX)",
+        "Goal = the semantic change, call sites enumerated",
+        "Base @ commit + agent branch + worktree",
+        "Review range base..head declared; extension commits -> range re-declared",
+        "Phase order line (impl -> code-review -> fix -> unit-test -> smoke-test)",
+        "Commit split, repo traps; project conventions from charter/project_notes"
+      ],
+      "done_criteria": {
+        "delivered": "delivery per project convention named in charter/skill pointer, worktree removed, branch kept",
+        "done": "human review PASS + manual-testing.md PASS verdict (or waiver) + test commits verified green"
+      },
+      "form_id": "bugfix",
+      "form_version": 5,
+      "gates": [
+        {
+          "condition": "parent-task finding as source (adjudicated FIX); no intake, no plan",
+          "gate": "charter-gate",
+          "type": "human decision",
+          "verdicts": [
+            "proceed"
+          ]
+        },
+        {
+          "condition": "verified impl CLOSE (plane-scheduled, no human order)",
+          "gate": "code-review",
+          "type": "plane check",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        {
+          "condition": "adjudicated findings; delta re-review pass after human-directed polish",
+          "gate": "fix-routing",
+          "type": "plane check",
+          "verdicts": [
+            "routed"
+          ]
+        },
+        {
+          "condition": "test commit; plane re-run verify, claims vs test-runner output",
+          "gate": "unit-test-close",
+          "type": "tool check",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        {
+          "condition": "scheduled question; campaign-or-waive per human",
+          "gate": "smoke-test-question",
+          "type": "human decision",
+          "verdicts": [
+            "CAMPAIGN",
+            "WAIVE"
+          ]
+        },
+        {
+          "condition": "per-commit diff summary",
+          "gate": "human-review",
+          "type": "human decision",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        {
+          "condition": "delivery per project convention; ancestry/reconciliation recorded where convention requires",
+          "gate": "delivery-approval",
+          "type": "human decision",
+          "verdicts": [
+            "APPROVE",
+            "REJECT"
+          ]
+        },
+        {
+          "condition": "test-result-review",
+          "gate": "test-result-review",
+          "type": "plane check",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        {
+          "condition": "re-scope",
+          "gate": "re-scope",
+          "type": "human decision",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        }
+      ],
+      "phases": [
+        {
+          "actor": "plane",
+          "artifacts": [
+            "intake.md"
+          ],
+          "constraints": "Blocked/refusal: surface exact refusal, never work around. Artifacts inline only.",
+          "evidence": "Parent task + finding lineage and reproduction evidence named.",
+          "free_text": "",
+          "gate": "charter-gate",
+          "output": "intake.md submitted; charter phase can start.",
+          "phase": "intake",
+          "skill_pointers": [],
+          "status": "PLANNED",
+          "step_id": "bugfix-v5-01-intake",
+          "task": "Gather the bug report/finding + context; submit intake.md.",
+          "variables": []
+        },
+        {
+          "actor": "plane",
+          "artifacts": [
+            "brief-impl.md"
+          ],
+          "constraints": "Blocked/refusal: surface exact refusal, never work around. Artifacts inline only.",
+          "evidence": "Call sites and criteria each carry evidence; project conventions cited from charter/project_notes.",
+          "free_text": "",
+          "gate": "charter-gate",
+          "output": "Charter ready for worker claim of impl.",
+          "phase": "charter",
+          "skill_pointers": [],
+          "status": "PLANNED",
+          "step_id": "bugfix-v5-02-charter",
+          "task": "Prepare brief-impl.md: semantic change, call sites enumerated, review range base..head, falsifiable criteria; set task.goal.",
+          "variables": []
+        },
+        {
+          "actor": "worker",
+          "artifacts": [
+            "impl-commits"
+          ],
+          "constraints": "Blocked/refusal: surface exact refusal, never work around. Artifacts inline only.",
+          "evidence": "Commit SHAs by pointer; root-cause line; gate-output tail in the close entry.",
+          "free_text": "",
+          "gate": "code-review",
+          "output": "impl-commits submitted for code-review.",
+          "phase": "impl",
+          "skill_pointers": [
+            "skill:anchors"
+          ],
+          "status": "IN_PROGRESS",
+          "step_id": "bugfix-v5-03-impl",
+          "task": "Implement the fix in the claimed write domain; submit impl-commits and report-impl.md.",
+          "variables": []
+        },
+        {
+          "actor": "review-subagent",
+          "artifacts": [
+            "review.md"
+          ],
+          "constraints": "Read-only review: verdict + findings/Fn only; no code edits, claim, or transition. Blocked/refusal: surface exact refusal, never work around.",
+          "evidence": "Findings anchored to diff hunks (base..head); severity per finding; verdict + Fn only.",
+          "free_text": "",
+          "gate": "code-review",
+          "output": "Verdict/Fn only (review-subagent); plane transitions or routes fix.",
+          "phase": "code-review",
+          "skill_pointers": [
+            "skill:review"
+          ],
+          "status": "WAITING_FOR_REVIEW",
+          "step_id": "bugfix-v5-04-code-review",
+          "task": "Diff-based review of impl-commits against charter/plan: scope, correctness, adjacent drift.",
+          "variables": [
+            {
+              "name": "base_commit",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "name": "head_commit",
+              "required": true,
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "actor": "worker",
+          "artifacts": [
+            "fix-commits"
+          ],
+          "constraints": "Blocked/refusal: surface exact refusal, never work around. Artifacts inline only.",
+          "evidence": "Each finding mapped to its fix commit or superseded artifact; no adjacent drift.",
+          "free_text": "",
+          "gate": "fix-routing",
+          "output": "fix-commits submitted; phase closes on its own artifacts.",
+          "phase": "fix",
+          "skill_pointers": [
+            "skill:anchors"
+          ],
+          "status": "IN_PROGRESS",
+          "step_id": "bugfix-v5-05-fix",
+          "task": "Fix adjudicated findings only; supersede earlier report/evidence text when a finding targets it; submit fix-commits last.",
+          "variables": []
+        },
+        {
+          "actor": "worker",
+          "artifacts": [
+            "test-commits"
+          ],
+          "constraints": "Blocked/refusal: surface exact refusal, never work around. Artifacts inline only.",
+          "evidence": "Test command + exit code + counts by pointer; critical requirement without a test is a finding.",
+          "free_text": "",
+          "gate": "unit-test-close",
+          "output": "test-commits submitted for test-result-review.",
+          "phase": "unit-test",
+          "skill_pointers": [
+            "skill:anchors"
+          ],
+          "status": "IN_PROGRESS",
+          "step_id": "bugfix-v5-06-unit-test",
+          "task": "Write/run unit tests for the change; submit test-commits and report-test.md with verbatim gate tail.",
+          "variables": []
+        },
+        {
+          "actor": "review-subagent",
+          "artifacts": [
+            "review.md"
+          ],
+          "constraints": "Read-only review: verdict + findings/Fn only; no code edits, claim, or transition. Blocked/refusal: surface exact refusal, never work around.",
+          "evidence": "Re-run output or evidence-doc anchors per claim; verdict + Fn only.",
+          "free_text": "",
+          "gate": "test-result-review",
+          "output": "Verdict/Fn only (review-subagent); plane transitions or routes fix.",
+          "phase": "test-result-review",
+          "skill_pointers": [
+            "skill:review"
+          ],
+          "status": "WAITING_FOR_REVIEW",
+          "step_id": "bugfix-v5-07-test-result-review",
+          "task": "Verify test intention and execution: re-run where required, check claims against evidence bodies.",
+          "variables": [
+            {
+              "name": "base_commit",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "name": "head_commit",
+              "required": true,
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "actor": "worker",
+          "artifacts": [
+            "manual-testing.md"
+          ],
+          "constraints": "Blocked/refusal: surface exact refusal, never work around. Artifacts inline only.",
+          "evidence": "Verbatim request/response evidence or signed waiver.",
+          "free_text": "",
+          "gate": "smoke-test-question",
+          "output": "manual-testing.md verdict recorded for final-review.",
+          "phase": "smoke-test",
+          "skill_pointers": [
+            "skill:anchors"
+          ],
+          "status": "IN_PROGRESS",
+          "step_id": "bugfix-v5-08-smoke-test",
+          "task": "Run the chartered smoke check (or record the human WAIVE); submit manual-testing.md verdict row.",
+          "variables": []
+        },
+        {
+          "actor": "review-subagent",
+          "artifacts": [
+            "review.md"
+          ],
+          "constraints": "Read-only review: verdict + findings/Fn only; no code edits, claim, or transition. Blocked/refusal: surface exact refusal, never work around.",
+          "evidence": "Prior verdict rows and evidence docs cited; no re-review of settled phases.",
+          "free_text": "",
+          "gate": "human-review",
+          "output": "Verdict/Fn only (review-subagent); plane transitions.",
+          "phase": "final-review",
+          "skill_pointers": [
+            "skill:review"
+          ],
+          "status": "WAITING_FOR_REVIEW",
+          "step_id": "bugfix-v5-09-final-review",
+          "task": "Delta review: smoke evidence adequacy against charter + recorded prior verdicts/run_ids; compose per-commit summary for the human gate.",
+          "variables": [
+            {
+              "name": "base_commit",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "name": "head_commit",
+              "required": true,
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "actor": "plane+human",
+          "artifacts": [],
+          "constraints": "Human decision only; agents surface the decision point and wait. Cancel is human-order only and overrides all process.",
+          "evidence": "Drift evidence and the ruling recorded.",
+          "free_text": "",
+          "gate": "re-scope",
+          "output": "Re-scope decision recorded; plane transitions.",
+          "phase": "re-scope",
+          "skill_pointers": [],
+          "status": "IN_PROGRESS",
+          "step_id": "bugfix-v5-10-re-scope",
+          "task": "Settle scope drift with the human: route back to plan or impl as ruled.",
+          "variables": []
+        },
+        {
+          "actor": "plane",
+          "artifacts": [
+            "manual-testing.md"
+          ],
+          "constraints": "Blocked/refusal: surface exact refusal, never work around. Artifacts inline only.",
+          "evidence": "manual-testing verdict, verified commit SHAs, adjudicated Fn enumerated.",
+          "free_text": "",
+          "gate": "human-review",
+          "output": "Task DONE; delivery-approval can start.",
+          "phase": "done",
+          "skill_pointers": [],
+          "status": "DONE",
+          "step_id": "bugfix-v5-11-done",
+          "task": "Verify DONE criteria are met and recorded; prepare the human delivery decision.",
+          "variables": []
+        },
+        {
+          "actor": "human",
+          "artifacts": [],
+          "constraints": "Human decision only; agents surface the decision point and wait. Cancel is human-order only and overrides all process.",
+          "evidence": "Pre-flight result and per-commit summary presented.",
+          "free_text": "",
+          "gate": "delivery-approval",
+          "output": "APPROVE/REJECT delivery decision recorded.",
+          "phase": "delivery-approval",
+          "skill_pointers": [],
+          "status": "DONE",
+          "step_id": "bugfix-v5-12-delivery-approval",
+          "task": "Human orders delivery or holds it.",
+          "variables": []
+        },
+        {
+          "actor": "human",
+          "artifacts": [],
+          "constraints": "Human decision only; agents surface the decision point and wait. Cancel is human-order only and overrides all process.",
+          "evidence": "Delivery record: convention followed, ancestry/reconciliation where required.",
+          "free_text": "",
+          "gate": "delivery-approval",
+          "output": "Task DELIVERED.",
+          "phase": "delivered",
+          "skill_pointers": [],
+          "status": "DELIVERED",
+          "step_id": "bugfix-v5-13-delivered",
+          "task": "Deliver per project convention named in charter/skill pointer; remove worktree, keep branch.",
+          "variables": []
+        }
+      ],
+      "schema_version": 2,
+      "slot_policy": {
+        "D": {
+          "agent_resolvable_first": true,
+          "attempts_required": [
+            "worker",
+            "plane"
+          ],
+          "evidence_required": true,
+          "human_triggers": [
+            "tied-qn-unsettled",
+            "irreversible",
+            "high-risk"
+          ],
+          "rule": "Agent proposes decision + default + rationale. Reversible and low-risk: adopted without prompting, recorded. A plan Dn needs human fill only when tied to a Qn and the Qn fill does not settle it; irreversible/high-risk Dn (schema, public contract, deletion) always surfaces."
+        },
+        "F": {
+          "agent_resolvable_first": true,
+          "attempts_required": [
+            "worker",
+            "plane"
+          ],
+          "evidence_required": true,
+          "human_triggers": [
+            "contested",
+            "criterion-waiving-deferral"
+          ],
+          "rule": "Worker proposes verdict (fix/defer/waive + reason), plane verifies against evidence. Human sees only contested findings or deferrals that waive a charter criterion."
+        },
+        "Q": {
+          "agent_resolvable_first": true,
+          "attempts_required": [
+            "worker",
+            "plane"
+          ],
+          "evidence_required": true,
+          "human_triggers": [
+            "human-only-info"
+          ],
+          "rule": "Worker attempts first (charter, code, docs, prior artifacts); plane attempts second (cross-task context). The A-slot prompts the human only if both fail, or the answer is human-only information (preference, external fact, business intent)."
+        }
+      }
+    },
+    {
+      "artifacts": [
+        {
+          "kind": "document",
+          "name": "brief-review.md",
+          "phase": "charter",
+          "required": true
+        },
+        {
+          "kind": "row",
+          "name": "review.md",
+          "phase": "review-pass-1",
+          "required": true
+        },
+        {
+          "kind": "row",
+          "name": "qa.md",
+          "phase": "charter",
+          "required": false
+        },
+        {
+          "kind": "row",
+          "name": "manual-testing.md",
+          "phase": "charter",
+          "required": true
+        },
+        {
+          "kind": "document",
+          "name": "process.md",
+          "phase": "review-pass-1",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "business-flow.md",
+          "phase": "review-pass-1",
+          "required": false
+        },
+        {
+          "kind": "document",
+          "name": "report.md",
+          "phase": "review-pass-1",
+          "required": false
+        }
+      ],
+      "carve_outs": [
+        "skipped by design: plan, plan-review, human plan approval, impl, code-review (the task IS the review), unit-test, test-result-review, smoke-test campaign (= WAIVED at charter with reason; human owns fixes)",
+        "verdict-only mode: review.md -> verdict only; no fix phase",
+        "zero task commits by construction"
+      ],
+      "charter_requirements": [
+        "Human order quoted (what to review, at what commit)",
+        "Review surface exact (files/chains/ranges; base-for-exclusion named)",
+        "Audit-style binding: surface issues, never patch; human owns fixes",
+        "Verdict-only ruling when applicable (review only is over verdict; fix tasks happen only on later explicit human order)",
+        "Data class (local dev DB read-only, no secrets)",
+        "Deliverables list (review.md Fn rows; conditional process.md / business-flow.md)",
+        "Anchors binding line"
+      ],
+      "done_criteria": {
+        "delivered": "human marking; no delivery commits; branch kept until dropped; worktree removed",
+        "done": "human declared solved + adjudication complete (all Fn terminal) + fix-verification addenda where the human self-fixed + carried items enumerated in the manual-testing.md waiver"
+      },
+      "form_id": "snippet-review",
+      "form_version": 5,
+      "gates": [
+        {
+          "condition": "findings curated, then human adjudication (FIX/DROP/DEFER per Fn); RAISED releases on human confirm, DROP mirrors straight to DROPPED",
+          "gate": "adjudication-gate",
+          "type": "human decision",
+          "verdicts": [
+            "FIX",
+            "DROP",
+            "DEFER"
+          ]
+        },
+        {
+          "condition": "fix routing is human-owned during review (never worker-fix); fix tasks only on later explicit human order",
+          "gate": "fix-routing",
+          "type": "human decision",
+          "verdicts": [
+            "self-fix",
+            "separate-task",
+            "successor-task"
+          ]
+        },
+        {
+          "condition": "human declared solved + all Fn terminal + carried items enumerated (NOT blanket waiving)",
+          "gate": "human-review",
+          "type": "human decision",
+          "verdicts": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        {
+          "condition": "human marking; zero task commits, no delivery commits",
+          "gate": "delivery-approval",
+          "type": "human decision",
+          "verdicts": [
+            "APPROVE"
+          ]
+        }
+      ],
+      "phases": [
+        {
+          "actor": "plane",
+          "artifacts": [
+            "brief-review.md"
+          ],
+          "constraints": "Blocked/refusal: surface exact refusal, never work around. Artifacts inline only.",
+          "evidence": "Human order quoted; surface and commit named; audit-style binding stated.",
+          "free_text": "",
+          "gate": "adjudication-gate",
+          "output": "Charter ready for review-pass-1.",
+          "phase": "charter",
+          "skill_pointers": [],
+          "status": "PLANNED",
+          "step_id": "snippet-review-v5-01-charter",
+          "task": "Prepare brief-review.md: provided scope, question, review surface exact (files/chains/ranges, base-for-exclusion), deliverables.",
+          "variables": []
+        },
+        {
+          "actor": "review-subagent",
+          "artifacts": [
+            "review.md"
+          ],
+          "constraints": "Read-only review: verdict + findings/Fn only; no code edits, claim, or transition. Blocked/refusal: surface exact refusal, never work around.",
+          "evidence": "Findings anchored to files/ranges at base..head; verdict + Fn only.",
+          "free_text": "",
+          "gate": "adjudication-gate",
+          "output": "Verdict/Fn only (review-subagent); plane transitions.",
+          "phase": "review-pass-1",
+          "skill_pointers": [
+            "skill:review"
+          ],
+          "status": "WAITING_FOR_REVIEW",
+          "step_id": "snippet-review-v5-02-review-pass-1",
+          "task": "Review the chartered surface at the named commit: surface issues as Fn, never patch.",
+          "variables": [
+            {
+              "name": "base_commit",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "name": "head_commit",
+              "required": true,
+              "type": "string"
+            }
+          ]
+        },
+        {
+          "actor": "plane+human",
+          "artifacts": [
+            "review.md"
+          ],
+          "constraints": "Human decision only; agents surface the decision point and wait. Cancel is human-order only and overrides all process.",
+          "evidence": "Every Fn terminal or carried with reason; no blanket waiving.",
+          "free_text": "",
+          "gate": "adjudication-gate",
+          "output": "Adjudication complete; fix-handling or done next.",
+          "phase": "adjudication",
+          "skill_pointers": [],
+          "status": "IN_PROGRESS",
+          "step_id": "snippet-review-v5-03-adjudication",
+          "task": "Human adjudicates each Fn (FIX/DROP/DEFER); agents record proposals and outcomes.",
+          "variables": []
+        },
+        {
+          "actor": "worker",
+          "artifacts": [],
+          "constraints": "Blocked/refusal: surface exact refusal, never work around. Artifacts inline only.",
+          "evidence": "Delegation order cited; fix commits/evidence by pointer.",
+          "free_text": "",
+          "gate": "fix-routing",
+          "output": "Fix route executed; back to adjudication to re-route.",
+          "phase": "fix-handling",
+          "skill_pointers": [
+            "skill:anchors"
+          ],
+          "status": "IN_PROGRESS",
+          "step_id": "snippet-review-v5-04-fix-handling",
+          "task": "Execute only the human-ordered fix route (self-fix, separate task, or successor task).",
+          "variables": []
+        },
+        {
+          "actor": "plane",
+          "artifacts": [
+            "manual-testing.md"
+          ],
+          "constraints": "Blocked/refusal: surface exact refusal, never work around. Artifacts inline only.",
+          "evidence": "All Fn terminal or carried with reason; fix-verification addenda where human self-fixed.",
+          "free_text": "",
+          "gate": "human-review",
+          "output": "Task DONE; delivery-approval can start.",
+          "phase": "done",
+          "skill_pointers": [],
+          "status": "DONE",
+          "step_id": "snippet-review-v5-05-done",
+          "task": "Verify adjudication complete and carried items enumerated in the manual-testing.md waiver.",
+          "variables": []
+        },
+        {
+          "actor": "human",
+          "artifacts": [],
+          "constraints": "Human decision only; agents surface the decision point and wait. Cancel is human-order only and overrides all process.",
+          "evidence": "Pre-flight result and per-commit summary presented.",
+          "free_text": "",
+          "gate": "delivery-approval",
+          "output": "APPROVE/REJECT delivery decision recorded.",
+          "phase": "delivery-approval",
+          "skill_pointers": [],
+          "status": "DONE",
+          "step_id": "snippet-review-v5-06-delivery-approval",
+          "task": "Human orders delivery or holds it.",
+          "variables": []
+        },
+        {
+          "actor": "human",
+          "artifacts": [],
+          "constraints": "Human decision only; agents surface the decision point and wait. Cancel is human-order only and overrides all process.",
+          "evidence": "Human marking recorded.",
+          "free_text": "",
+          "gate": "delivery-approval",
+          "output": "Task DELIVERED.",
+          "phase": "delivered",
+          "skill_pointers": [],
+          "status": "DELIVERED",
+          "step_id": "snippet-review-v5-07-delivered",
+          "task": "Human marks delivered; no delivery commits; remove worktree, keep branch until dropped.",
+          "variables": []
+        }
+      ],
+      "schema_version": 2,
+      "slot_policy": {
+        "D": {
+          "agent_resolvable_first": true,
+          "attempts_required": [
+            "worker",
+            "plane"
+          ],
+          "evidence_required": true,
+          "human_triggers": [
+            "tied-qn-unsettled",
+            "irreversible",
+            "high-risk"
+          ],
+          "rule": "Agent proposes decision + default + rationale. Reversible and low-risk: adopted without prompting, recorded. A plan Dn needs human fill only when tied to a Qn and the Qn fill does not settle it; irreversible/high-risk Dn (schema, public contract, deletion) always surfaces."
+        },
+        "F": {
+          "agent_resolvable_first": false,
+          "attempts_required": [
+            "worker",
+            "plane"
+          ],
+          "evidence_required": true,
+          "human_triggers": [
+            "contested",
+            "criterion-waiving-deferral"
+          ],
+          "rule": "Human adjudication is this form's DONE criterion: Fn stays human-final. Agents record verdict proposals; the human adjudicates."
+        },
+        "Q": {
+          "agent_resolvable_first": true,
+          "attempts_required": [
+            "worker",
+            "plane"
+          ],
+          "evidence_required": true,
+          "human_triggers": [
+            "human-only-info"
+          ],
+          "rule": "Worker attempts first (charter, code, docs, prior artifacts); plane attempts second (cross-task context). The A-slot prompts the human only if both fail, or the answer is human-only information (preference, external fact, business intent)."
+        }
+      }
     }
   ],
   "note": "Seed forms, extracted 2026-12-07 from completed tasks (report: workspace/user/files/form-extraction-2026-12-07.md). Rows are candidates; ratification/adoption is plane-owned. form_version 0 = the seed row, no version yet; versioning starts at 1 on the first change via migration. Phase slugs are the canonical pipeline order (see workflow_app.forms.PIPELINE_PHASES); the display name is the phase as the extraction words it. v7.0.5: form v1 adds the Qn/Dn/Fn decisiveness slot_policy (first form evolution, migration-only; granted tasks keep their recorded version, ungranted adapt at boot). Snippet-review Fn stays human-final."

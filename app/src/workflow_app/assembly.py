@@ -1,24 +1,19 @@
 """Assembled-instruction composer — template filled with DB data.
 
-Design (§2.4, sample v7-sample-assembled-instruction.md):
-    assembled instruction = role template
-                          + task's form (form + recorded version)
-                          + transition table (the pipeline order)
-                          + config (global, then project-level overrides)
-                          + task state (status, phase, claim, gate verdicts)
+    assembled instruction = precedence header
+                          + role template
+                          + project_notes pointer (boot_state delivers)
+                          + task's form (recorded version, phase actors)
+                          + task state (status, phase, claim, verdicts)
+                          + config keys the role acts on
+                          + callable-tool line (from ROLE_TOOL_NAMES)
+                          + must-not list
 
-The agent reads the assembled instruction once, at boot, then calls
-declare_role and reads state after that through the compact tools — it does
-not re-read the instruction to learn the state. If the task's form version
-changes (migration) after grant, the instruction does not change: the task
-keeps its recorded form/version.
-
-The plane has no single task, so its assembly is the template + the
-transition table + the config (global only — no project scope), with the task
-state read via the tools after declare_role. Project guidance
-(``project_notes``) rides task assembly as a prominent section; in
-role-only assembly it is delivered by declare_role's boot_state once
-the project is declared.
+The form is the pipeline: phase order, actor per phase, gates and
+FAIL edges render from the recorded form version. The global status
+transition table is DB legality, not instruction — board/docs only.
+Project guidance (``project_notes``) is delivered once, by
+declare_role's boot_state; assembly only points at it.
 """
 
 from __future__ import annotations
@@ -30,65 +25,17 @@ from workflow_app.project_notes import (
     PROJECT_NOTES_KEY,
     normalize_project_notes,
 )
+from workflow_app.forms import form_fail_edges
 from workflow_app.tools import _serialise
-
-# What each role may call (design §4). The tools themselves land phase by
-# phase; the instruction lists the role's set, as the design states it.
-ROLE_TOOLS: dict[str, list[str]] = {
-    "plane": [
-        "create_task(form, goal, ...)",
-        "transition(task, phase, evidence)",
-        "update_task",
-        "submit_artifact(task, name, content) — plane-actor phases only (intake/charter)",
-        "ask_qa(task, question) — plane-actor phases only (requirement gathering)",
-        "spawn(worker, task, phase)",
-        "ratify(claim)",
-        "release_claim(claim_id, resource_tokens?)",
-        "fill_decision(task, gate, verdict)",
-        "release_decision(decision_id)",
-        "pending_area(action, ...)",
-        "closecheck(task)",
-        "request_review(task, phase)",
-        "record_review(review_id, verdict, findings) — plane-called after your review-subagent reports; findings author Fn slots",
-        "prepare_delivery(task-set)",
-        "load_config(source)",
-        "ack_decision(inbox entry addressed to the plane)",
-        "ack_notice(notice addressed to the plane; bulk by notice_type/before)",
-        "resolve_slot(task, Q/D/F, ref, outcome) — decisiveness attempts/resolutions/escalations",
-        "node_pause(paused) — pause/resume this node cleanly (update / shutdown)",
-        "heartbeat(held, eta_seconds, awaiting) — held report; ETA wake point for parallel waits",
-    ],
-    "worker": [
-        "claim(task, phase, worker)",
-        "submit_artifact(task, name, content)",
-        "log_work",
-        "send_inbox",
-        "ask_qa",
-        "heartbeat(held, eta_seconds, awaiting) — node_paused in response; ETA wake point",
-        "liveness",
-        "ack_decision(decision)",
-        "ack_notice(notice addressed to the worker; bulk by notice_type/before)",
-        "resolve_slot(task, Q/D/F, ref, outcome) — decisiveness attempts/resolutions/escalations",
-    ],
-    "helper": [
-        "install",
-        "init",
-        "update",
-        "migrate",
-        "guard_check(action, role)",
-    ],
-    "scoper": [
-        "— no workflow tools; the scoper reads state and talks to the user —",
-    ],
-}
 
 # Canonical tool NAMES per role (context-tax filter, 2026-12-29): the
 # MCP server registers only these when started for a known role
 # (`workflow-app mcp --role worker` / WORKFLOW_MCP_ROLE), so a session
 # does not pay schema chars for tools its role can never call. The
 # unfiltered server (daemon HTTP, plain `mcp`) still serves all 37 —
-# role is unknown at connect time there. Keep in sync with ROLE_TOOLS
-# prose above; union over roles must stay the full tool set (test).
+# role is unknown at connect time there. Union over roles must stay
+# the full tool set (test). This is the single source for the
+# assembled "what you may call" line — no prose mirror.
 READ_TOOL_NAMES = frozenset({
     "health_check", "status", "metrics", "list_tasks", "get_task",
     "get_artifact", "get_notices", "get_inbox", "list_forms",
@@ -110,22 +57,46 @@ ROLE_TOOL_NAMES: dict[str, frozenset[str]] = {
     }),
     # Helper diagnoses, never drives tasks: reads + liveness signals.
     "helper": READ_TOOL_NAMES | frozenset({"heartbeat", "liveness"}),
-    # Scoper reads state and talks to the user (ROLE_TOOLS prose).
+    # Scoper reads state and talks to the user.
     "scoper": READ_TOOL_NAMES,
 }
 
-READ_TOOLS = [
-    "health_check",
-    "status(agent_id?)",
-    "metrics(agent_id?)",
-    "list_tasks(filter) / get_task(task)",
-    "get_artifact(task, name)",
-    "get_notices",
-    "get_inbox",
-    "list_forms / get_form",
-    "declare_role(role, task)",
-    "register_agent(pid, harness, role, task, node)",
-]
+# Config keys each role acts on; assembly renders only these (the
+# rest is daemon/app mechanics, readable via load_config by plane).
+ROLE_CONFIG_KEYS: dict[str, frozenset[str]] = {
+    "plane": frozenset({
+        "ladder.hot", "ladder.watch", "ladder.idle_cap_minutes",
+        "ladder.backoff_after", "ladder.stale_after",
+        "artifact_budget_chars", "stale_after_days",
+    }),
+    "worker": frozenset({
+        "ladder.hot", "ladder.watch", "ladder.idle_cap_minutes",
+        "ladder.backoff_after", "artifact_budget_chars",
+    }),
+    "helper": frozenset(),
+    "scoper": frozenset(),
+}
+
+# Instruction precedence, canonical in the assembly header: every
+# layer an agent receives, in conflict order. Tool refusals and the
+# must-not list are hard boundaries, not precedence layers.
+PRECEDENCE = (
+    "Precedence: human order > gate decision > form (recorded version) "
+    "> charter/goal > project_notes (boot_state) > role template > "
+    "config > skill pointer. Task state is fact, not instruction. "
+    "Missing/conflict: surface, never guess."
+)
+
+
+def _format_tool_line(role: str) -> str:
+    """One line, generated from ROLE_TOOL_NAMES (canonical)."""
+    names = ", ".join(sorted(ROLE_TOOL_NAMES.get(role, frozenset())))
+    line = f"Your callable tools are the MCP tools registered for your role: {names}."
+    if role == "helper":
+        line += (" CLI/board operations (human-run): install, init, "
+                 "update, migrate.")
+    return line
+
 
 MUST_NOT = [
     "No decide_transition (the plane decides; the tool executes).",
@@ -150,7 +121,10 @@ def _template(engine: Engine, role: str) -> str:
 
 
 def _transition_order(engine: Engine) -> list[dict[str, Any]]:
-    """The global pipeline order (form_id NULL rows), in table order."""
+    """Global status-transition rows (form_id NULL), in table order.
+
+    Board/docs only: status legality is DB state, not agent
+    instruction — assembled instruction renders the form instead."""
     rows = engine.fetchall(
         """SELECT from_status, to_status, gate FROM transitions
            WHERE form_id IS NULL ORDER BY transition_id"""
@@ -196,24 +170,29 @@ def _format_transition_order(order: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def _format_config(config: list[dict[str, Any]]) -> str:
+def _format_config(config: list[dict[str, Any]],
+                   role: str | None = None) -> str:
+    allowed = ROLE_CONFIG_KEYS.get(role) if role is not None else None
     lines = []
     for row in config:
+        if allowed is not None and row["config_key"] not in allowed:
+            continue
         if row["config_key"] == PROJECT_NOTES_KEY:
             # Rendered as the prominent project-guidance section, not
             # buried as a generic config row.
             continue
         scope = f"{row['scope']}" + (f" / {row['project_id']}" if row.get("project_id") else "")
         lines.append(f"- {row['config_key']} [{scope}]: {row['config_value']}")
-    return "\n".join(lines) if lines else "- (no config rows)"
-
-
-def _format_project_notes(notes: list[str]) -> str:
-    return "\n".join(f"- {note}" for note in notes)
+    return "\n".join(lines) if lines else "- (no config keys this role acts on)"
 
 
 def _format_form(form: dict[str, Any]) -> str:
-    phases = [entry.get("phase") for entry in (form.get("phases") or [])]
+    phases = [
+        f"{entry.get('phase')} ({entry.get('actor')}, gate {entry.get('gate')})"
+        if entry.get("gate") else f"{entry.get('phase')} ({entry.get('actor')})"
+        for entry in (form.get("phases") or [])
+    ]
+    fail_edges = form_fail_edges(form)
     gates = [
         f"{gate.get('gate')} ({gate.get('type')}; verdicts: {', '.join(gate.get('verdicts') or [])})"
         for gate in (form.get("gates") or [])
@@ -235,6 +214,10 @@ def _format_form(form: dict[str, Any]) -> str:
             *[f"- {req}" for req in (form.get("charter_requirements") or [])],
             "",
             f"**Phases:** {' → '.join(phases)}",
+            "",
+            "**FAIL/backward edges (evidence-mandatory):** "
+            + (", ".join(f"{src} → {dst}" for src, dst in fail_edges)
+               if fail_edges else "none"),
             "",
             "**Gates:**",
             *[f"- {gate}" for gate in gates],
@@ -273,8 +256,7 @@ def compose_assembled_instruction(
 ) -> str:
     """Compose the assembled instruction for a role, optionally for a task."""
     template = _template(engine, role)
-    order = _transition_order(engine)
-    parts = [f"# Assembled instruction — {role}", ""]
+    parts = [f"# Assembled instruction — {role}", "", PRECEDENCE, ""]
     if task_id is not None:
         task = engine.fetchone(
             """SELECT task_id, project_id, form_id, form_version, status, phase, goal
@@ -309,10 +291,9 @@ def compose_assembled_instruction(
             parts += [
                 "## Project guidance (project_notes)",
                 "",
-                "Standing guidance for every agent in this project, "
-                "recorded by the plane/human — follow it:",
-                "",
-                _format_project_notes(notes),
+                "Standing guidance for this project is delivered once "
+                "in declare_role boot_state.project_notes — follow it; "
+                "not re-rendered here.",
                 "",
             ]
     if task_id is not None:
@@ -345,7 +326,6 @@ def compose_assembled_instruction(
             "SELECT phase, reviewer, verdict FROM reviews WHERE task_id = %s ORDER BY review_id",
             (task_id,),
         )
-        next_steps = [row for row in order if row["from_status"] == task["status"]]
         state_lines = [
             f"- **Status:** {task['status']}. **Phase:** {task['phase']}.",
             f"- **Goal:** {task['goal'] or '(none recorded)'}",
@@ -354,15 +334,6 @@ def compose_assembled_instruction(
                 f"{claim['status']} to {claim['worker_id']}, phase {claim['phase']}"
                 if claim is not None
                 else "none"
-            ),
-            "- **Next step:** "
-            + (
-                "; ".join(
-                    f"{row['to_status']}" + (f" (gate: {row['gate']})" if row.get("gate") else "")
-                    for row in next_steps
-                )
-                if next_steps
-                else "(terminal — no transition out of this status)"
             ),
             "- **Gate verdicts so far:** "
             + (
@@ -379,23 +350,17 @@ def compose_assembled_instruction(
             ),
         ]
         parts += ["## 3. Where the task is right now", "", *state_lines, ""]
+    section = 4 if task_id is not None else 2
     parts += [
-        "## 4. Transition table (the pipeline order)",
+        f"## {section}. Config (keys this role acts on)",
         "",
-        _format_transition_order(order),
+        _format_config(config, role),
         "",
-        "## 5. Config (global, then project-level overrides)",
+        f"## {section + 1}. What you may call",
         "",
-        _format_config(config),
+        _format_tool_line(role),
         "",
-        "## 6. What you may call",
-        "",
-        *[f"- `{tool}`" for tool in ROLE_TOOLS.get(role, [])],
-        "",
-        "**Read tools (every agent):**",
-        *[f"- `{tool}`" for tool in READ_TOOLS],
-        "",
-        "## 7. What you must not do",
+        f"## {section + 2}. What you must not do",
         "",
         *[f"- {line}" for line in MUST_NOT],
         "",

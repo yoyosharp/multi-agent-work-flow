@@ -236,8 +236,8 @@ def test_supersede_templates_and_migration():
     data = json.loads((APP_DIR / "seeds" / "agent_roles.json").read_text())
     templates = {r["name"]: r["template"] for r in data["agent_roles"]}
     assert "supersede the earlier report during fix" in templates["plane"]
-    assert "artifact_superseded = re-verify, not close" \
-        in templates["plane"]
+    # Prompt-audit #16: re-verify instruction rides the notice body.
+    assert "artifact_superseded = re-verify" not in templates["plane"]
     assert "supersede the earlier report/evidence artifact during fix" \
         in templates["worker"]
     assert "fix-commits last to close" in templates["worker"]

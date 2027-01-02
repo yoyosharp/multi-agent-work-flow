@@ -205,22 +205,22 @@ def test_list_forms_and_get_form() -> None:
     try:
         forms = list_forms(engine)
         assert [(f["form_id"], f["form_version"]) for f in forms] == [
-            ("bugfix", 0), ("bugfix", 1), ("bugfix", 2), ("bugfix", 3), ("bugfix", 4),
+            ("bugfix", 0), ("bugfix", 1), ("bugfix", 2), ("bugfix", 3), ("bugfix", 4), ("bugfix", 5),
             ("feature", 0), ("feature", 1), ("feature", 2), ("feature", 3),
-            ("feature", 4), ("feature", 5),
+            ("feature", 4), ("feature", 5), ("feature", 6),
             ("snippet-review", 0), ("snippet-review", 1), ("snippet-review", 2),
-            ("snippet-review", 3), ("snippet-review", 4),
+            ("snippet-review", 3), ("snippet-review", 4), ("snippet-review", 5),
         ]
         feature = get_form(engine, "feature")
         assert feature["form_id"] == "feature"
-        assert feature["form_version"] == 5  # latest feature form
+        assert feature["form_version"] == 6  # latest feature form
         assert len(feature["phases"]) == 17
         phase_names = [p["phase"] for p in feature["phases"]]
         assert "code-review" in phase_names and "section-3-1" not in phase_names
         assert "smoke-test" in phase_names and "manual-test" not in phase_names
         assert "plan-approval" in [g["gate"] for g in feature["gates"]]
-        bugfix = get_form(engine, "bugfix")  # latest: v3
-        assert bugfix["form_id"] == "bugfix" and bugfix["form_version"] == 4
+        bugfix = get_form(engine, "bugfix")  # latest
+        assert bugfix["form_id"] == "bugfix" and bugfix["form_version"] == 5
         bugfix_phases = {p["phase"]: p["status"] for p in bugfix["phases"]}
         assert bugfix["phases"][0]["phase"] == "intake"  # v3 first phase, plane-owned
         assert bugfix_phases["code-review"] == "WAITING_FOR_REVIEW"
@@ -228,7 +228,7 @@ def test_list_forms_and_get_form() -> None:
         assert "section-3-1" not in bugfix_phases
         assert "manual-test" not in bugfix_phases
         snippet = get_form(engine, "snippet-review")  # latest: v3
-        assert snippet["form_version"] == 4
+        assert snippet["form_version"] == 5
         snippet_phases = {p["phase"]: p["status"] for p in snippet["phases"]}
         assert snippet_phases["review-pass-1"] == "WAITING_FOR_REVIEW"
         assert snippet_phases["adjudication"] == "IN_PROGRESS"
@@ -324,14 +324,17 @@ def test_assembled_instruction_for_task() -> None:
     try:
         _insert_task(engine, task_id, form_id="bugfix", status="IN_PROGRESS", phase="impl",
                      goal="fix the login 500")
+        engine.execute("UPDATE tasks SET form_version=5 WHERE task_id=%s", (task_id,))
         text = compose_assembled_instruction(engine, "worker", task_id)
         assert "Your role — worker" in text
         assert "bugfix" in text
         assert task_id in text
         assert "IN_PROGRESS" in text and "impl" in text
-        assert "PLANNED → IN_PROGRESS" in text  # the transition table
+        assert "impl (worker, gate code-review)" in text  # phase actor/gate
+        assert "Transition table" not in text
         assert "ladder.hot" in text  # the config
-        assert "claim(task, phase, worker)" in text  # the worker tools
+        assert "Your callable tools are the MCP tools registered for your role:" in text
+        assert "resolve_slot" in text
         assert "No decide_transition" in text
         with pytest.raises(ValueError):
             compose_assembled_instruction(engine, "worker", "test-phase2-no-such-task")
@@ -348,9 +351,9 @@ def test_assembled_instruction_plane_no_task() -> None:
     try:
         text = compose_assembled_instruction(engine, "plane")
         assert "Your role — plane" in text
-        assert "PLANNED → IN_PROGRESS" in text
+        assert "Transition table" not in text
         assert "ladder.hot" in text
-        assert "create_task(form, goal, ...)" in text
+        assert "create_task" in text
         assert "## 2. Your task and form" not in text
     finally:
         engine.close()
@@ -412,7 +415,7 @@ def test_mcp_server_in_process() -> None:
             # Step 4: read the assembled plane instruction (no task).
             asm = await client.read_resource("workflow://assembled/plane")
             assert "Your role — plane" in asm.contents[0].text
-            assert "PLANNED → IN_PROGRESS" in asm.contents[0].text
+            assert "Precedence:" in asm.contents[0].text
             # Step 5: declare the plane role.
             declared = await client.call_tool(
                 "declare_role",
@@ -426,9 +429,9 @@ def test_mcp_server_in_process() -> None:
             assert tasks.structured_content == {"result": []}
             forms = await client.call_tool("list_forms", {})
             assert [f["form_id"] for f in forms.structured_content["result"]] == [
-            "bugfix", "bugfix", "bugfix", "bugfix", "bugfix", "feature", "feature",
-            "feature", "feature", "feature", "feature",
-                "snippet-review", "snippet-review", "snippet-review",
+            "bugfix", "bugfix", "bugfix", "bugfix", "bugfix", "bugfix", "feature", "feature",
+            "feature", "feature", "feature", "feature", "feature",
+                "snippet-review", "snippet-review", "snippet-review", "snippet-review",
                 "snippet-review", "snippet-review",
             ]
             form = await client.call_tool("get_form", {"form_id": "bugfix"})

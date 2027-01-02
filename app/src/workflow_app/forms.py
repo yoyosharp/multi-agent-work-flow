@@ -71,6 +71,35 @@ L1_DECISION_STATES = {"HELD", "RELEASED"}
 # not by a phase move.
 PHASE_STATUSES = {"PLANNED", "IN_PROGRESS", "IN_REVIEW", "WAITING_FOR_REVIEW", "DONE", "DELIVERED"}
 
+# Canonical FAIL/backward edges (evidence-mandatory re-routing).
+# plane.transition enforces this set; assembly and board render it
+# filtered to a form's phases. One home — do not mirror it elsewhere.
+FAIL_EDGES = frozenset({
+    ("plan-review", "plan"), ("human-approval", "plan"),
+    ("human-approval", "fix"), ("code-review", "fix"), ("impl", "fix"),
+    ("section-3-1", "fix"), ("fix", "code-review"),
+    ("fix", "section-3-1"), ("unit-test", "fix"),
+    ("test-result-review", "fix"), ("smoke-test", "fix"),
+    ("manual-test", "fix"), ("final-review", "fix"),
+    ("re-scope", "plan"), ("re-scope", "impl"),
+    ("fix-handling", "adjudication"),
+})
+
+
+def form_fail_edges(form: dict) -> list[tuple[str, str]]:
+    """FAIL/backward edges applicable to a form: form-declared edges
+    when the row carries them, else the canonical set filtered to the
+    form's phases, in phase order."""
+    names = [str(e.get("phase") or "") for e in (form.get("phases") or [])]
+    raw = form.get("fail_edges")
+    declared = {(str(p[0]), str(p[1])) for p in raw
+                if isinstance(p, (list, tuple)) and len(p) == 2} \
+        if isinstance(raw, list) else set()
+    edges = {(src, dst) for src, dst in FAIL_EDGES | declared
+             if src in names and dst in names}
+    order = {name: i for i, name in enumerate(names)}
+    return sorted(edges, key=lambda e: (order.get(e[0], 99), order.get(e[1], 99)))
+
 # A predicate looks like "<thing>.<field> = <VALUE>" (e.g. "test_result_review.verdict = PASS").
 _PREDICATE_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*=\s*([A-Z_]+)\s*$")
 

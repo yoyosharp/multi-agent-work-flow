@@ -50,7 +50,7 @@ class _FakeEngine:
 def test_forms_preview_shape_and_annotation():
     html = _forms_html(_FakeEngine(), {})
     # latest feature form, shape table with actor/gate/artifacts/edges
-    assert "feature v5" in html
+    assert "feature v6" in html
     for text in ("intake", "plane", "charter-gate", "intake.md",
                  "code-review", "review-subagent", "fix → code-review",
                  "final-review → fix"):
@@ -90,7 +90,7 @@ def _latest(engine, form_id="feature"):
 
 def test_full_assembled_instruction_annotated():
     html = _forms_html(_FakeEngine(), {})
-    assert "Full assembled instruction — plane on feature v5" in html
+    assert "Full assembled instruction — plane on feature v6" in html
     # role template (hard-coded) + form (assembled) both present in full
     assert "Your role — plane" in html
     assert "Charter requirements" in html

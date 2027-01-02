@@ -1475,16 +1475,13 @@ def _task_detail_html(engine: Engine, task_id: str,
 
 
 
-# FAIL/backward edges are hard-coded in plane.transition, not form data —
-# mirrored here for the preview and annotated as such on the page.
-_FAIL_EDGES = {
-    "plan-review": ["plan"], "human-approval": ["plan", "fix"],
-    "code-review": ["fix"], "impl": ["fix"], "section-3-1": ["fix"],
-    "fix": ["code-review"],
-    "unit-test": ["fix"], "test-result-review": ["fix"],
-    "smoke-test": ["fix"], "manual-test": ["fix"], "final-review": ["fix"],
-    "re-scope": ["plan", "impl"], "fix-handling": ["adjudication"],
-}
+# FAIL/backward edges: canonical set in workflow_app.forms.FAIL_EDGES,
+# enforced by plane.transition, rendered here for the preview.
+from workflow_app.forms import FAIL_EDGES as _FAIL_EDGE_SET
+
+_FAIL_EDGES: dict[str, list[str]] = {}
+for _src_e, _dst_e in sorted(_FAIL_EDGE_SET):
+    _FAIL_EDGES.setdefault(_src_e, []).append(_dst_e)
 
 
 def _src(kind: str) -> str:
@@ -1550,15 +1547,10 @@ def _fetch_form(engine: Engine, form_id: str, form_version: int) -> dict | None:
 
 
 def _form_fail_edges(form: dict) -> list[tuple[str, str]]:
-    """FAIL/backward edges: form data when the row carries it, else the
-    hard-coded plane.transition mirror above."""
-    raw = form.get("fail_edges")
-    if isinstance(raw, list) and raw:
-        return [(str(pair[0]), str(pair[1])) for pair in raw
-                if isinstance(pair, (list, tuple)) and len(pair) == 2]
-    names = {str(e.get("phase") or "") for e in (form.get("phases") or [])}
-    return [(src, dst) for src, dsts in _FAIL_EDGES.items() if src in names
-            for dst in dsts if dst in names]
+    """FAIL/backward edges: canonical forms.form_fail_edges (declared
+    union canonical set, filtered to the form's phases)."""
+    from workflow_app.forms import form_fail_edges
+    return form_fail_edges(form)
 
 
 def _sequence_diagram_svg(form: dict) -> str:
@@ -1649,38 +1641,29 @@ def _instruction_sections(engine: Engine, form: dict, role: str) -> list[tuple[s
     annotated. Task state is a placeholder: no task is bound in preview
     (task-form binding is v7.1); at boot the live rows fill it."""
     from workflow_app.assembly import (
-        MUST_NOT, READ_TOOLS, ROLE_TOOLS, _effective_config, _format_config,
-        _format_form, _format_transition_order, _template, _transition_order,
+        MUST_NOT, PRECEDENCE, _effective_config, _format_config,
+        _format_form, _format_tool_line, _template,
     )
     try:
         template = _template(engine, role)
     except Exception:  # noqa: BLE001 — preview must render without the row
         template = f"(no agent_roles template row for {role!r} in this DB)"
     try:
-        order = [r for r in _transition_order(engine)
-                 if isinstance(r, dict) and "from_status" in r]
-    except Exception:  # noqa: BLE001
-        order = []
-    try:
         config = _effective_config(engine, None)
     except Exception:  # noqa: BLE001
         config = []
     return [
+        ("Precedence (assembly header)", "hardcoded", PRECEDENCE),
         (f"1. Your role — {role} (agent_roles template)", "hardcoded", template),
         (f"2. Task form — {form['form_id']} v{form['form_version']}",
          "assembled", _format_form(form)),
         ("3. Where the task is right now", "assembled",
          "(preview placeholder — no task bound; at boot this section is "
          "filled from the task's live status/phase/claim/verdicts/qa rows)"),
-        ("4. Transition table (the pipeline order)", "hardcoded",
-         _format_transition_order(order) or "(no transition rows)"),
-        ("5. Config (global, then project-level overrides)", "assembled",
-         _format_config(config)),
-        ("6. What you may call", "hardcoded",
-         "\n".join([f"- `{t}`" for t in ROLE_TOOLS.get(role, [])]
-                   + ["", "Read tools (every agent):"]
-                   + [f"- `{t}`" for t in READ_TOOLS])),
-        ("7. What you must not do", "hardcoded",
+        ("4. Config (keys this role acts on)", "assembled",
+         _format_config(config, role)),
+        ("5. What you may call", "hardcoded", _format_tool_line(role)),
+        ("6. What you must not do", "hardcoded",
          "\n".join(f"- {line}" for line in MUST_NOT)),
     ]
 
@@ -2019,9 +2002,9 @@ they are not form data yet.</p></section>
 <tr><td>Phase table: actor / gate / artifacts / task text above</td>
 <td>{_src('assembled')}</td><td>this form row, recorded version per task</td></tr>
 <tr><td>Tool list per role</td><td>{_src('hardcoded')}</td>
-<td>assembly.ROLE_TOOLS / READ_TOOLS in code</td></tr>
+<td>assembly.ROLE_TOOL_NAMES in code (generated line)</td></tr>
 <tr><td>Transition order + FAIL edges</td><td>{_src('hardcoded')}</td>
-<td>transitions table + plane.transition edge set</td></tr>
+<td>form phase order + forms.FAIL_EDGES (status table is DB legality, board/docs only)</td></tr>
 <tr><td>Config values</td><td>{_src('assembled')}</td>
 <td>config table, global then project override</td></tr>
 <tr><td>Task state (status, phase, claim, verdicts, slots)</td>

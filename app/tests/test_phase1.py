@@ -89,18 +89,18 @@ def test_seeds_load() -> None:
     try:
         apply_migrations(engine, MIGRATIONS_DIR)
         seeded = apply_seeds(engine, SEEDS_DIR)
-        assert seeded["forms"] == 16  # v0/v1/v2 families + feature v3/v4 + bugfix/review v3
+        assert seeded["forms"] == 19  # families through feature v6 + bugfix/review v5
         assert seeded["transitions"] == 34  # + WAITING_FOR_REVIEW + human-order CANCEL edges (form v2)
         assert seeded["agent_roles"] == 4  # no reviewer role
         assert seeded["config"] == 11
         assert seeded["guard_policy"] == 1
         forms = engine.fetchall("SELECT form_id, form_version FROM forms ORDER BY form_id, form_version")
         assert [(row["form_id"], row["form_version"]) for row in forms] == [
-            ("bugfix", 0), ("bugfix", 1), ("bugfix", 2), ("bugfix", 3), ("bugfix", 4),
+            ("bugfix", 0), ("bugfix", 1), ("bugfix", 2), ("bugfix", 3), ("bugfix", 4), ("bugfix", 5),
             ("feature", 0), ("feature", 1), ("feature", 2), ("feature", 3),
-            ("feature", 4), ("feature", 5),
+            ("feature", 4), ("feature", 5), ("feature", 6),
             ("snippet-review", 0), ("snippet-review", 1), ("snippet-review", 2),
-            ("snippet-review", 3), ("snippet-review", 4),
+            ("snippet-review", 3), ("snippet-review", 4), ("snippet-review", 5),
         ]
         roles = engine.fetchall("SELECT name FROM agent_roles ORDER BY name")
         assert [row["name"] for row in roles] == ["helper", "plane", "scoper", "worker"]
@@ -156,7 +156,7 @@ def test_seeds_are_idempotent() -> None:
             )["n"],
         }
         assert before == after == {
-            "forms": 16,
+            "forms": 19,
             "transitions": 34,
             "agent_roles": 4,
             "config_global": 11,
@@ -200,7 +200,7 @@ def test_two_form_versions_can_coexist() -> None:
         rows = engine.fetchall(
             "SELECT form_version FROM forms WHERE form_id = 'feature' ORDER BY form_version"
         )
-        assert [row["form_version"] for row in rows] == [0, 1, 2, 3, 4, 5, 99]
+        assert [row["form_version"] for row in rows] == [0, 1, 2, 3, 4, 5, 6, 99]
     finally:
         # Clean up even on failure: a leftover v99 would become the
         # "latest" feature form for every later test.
@@ -270,6 +270,7 @@ def test_migrations_roll_forward_and_back() -> None:
         assert "0043_feature_v3_plan_review_gate" in applied_migrations(engine)
         assert "0044_async_review_dispatch_template" in applied_migrations(engine)
         assert "0045_v706_fix1_templates" in applied_migrations(engine)
+        rollback_migration(engine, MIGRATIONS_DIR, "0058_prompt_audit_templates_forms")
         rollback_migration(engine, MIGRATIONS_DIR, "0057_spawn_by_human_order_templates")
         rollback_migration(engine, MIGRATIONS_DIR, "0056_supersede_report_artifact_templates")
         rollback_migration(engine, MIGRATIONS_DIR, "0055_project_notes_guidance_templates")
@@ -365,6 +366,7 @@ def test_migrations_roll_forward_and_back() -> None:
             "0055_project_notes_guidance_templates",
             "0056_supersede_report_artifact_templates",
             "0057_spawn_by_human_order_templates",
+            "0058_prompt_audit_templates_forms",
         ]
         assert EXPECTED_TABLES <= _tables(engine)
         apply_seeds(engine, SEEDS_DIR)

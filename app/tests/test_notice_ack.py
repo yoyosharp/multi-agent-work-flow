@@ -161,8 +161,8 @@ def test_notice_discipline_in_seeds_and_migration():
     seeds = json.loads((APP_DIR / "seeds" / "agent_roles.json").read_text())
     templates = {r["name"]: r["template"] for r in seeds["agent_roles"]}
     for role in ("plane", "worker"):
-        assert "Notice discipline" in templates[role]
-        assert "ack_notice(notice_id, agent_id)" in templates[role]
+        assert "Inbox/notices: pending-only reads" in templates[role]
+        assert "spawn notices never acked" in templates[role]
     up = (APP_DIR / "migrations" / "0026_notice_ack_templates.up.sql").read_text()
     down = (APP_DIR / "migrations" / "0026_notice_ack_templates.down.sql").read_text()
     assert up.count("Notice discipline") == 2

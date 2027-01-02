@@ -648,7 +648,7 @@ def build_server(
         notice_id: int | None = None,
         agent_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Pending-only notices, cursor-paginated. Reading does not consume them — ack what you acted on with ack_notice so it leaves the pending set (pending notices pass the wake-gate). List bodies are previews (body_preview/body_truncated/body_bytes); pass notice_id for one row's full body. Pass your agent_id: plane reads are scoped to the declared project; worker reads to your own declared task plus global (task-less) rows; helper is exempt."""
+        """Pending-only notices, cursor-paginated. Reading does not consume them — ack what you acted on with ack_notice so it leaves the pending set. Spawn notices are adapter work orders, never acked. Scope catch-up with since=<boot time> and recipient_role=<your role>. List bodies are previews (body_preview/body_truncated/body_bytes); pass notice_id for one row's full body. Pass your agent_id: plane reads are scoped to the declared project; worker reads to your own declared task plus global (task-less) rows; helper is exempt."""
         with _engine(cfg) as engine:
             return _get_notices(engine, recipient_role, after_id, since, limit, notice_id, agent_id)
 
@@ -766,7 +766,7 @@ def build_server(
         config_value: Any = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Load / apply configuration without restarting the app (plane-only). config_key='project_notes' with project_id appends standing project guidance (deduped, capped) delivered to every agent in the project via boot_state/assembled instruction."""
+        """Load / apply configuration without restarting the app (plane-only). config_key='project_notes' with project_id appends standing project guidance (deduped, capped) delivered to every agent in the project via declare_role boot_state."""
         with _engine(cfg) as engine:
             return _load_config_tool(engine, project_id, config_key, config_value, agent_id)
 
@@ -869,7 +869,7 @@ def build_server(
         executor: str | None = None,
         directive_phase: str | None = None,
     ) -> dict[str, Any]:
-        """Fill a human gate decision (plane-only on the MCP side; the board calls it as an unregistered caller). The decision starts HELD; with release=True it is filled AND released in one step (the board's Submit). routed_to (fix-routing) names the worker agent_id: a dead/stale routed_to is refused by name. directive is an optional duty riding the decision, scoped to one named executor (role or agent_id; routed_to counts): unnamed executor, a worker duty anchored to a phase the worker cannot claim (the plane phase pointer stays plane-side, never in the worker instruction), a reviewer duty outside the review seat, and a stale artifact-state claim are refused by name; the inbox entry goes to the executor's role only."""
+        """Fill a human gate decision (plane-only on the MCP side; the board calls it as an unregistered caller). The decision starts HELD; with release=True it is filled AND released in one step (the board's Submit). routed_to (fix-routing) names the worker agent_id: a dead/stale routed_to is refused by name. directive is an optional duty riding the decision, scoped to one named executor (role or agent_id; routed_to counts): unnamed executor, a worker duty anchored to a phase the worker cannot claim (the plane phase pointer stays plane-side, never in the worker instruction), a duty anchored to a review-subagent phase, and a stale artifact-state claim are refused by name; the inbox entry goes to the executor's role only."""
         with _engine(cfg) as engine:
             return _fill_decision(engine, task_id, gate, verdict,
                                   decided_by=_text(decided_by),
@@ -910,7 +910,7 @@ def build_server(
         content_ref: str | list[str] | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Submit a document artifact for a phase (worker; plane on plane-actor phases). Document artifacts are inline only: content_ref is the full multiline document text, never a file path (worktree files are wiped at delivery). On a worker-actor phase the worker must hold a claim for the task + phase; the current-phase claim holder may also backfill a missing earlier-phase artifact or supersede an existing earlier report/evidence document (report-impl.md/report-test.md/evidence-api.md/manual-test-evidence*.md) when a finding targets its text — that repair never flips WAITING_FOR_REVIEW, the current phase closes with its own artifacts (fix-commits last). On a plane-actor phase (feature intake/charter) the plane submits directly for the current phase — the plane prepares intake.md/brief-impl.md, workers read them only. Commit-list artifacts (impl-commits, fix-commits, TEST_-commits) take the SHAs as a list or as a JSON array string. An artifact over the configured size budget (artifact_budget_chars) still records; the result carries a warning naming size vs budget — trim and resubmit, or keep only when evidence load requires it."""
+        """Submit a document artifact for a phase (worker; plane on plane-actor phases). Document artifacts are inline only: content_ref is the full multiline document text, never a file path (worktree files are wiped at delivery). On a worker-actor phase the worker must hold a claim for the task + phase; the current-phase claim holder may also backfill a missing earlier-phase artifact or supersede an existing earlier report/evidence document (report-impl.md/report-test.md/evidence-api.md/manual-test-evidence*.md) when a finding targets its text — that repair never flips WAITING_FOR_REVIEW, the current phase closes with its own artifacts (fix-commits last). On a plane-actor phase (feature intake/charter) the plane submits directly for the current phase — the plane prepares intake.md/brief-impl.md, workers read them only. Commit-list artifacts (impl-commits, fix-commits, test-commits) take the SHAs as a list or as a JSON array string. Size budget: artifact_budget_chars, charter line overrides project, project overrides global — warn, not refusal: an over-budget artifact still records with a warning naming size vs budget; trim and resubmit, or keep only when evidence load requires it and say so in the artifact."""
         # The MCP SDK pre-parses a JSON-looking string into a list for any
         # field whose annotation is not exactly `str` (pre_parse_json), so
         # a commit list sent as '["abc123"]' arrives as ['abc123'] — accept
@@ -951,7 +951,7 @@ def build_server(
         slot_ref: str | None = None,
         human_trigger: str | None = None,
     ) -> dict[str, Any]:
-        """Ask a question (worker + reviewer + plane on plane-owned phases). The entry starts OPEN, answer NULL. Decisiveness (form v1): surfacing a Qn is refused unless worker + plane failed attempts are on record for slot_ref (resolve_slot) or human_trigger='human-only-info'; the plane on a plane-actor phase (feature intake/charter requirement gathering) asks the human directly."""
+        """Ask a question (worker + plane on plane-owned phases; review-subagent has no tools). The entry starts OPEN, answer NULL. Decisiveness (form v1): surfacing a Qn is refused unless worker + plane failed attempts are on record for slot_ref (resolve_slot) or human_trigger='human-only-info'; the plane on a plane-actor phase (feature intake/charter requirement gathering) asks the human directly."""
         with _engine(cfg) as engine:
             return _ask_qa(engine, task_id, question, agent_id,
                            slot_ref=slot_ref, human_trigger=human_trigger)
@@ -969,7 +969,7 @@ def build_server(
         human_trigger: str | None = None,
         agent_id: str | None = None,
     ) -> dict[str, Any]:
-        """Decisiveness slot record (worker + plane; reviewer authors/escalates Fn only). outcome='failed' records your attempt; 'resolved' self-resolves with evidence + confidence (low/medium/high) into the ledger — refused when you authored the slot (author never fills its own); 'escalate' surfaces to the human, refused unless worker + plane failed attempts are on record or a declared human trigger applies. Human fill is never refused."""
+        """Decisiveness slot record (worker + plane; Fn authored by review-subagent via record_review). outcome='failed' records your attempt; 'resolved' self-resolves with evidence + confidence (low/medium/high) into the ledger — refused when you authored the slot (author never fills its own); 'escalate' surfaces to the human, refused unless worker + plane failed attempts are on record or a declared human trigger applies. Human fill is never refused."""
         with _engine(cfg) as engine:
             return _resolve_slot(engine, task_id, slot_type, slot_ref,
                                  outcome, summary, resolution, evidence,
@@ -985,7 +985,7 @@ def build_server(
         base_commit: str | None = None,
         head_commit: str | None = None,
     ) -> dict[str, Any]:
-        """Record review-subagent verdict (plane-called, run_id provenance, diff anchor). Findings author Fn as review-subagent:<run>."""
+        """Record review-subagent verdict (plane-called, run_id provenance, diff anchor). Findings author Fn as review-subagent:<run>. Severity derivation is mechanical: open BLOCKER/MAJOR => FAIL; MINOR/LOW/INFO => PASS+Fn; contested/waiver Fn must be filled_by a settler before PASS — a PASS contradicting the derivation is refused."""
         with _engine(cfg) as engine:
             return _record_review(engine, review_id, verdict, findings, agent_id, run_id, base_commit, head_commit)
 

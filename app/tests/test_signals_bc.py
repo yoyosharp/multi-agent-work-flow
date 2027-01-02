@@ -257,7 +257,6 @@ def test_tick_routine_templates() -> None:
         assert clause in worker, clause
     plane = templates["plane"]
     for clause in ("heartbeat_age_seconds",
-                   "never from transcript mtime",
                    "get_notices(recipient_role=plane",
                    "CronList spot-check every tick",
                    "Orphan wake",

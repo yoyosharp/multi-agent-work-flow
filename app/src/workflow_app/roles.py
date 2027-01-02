@@ -54,7 +54,7 @@ from typing import Any
 
 from workflow_app import __version__
 from workflow_app.config import HOT, STALE_AFTER
-from workflow_app.db import Engine, now_epoch, use_actor
+from workflow_app.db import Engine, now_epoch, parse_json, use_actor
 from workflow_app.project_notes import fetch_project_notes
 
 ROLES = ("plane", "worker", "helper", "scoper")
@@ -961,6 +961,46 @@ def _check_plane_uniqueness(
         )
 
 
+def _inherited_held_at(engine: Engine, agent_id: str,
+                       node_id: str | None) -> int | None:
+    """Held stamp a re-registering agent inherits on a paused node.
+
+    Shutdown (heartbeat held+handoff) deletes the agents row, so a
+    queued wake delivered afterwards re-registers the same agent_id
+    with held_at NULL and the pause nudge fired again — the
+    2027-01-02 pause/shutdown wake loop. When this agent's own
+    agent_shutdown notice belongs to the current pause (written at or
+    after paused_at, or the shutdown itself set the pause, which
+    stamps paused_at a beat after the notice and paused_by = the
+    agent), the wind-down survives the delete/re-register cycle.
+    A genuinely new successor has no such notice and still gets its
+    one pause wake; resume clears held_at node-wide as before.
+    """
+    if not node_id:
+        return None
+    node = engine.fetchone(
+        "SELECT paused, paused_at, paused_by FROM nodes WHERE node_id = %s",
+        (node_id,))
+    if node is None or not node.get("paused"):
+        return None
+    paused_at = int(node.get("paused_at") or 0)
+    rows = engine.fetchall(
+        "SELECT body, created_at FROM notices "
+        "WHERE notice_type = 'agent_shutdown' "
+        "ORDER BY created_at DESC, notice_id DESC LIMIT 50", ())
+    for row in rows:
+        try:
+            body = parse_json(row.get("body"))
+        except Exception:  # noqa: BLE001 - a malformed body is not ours
+            continue
+        if not isinstance(body, dict) or body.get("agent_id") != agent_id:
+            continue
+        created_at = int(row.get("created_at") or 0)
+        if created_at >= paused_at or node.get("paused_by") == agent_id:
+            return created_at or paused_at or None
+        return None  # latest own shutdown predates this pause: re-arm
+    return None
+
 def _upsert_agent(
     engine: Engine,
     agent_id: str,
@@ -984,22 +1024,24 @@ def _upsert_agent(
     if role == "plane" and project_id is not None and node_id is not None:
         _check_plane_uniqueness(engine, agent_id, node_id, project_id)
     now = now_epoch()
+    held_at = _inherited_held_at(engine, agent_id, node_id)
     with engine.transaction():
         engine.execute(
             """INSERT INTO agents
                (agent_id, pid, harness, role, task_id, node_id, project_id,
                 last_heartbeat, registered_at, bound_by, process_start_time,
-                session_id)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                session_id, held_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                ON CONFLICT (agent_id) DO UPDATE
                SET pid = EXCLUDED.pid, harness = EXCLUDED.harness, role = EXCLUDED.role,
                    task_id = EXCLUDED.task_id, node_id = EXCLUDED.node_id,
                    project_id = EXCLUDED.project_id, last_heartbeat = EXCLUDED.last_heartbeat,
                    bound_by = EXCLUDED.bound_by,
                    process_start_time = EXCLUDED.process_start_time,
-                   session_id = COALESCE(EXCLUDED.session_id, agents.session_id)""",
+                   session_id = COALESCE(EXCLUDED.session_id, agents.session_id),
+                   held_at = COALESCE(agents.held_at, EXCLUDED.held_at)""",
             (agent_id, pid, harness, role, task_id, node_id, project_id, now, now,
-             bound_by, process_start_time_value, session_id),
+             bound_by, process_start_time_value, session_id, held_at),
         )
     row = engine.fetchone("SELECT * FROM agents WHERE agent_id = %s", (agent_id,))
     assert row is not None  # inserted above, in the same transaction

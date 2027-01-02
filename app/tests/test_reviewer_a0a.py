@@ -20,7 +20,7 @@ from workflow_app.adapters import (
     consume_spawn_notices,
     spawn_backoff_seconds,
 )
-from workflow_app.assembly import ROLE_TOOLS
+from workflow_app.assembly import ROLE_TOOL_NAMES
 from workflow_app.board import _submit_slots
 from workflow_app.codex_wake import WAKE_ROLES
 from workflow_app.config import load_config
@@ -109,7 +109,8 @@ def test_templates_ladder_ascent_and_review_subagent() -> None:
     assert "does not declare_role, claim, spawn as a workflow agent" \
         in templates["plane"]
     assert "record_review is plane-called" in templates["plane"]
-    assert "record_review" not in templates["worker"].split("What you may call:")[1].split("\n")[0]
+    assert "record_review" not in ROLE_TOOL_NAMES["worker"]
+    assert "What you may call:" not in templates["worker"]
 
 
 def test_reviewer_prompt_has_no_claim() -> None:

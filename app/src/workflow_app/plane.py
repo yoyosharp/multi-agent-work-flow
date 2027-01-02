@@ -67,6 +67,7 @@ from workflow_app.audit import record_audit
 from workflow_app.db import Engine, now_epoch, parse_json, parse_json_fields, use_actor
 from workflow_app.stale import require_not_parked, touch_task
 from workflow_app.evidence import verify_close_evidence
+from workflow_app.forms import FAIL_EDGES
 from workflow_app.human import defer_covered
 from workflow_app.notices import claim_change_notice
 from workflow_app.pause import require_agent_not_paused, require_not_paused
@@ -1527,15 +1528,11 @@ def transition(
     delegation_edge = (
         task["phase"] == "fix-handling" and phase == "adjudication"
     )
-    # Form v2 FAIL/backward edges (evidence required, re-routing).
-    fail_edges = {
-        ("plan-review","plan"),("human-approval","plan"),("human-approval","fix"),
-        ("code-review","fix"),("impl","fix"),("section-3-1","fix"),("fix","code-review"),
-        ("fix","section-3-1"),("unit-test","fix"),("test-result-review","fix"),
-        ("smoke-test","fix"),("manual-test","fix"),("final-review","fix"),
-        ("re-scope","plan"),("re-scope","impl"),
-    }
-    fail_edge = (task["phase"], phase) in fail_edges
+    # Form v2 FAIL/backward edges (evidence required, re-routing);
+    # canonical set in workflow_app.forms.FAIL_EDGES. The delegation
+    # edge fix-handling -> adjudication is in the set for rendering
+    # but keeps its own evidence rule below, not the FAIL rule.
+    fail_edge = (task["phase"], phase) in FAIL_EDGES and not delegation_edge
     # impl -> fix is a FORWARD skip over code-review (2026-12-30
     # defect): the review is requested while the task pointer is still
     # impl (impl carries the code-review gate), so a recorded FAIL had

@@ -134,6 +134,9 @@ def wake_needed(engine: Engine, role: str, task_id: str | None = None,
                 agent_id: str | None = None) -> dict[str, Any]:
     """Is a wake needed for this role (and task)? Returns the verdict + reasons."""
     reasons: list[str] = []
+    # agent_shutdown notices are excluded from the notice counts below:
+    # a successor record, not wake-worthy (2027-01-02 wake loop); the
+    # row stays pending/readable via get_notices after resume.
     # Node pause: the change itself is wake-worthy, both ways. Needs
     # the agent row (its node + held report); without an agent_id the
     # pause check is skipped and the other reasons decide.
@@ -161,7 +164,8 @@ def wake_needed(engine: Engine, role: str, task_id: str | None = None,
     if full_task_id is not None:
         notices = engine.fetchone(
             """SELECT COUNT(*) AS n FROM notices
-               WHERE recipient_role = %s AND is_pending AND task_id = %s""",
+               WHERE recipient_role = %s AND is_pending AND task_id = %s
+                 AND notice_type <> 'agent_shutdown'""",
             (role, full_task_id),
         )
         if (notices or {}).get("n"):
@@ -192,7 +196,8 @@ def wake_needed(engine: Engine, role: str, task_id: str | None = None,
     else:
         notices = engine.fetchone(
             """SELECT COUNT(*) AS n FROM notices
-               WHERE recipient_role = %s AND is_pending""",
+               WHERE recipient_role = %s AND is_pending
+                 AND notice_type <> 'agent_shutdown'""",
             (role,),
         )
         if (notices or {}).get("n"):
